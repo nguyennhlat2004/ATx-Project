@@ -3,6 +3,7 @@ local CoreGui = game:GetService("CoreGui")
 local StarterGui = game:GetService("StarterGui")
 local Workspace = game:GetService("Workspace")
 local Lighting = game:GetService("Lighting")
+local HttpService = game:GetService("HttpService")
 
 local function fallbackNotify(content)
     pcall(function()
@@ -272,8 +273,8 @@ local initialized, initError = pcall(function()
     local mapSafes = {}
     local mapPapers = {}
     local dollRoomPapers = {}
+    local ritualSheets = {}
     local mapHides = {}
-    local safePrompts = {}
     local enemies = {}
     local espEntries = {}
     local espEnabled = { Items = false, Dolls = false, Enemy = false, Hide = false }
@@ -282,11 +283,6 @@ local initialized, initError = pcall(function()
     local flySerial = 0
     local tpWalk = false
     local tpSpeed = 16
-    local safeAura = false
-    local safeJob = false
-    local safeAttempted = {}
-    local safeGeneration = 0
-    local lastSafeNotice = -math.huge
     local espGui = Instance.new("ScreenGui")
     espGui.Name = "PetapetaESP"
     espGui.ResetOnSpawn = false
@@ -294,25 +290,14 @@ local initialized, initError = pcall(function()
     espGui.DisplayOrder = -100
     espGui.Parent = Players.LocalPlayer:FindFirstChildOfClass("PlayerGui") or CoreGui
 
-    local function findAncestorNamed(object, name)
-        local current = object
-        while current and current ~= Workspace do
-            if current.Name == name then
-                return current
-            end
-            current = current.Parent
-        end
-        return nil
-    end
-
     local function removeMapObject(object)
         mapDoors[object] = nil
         mapTouches[object] = nil
         mapSafes[object] = nil
         mapPapers[object] = nil
         dollRoomPapers[object] = nil
+        ritualSheets[object] = nil
         mapHides[object] = nil
-        safePrompts[object] = nil
     end
 
     local function addMapObject(object)
@@ -324,14 +309,12 @@ local initialized, initError = pcall(function()
             mapPapers[object] = true
         elseif object.Name == "Paper" and object.Parent and object.Parent.Name == "DollHouseGimic" then
             dollRoomPapers[object] = true
+        elseif object.Name == "Sheet" and object.Parent and object.Parent.Name == "Other" and object.Parent.Parent and object.Parent.Parent.Name == "Room" then
+            ritualSheets[object] = true
         elseif object:IsA("Model") and object.Name == "HideTansu" then
             mapHides[object] = true
         elseif object:IsA("BasePart") and (object.Name == "EventArea" or object.Name == "closePart") then
             mapTouches[object] = true
-        elseif object:IsA("ProximityPrompt") and findAncestorNamed(object, "Safe") then
-            if object.Name == "focus" and object.Parent and object.Parent.Name == "InteractPoint" and object.Parent.Parent and object.Parent.Parent.Name == "Safe" then
-                safePrompts[object] = true
-            end
         end
     end
 
@@ -345,8 +328,8 @@ local initialized, initError = pcall(function()
         table.clear(mapSafes)
         table.clear(mapPapers)
         table.clear(dollRoomPapers)
+        table.clear(ritualSheets)
         table.clear(mapHides)
-        table.clear(safePrompts)
         mapFolder = folder
         if not folder then
             return
@@ -430,7 +413,7 @@ local initialized, initError = pcall(function()
         return cf.Position + cf.LookVector * side * 3, cf.Position
     end
 
-    teleportTo = function(target)
+    teleportTo = function(target, verticalOffset)
         if flyActive then
             error("Đang bay tới mục tiêu khác.")
         end
@@ -442,7 +425,7 @@ local initialized, initError = pcall(function()
         refreshPaths()
         local targetPosition = targetCF.Position
         local side = (root.Position - targetPosition):Dot(targetCF.LookVector) >= 0 and 1 or -1
-        local finish = targetPosition + targetCF.LookVector * side * 4 + Vector3.new(0, 2, 0)
+        local finish = targetPosition + targetCF.LookVector * side * 4 + Vector3.new(0, 2 + (verticalOffset or 0), 0)
         local start = root.Position
         local path = finish - start
         local pathLengthSquared = path:Dot(path)
@@ -579,58 +562,6 @@ local initialized, initError = pcall(function()
         return nearest(available, root)
     end
 
-    local function safeIsOpen(safe)
-        local value = safe and safe:FindFirstChild("Unlocked")
-        return value and value:IsA("BoolValue") and value.Value == true
-    end
-
-    local function safeNote(text)
-        if os.clock() - lastSafeNotice > 12 then
-            lastSafeNotice = os.clock()
-            notify(text)
-        end
-    end
-
-    local function runSafeJob(safe, prompt, generation)
-        if safeJob then return end
-        safeJob = true
-        local ok, err = pcall(function()
-            if type(fireproximityprompt) ~= "function" then
-                error("Executor không hỗ trợ fireproximityprompt.")
-            end
-            local _, root = characterRoot()
-            if not alive or not safeAura or generation ~= safeGeneration or not safe.Parent then return end
-            if safeIsOpen(safe) then
-                local point = safe:FindFirstChild("HandleInteractPoint")
-                local handle = point and point:FindFirstChild("handle")
-                if not handle or not handle:IsA("ProximityPrompt") then
-                    error("Không tìm thấy Safe.HandleInteractPoint.handle.")
-                end
-                local position = promptPosition(handle)
-                if not handle.Enabled then error("Prompt mở cửa két chưa được bật.") end
-                if not position or (position - root.Position).Magnitude > handle.MaxActivationDistance then
-                    error("Hãy đến gần tay nắm két.")
-                end
-                if safeAttempted[safe] == "handle" then return end
-                fireproximityprompt(handle)
-                safeAttempted[safe] = "handle"
-                notify("Đã thử prompt Open; hãy kiểm tra cửa két và Key.", 10)
-            else
-                if safeAttempted[safe] == "focus" then return end
-                if not prompt or not prompt.Parent or not prompt.Enabled then
-                    error("Prompt Unlock chưa được bật.")
-                end
-                local position = promptPosition(prompt)
-                if not position or (position - root.Position).Magnitude > prompt.MaxActivationDistance then return end
-                fireproximityprompt(prompt)
-                safeAttempted[safe] = "focus"
-                notify("Đã thử mở giao diện vòng khóa. Hãy tự xoay theo Hint Paper; chưa xác định được cách tự xoay.", 12)
-            end
-        end)
-        safeJob = false
-        if not ok then safeNote("Auto Open Safe: " .. tostring(err)) end
-    end
-
     local function renderPart(object)
         if object:IsA("BasePart") then
             return object
@@ -757,20 +688,6 @@ local initialized, initError = pcall(function()
         end
     end
 
-    local SafeSection = Main:AddSection("Safe")
-    SafeSection:AddToggle("SafeAura", {
-        Title = "Auto Open Safe",
-        Default = false,
-        Callback = runCallback(function(value)
-            safeAura = value
-            safeGeneration = safeGeneration + 1
-            if value then
-                table.clear(safeAttempted)
-                notify("Tự mở giao diện và thử tay nắm sau khi Unlocked; bạn vẫn phải tự xoay vòng.", 10)
-            end
-        end)
-    })
-
     local EspSection = Main:AddSection("ESP")
     EspSection:AddToggle("EspItems", { Title = "ESP Items", Default = false, Callback = runCallback(function(value)
         espEnabled.Items = value
@@ -827,44 +744,6 @@ local initialized, initError = pcall(function()
             task.wait(1)
         end
     end)
-    task.spawn(function()
-        while alive do
-            if safeAura and not safeJob then
-                guarded(function()
-                    local player = Players.LocalPlayer
-                    local character = player and player.Character
-                    local root = character and character:FindFirstChild("HumanoidRootPart")
-                    if root then
-                        local prompt, promptDistance
-                        for candidate in pairs(safePrompts) do
-                            local position = promptPosition(candidate)
-                            if position then
-                                local distance = (position - root.Position).Magnitude
-                                if not promptDistance or distance < promptDistance then
-                                    prompt = candidate
-                                    promptDistance = distance
-                                end
-                            end
-                        end
-                        if not prompt then
-                            safeNote("Chưa tìm thấy Safe.InteractPoint.focus; hãy tìm Hint Paper trước.")
-                        else
-                            local position = promptPosition(prompt)
-                            local safe = prompt.Parent and prompt.Parent.Parent
-                            if not safe then
-                                safeNote("Chưa tìm thấy Safe trong các Room đã tải.")
-                            elseif position and (position - root.Position).Magnitude <= prompt.MaxActivationDistance then
-                                local generation = safeGeneration
-                                task.spawn(function() runSafeJob(safe, prompt, generation) end)
-                            end
-                        end
-                    end
-                end)
-            end
-            task.wait(1)
-        end
-    end)
-
     local Teleport = Main:AddSection("Teleport")
 
     Teleport:AddButton({
@@ -932,28 +811,39 @@ local initialized, initError = pcall(function()
         end)
     })
 
-    for _, name in ipairs({ "DollBlue", "DollRed", "DollWhite", "DollYellow", "DollBlackHead" }) do
-        local targetName = name
-        local title = dollNames[targetName]
-        Teleport:AddButton({
-            Title = "Teleport To " .. title,
-            Callback = runCallback(function()
-                refreshPaths()
-                local _, root = characterRoot()
-                local available = {}
-                for doll in pairs(dolls) do
-                    if doll.Parent and doll.Name == targetName then
-                        available[doll] = true
-                    end
+    local selectedDoll = "Doll Blue"
+    local dollTargets = {
+        ["Doll Blue"] = "DollBlue",
+        ["Doll Red"] = "DollRed",
+        ["Doll White"] = "DollWhite",
+        ["Doll Yellow"] = "DollYellow",
+        ["Doll Black Head"] = "DollBlackHead"
+    }
+    Teleport:AddDropdown("TeleportDoll", {
+        Title = "Chọn Doll",
+        Values = { "Doll Blue", "Doll Red", "Doll White", "Doll Yellow", "Doll Black Head" },
+        Multi = false,
+        Default = 1,
+        Callback = runCallback(function(value)
+            if dollTargets[value] then selectedDoll = value end
+        end)
+    })
+    Teleport:AddButton({
+        Title = "Teleport To Doll",
+        Callback = runCallback(function()
+            refreshPaths()
+            local _, root = characterRoot()
+            local available = {}
+            for doll in pairs(dolls) do
+                if doll.Parent and doll.Name == dollTargets[selectedDoll] then
+                    available[doll] = true
                 end
-                local doll = nearest(available, root)
-                if not doll then
-                    error("Không tìm thấy " .. title .. " trong SpawnedItems.")
-                end
-                teleportTo(doll)
-            end)
-        })
-    end
+            end
+            local doll = nearest(available, root)
+            if not doll then error("Không tìm thấy " .. selectedDoll .. " trong SpawnedItems.") end
+            teleportTo(doll)
+        end)
+    })
 
     Teleport:AddButton({
         Title = "Teleport To Doll Room",
@@ -964,7 +854,38 @@ local initialized, initError = pcall(function()
             if not paper then
                 error("Không tìm thấy DollHouseGimic.Paper trong Server.MapGenerated.Rooms.")
             end
-            teleportTo(paper)
+            teleportTo(paper, -8)
+        end)
+    })
+
+    for _, name in ipairs({ "Rope", "Lighter", "Dish" }) do
+        local targetName = name
+        Teleport:AddButton({
+            Title = "Teleport To " .. targetName,
+            Callback = runCallback(function()
+                refreshPaths()
+                local _, root = characterRoot()
+                local available = {}
+                if itemFolder then
+                    for _, item in ipairs(itemFolder:GetChildren()) do
+                        if item.Name == targetName then available[item] = true end
+                    end
+                end
+                local target = nearest(available, root)
+                if not target then error("Không tìm thấy " .. targetName .. " trong SpawnedItems.") end
+                teleportTo(target)
+            end)
+        })
+    end
+
+    Teleport:AddButton({
+        Title = "Teleport To Rituals Room",
+        Callback = runCallback(function()
+            refreshPaths()
+            local _, root = characterRoot()
+            local sheet = nearest(ritualSheets, root)
+            if not sheet then error("Không tìm thấy Room.Other.Sheet trong Server.MapGenerated.Rooms.") end
+            teleportTo(sheet)
         end)
     })
 
@@ -1021,6 +942,74 @@ local initialized, initError = pcall(function()
         end)
     })
 
+    local configPath = "Petapeta_Config.json"
+    local configIds = { "EspItems", "EspDolls", "EspEnemy", "EspHide", "TPWalk", "TPWalkSpeed", "TeleportDoll", "AutoCollectKey" }
+    local configAvailable = type(isfile) == "function" and type(readfile) == "function" and type(writefile) == "function"
+    local configReady = false
+    local configDirty = false
+    local saveSerial = 0
+    local function saveConfig()
+        if not configAvailable or not configDirty then return end
+        local values = {}
+        for _, id in ipairs(configIds) do
+            local option = Fluent.Options[id]
+            if option then values[id] = option.Value end
+        end
+        local ok = pcall(function()
+            writefile(configPath, HttpService:JSONEncode({ version = 1, values = values }))
+        end)
+        if ok then
+            configDirty = false
+        else
+            notify("Không thể lưu config Petapeta trên executor.", 8)
+        end
+    end
+    if configAvailable then
+        local existsOk, exists = pcall(isfile, configPath)
+        if existsOk and exists then
+            local ok, config = pcall(function() return HttpService:JSONDecode(readfile(configPath)) end)
+            if ok and type(config) == "table" and type(config.values) == "table" then
+                for _, id in ipairs(configIds) do
+                    local value = config.values[id]
+                    local option = Fluent.Options[id]
+                    local valid = false
+                    if id == "TPWalkSpeed" then
+                        valid = type(value) == "number" and value == value and value >= 16 and value <= 200
+                    elseif id == "TeleportDoll" then
+                        valid = type(value) == "string" and dollTargets[value] ~= nil
+                    else
+                        valid = type(value) == "boolean"
+                    end
+                    if option and valid then
+                        local restored = pcall(function() option:SetValue(value) end)
+                        if not restored then notify("Không khôi phục được cài đặt " .. id .. ".", 8) end
+                    end
+                end
+            else
+                notify("Config Petapeta không đọc được; dùng cài đặt mặc định.", 8)
+            end
+        elseif not existsOk then
+            notify("Không thể kiểm tra file config Petapeta.", 8)
+        end
+        for _, id in ipairs(configIds) do
+            local option = Fluent.Options[id]
+            if option then
+                option:OnChanged(function()
+                    if not configReady then return end
+                    configDirty = true
+                    saveSerial = saveSerial + 1
+                    local current = saveSerial
+                    task.delay(0.6, function()
+                        if alive and current == saveSerial then saveConfig() end
+                    end)
+                end)
+            end
+        end
+        configReady = true
+    else
+        notify("Executor không hỗ trợ lưu config cục bộ; cài đặt chỉ giữ trong phiên này.", 10)
+    end
+
     local oldLogo = CoreGui:FindFirstChild("NexusLogoGui")
     if oldLogo then
         oldLogo:Destroy()
@@ -1076,9 +1065,8 @@ local initialized, initError = pcall(function()
 
     if env then
         env.PetapetaCleanup = function()
+            saveConfig()
             alive = false
-            safeAura = false
-            safeGeneration = safeGeneration + 1
             flySerial = flySerial + 1
             disconnectAll(featureConnections)
             disconnectAll(mapConnections)
