@@ -264,8 +264,6 @@ local initialized, initError = pcall(function()
     end
 
     local RunService = game:GetService("RunService")
-    local ReplicatedStorage = game:GetService("ReplicatedStorage")
-    local HttpService = game:GetService("HttpService")
     local Player = Window:AddTab({ Title = "Player", Icon = "user" })
     local mapFolder
     local mapConnections = {}
@@ -276,7 +274,6 @@ local initialized, initError = pcall(function()
     local dollRoomPapers = {}
     local mapHides = {}
     local safePrompts = {}
-    local safePromptConnections = {}
     local enemies = {}
     local espEntries = {}
     local espEnabled = { Items = false, Dolls = false, Enemy = false, Hide = false }
@@ -288,7 +285,6 @@ local initialized, initError = pcall(function()
     local safeAura = false
     local safeJob = false
     local safeAttempted = {}
-    local uploadToken = nil
     local safeGeneration = 0
     local lastSafeNotice = -math.huge
     local espGui = Instance.new("ScreenGui")
@@ -317,11 +313,6 @@ local initialized, initError = pcall(function()
         dollRoomPapers[object] = nil
         mapHides[object] = nil
         safePrompts[object] = nil
-        local connection = safePromptConnections[object]
-        if connection then
-            connection:Disconnect()
-            safePromptConnections[object] = nil
-        end
     end
 
     local function addMapObject(object)
@@ -341,15 +332,6 @@ local initialized, initError = pcall(function()
             if object.Name == "focus" and object.Parent and object.Parent.Name == "InteractPoint" and object.Parent.Parent and object.Parent.Parent.Name == "Safe" then
                 safePrompts[object] = true
             end
-            local function enable()
-                guarded(function()
-                    if alive and object.Parent and not object.Enabled then
-                        object.Enabled = true
-                    end
-                end)
-            end
-            safePromptConnections[object] = object:GetPropertyChangedSignal("Enabled"):Connect(enable)
-            enable()
         end
     end
 
@@ -358,10 +340,6 @@ local initialized, initError = pcall(function()
             return
         end
         disconnectAll(mapConnections)
-        for prompt, connection in pairs(safePromptConnections) do
-            connection:Disconnect()
-            safePromptConnections[prompt] = nil
-        end
         table.clear(mapDoors)
         table.clear(mapTouches)
         table.clear(mapSafes)
@@ -581,47 +559,6 @@ local initialized, initError = pcall(function()
         end
     end
 
-    local function getCircleFrames(safe, index)
-        local door = safe:FindFirstChild("Door")
-        local lock = door and door:FindFirstChild("Lock")
-        local circle = lock and lock:FindFirstChild("Circle" .. index)
-        local gui = circle and circle:FindFirstChild("SurfaceGui")
-        if not gui then
-            return nil
-        end
-        local frames = {}
-        for _, object in ipairs(gui:GetChildren()) do
-            if object:IsA("Frame") then
-                local labels = {}
-                for _, label in ipairs(object:GetDescendants()) do
-                    if label:IsA("TextLabel") then
-                        table.insert(labels, label.Text)
-                    end
-                end
-                if #labels > 0 then
-                    table.insert(frames, { name = object.Name, order = object.LayoutOrder, xScale = object.Position.X.Scale, xOffset = object.Position.X.Offset, yScale = object.Position.Y.Scale, yOffset = object.Position.Y.Offset, labels = labels })
-                end
-            end
-        end
-        return frames
-    end
-
-    local function closestSafe(root)
-        local all = {}
-        for safe in pairs(mapSafes) do
-            if safe.Parent then all[safe] = true end
-        end
-        local readable = {}
-        for safe in pairs(all) do
-            local door = safe:FindFirstChild("Door")
-            local lock = door and door:FindFirstChild("Lock")
-            if lock and lock:FindFirstChild("Circle1") and lock:FindFirstChild("Circle2") and lock:FindFirstChild("Circle3") then
-                readable[safe] = true
-            end
-        end
-        return nearest(readable, root) or nearest(all, root)
-    end
-
     local function hintLabel(paper)
         local gui = paper and (paper:FindFirstChild("SurfaceGui") or paper:FindFirstChildWhichIsA("SurfaceGui", true))
         local label = gui and (gui:FindFirstChild("TextLabel") or gui:FindFirstChildWhichIsA("TextLabel", true))
@@ -654,448 +591,44 @@ local initialized, initError = pcall(function()
         end
     end
 
-    local function makeSafeData()
-        refreshPaths()
-        local _, root = characterRoot()
-        local safe = closestSafe(root)
-        if not safe then
-            error("Không tìm thấy Safe để xuất dữ liệu.")
-        end
-        local circles = {}
-        for i = 1, 3 do
-            circles[i] = getCircleFrames(safe, i) or {}
-        end
-        local hints = {}
-        for paper in pairs(mapPapers) do
-            local label = hintLabel(paper)
-            if paper.Parent and label then
-                table.insert(hints, { path = label:GetFullName(), text = label.Text })
-            end
-        end
-        return HttpService:JSONEncode({ safePath = safe:GetFullName(), circles = circles, hints = hints })
-    end
-
-    local function exportSafe()
-        local data = makeSafeData()
-        local saved = false
-        local copied = false
-        if type(writefile) == "function" then
-            saved = pcall(writefile, "Petapeta_Safe_Diagnostic.json", data)
-        end
-        if type(setclipboard) == "function" then
-            copied = pcall(setclipboard, data)
-        end
-        if not saved and not copied then
-            error("Executor không hỗ trợ writefile hoặc setclipboard.")
-        end
-        notify("Đã xuất dữ liệu Safe" .. (saved and " vào Petapeta_Safe_Diagnostic.json" or "") .. (copied and " và clipboard" or "") .. ". Hãy gửi dữ liệu cho mình.", 12)
-    end
-
-    local diagnosticEvents = {}
-    local diagnosticSnapshots = {}
-    local diagnosticActive = false
-    local diagnosticDecompile = false
-    local diagnosticHook
-    local diagnosticStatus = "not started"
-
-    local function diagnosticValue(value, depth, privateArguments)
-        local kind = typeof(value)
-        if kind == "nil" then return "nil" end
-        if kind == "boolean" or kind == "number" then
-            if kind == "number" and (value ~= value or value == math.huge or value == -math.huge) then return tostring(value) end
-            return value
-        end
-        if kind == "string" then
-            local lower = value:lower()
-            if privateArguments then
-                local allowed = value == "" or value:match("^%d+$") or lower == "open" or lower == "close" or lower == "left" or lower == "right"
-                if not allowed and #value <= 24 then
-                    local ok, isKatakana = pcall(function()
-                        local count = 0
-                        for _, codepoint in utf8.codes(value) do
-                            count = count + 1
-                            if codepoint < 0x30A0 or codepoint > 0x30FF then return false end
-                        end
-                        return count > 0 and count <= 6
-                    end)
-                    allowed = ok and isKatakana
-                end
-                if not allowed then return "[redacted]" end
-            end
-            if #value > 60 or lower:find("token", 1, true) or lower:find("password", 1, true) or lower:find("cookie", 1, true) or lower:find("github_pat", 1, true) then
-                return "[redacted]"
-            end
-            return value
-        end
-        if kind == "Instance" then
-            local ok, name = pcall(function() return value:GetFullName() end)
-            return { class = value.ClassName, path = ok and name or value.Name }
-        end
-        if kind == "table" then
-            if depth >= 3 then return "[depth limit]" end
-            local result = {}
-            local count = 0
-            for key, item in pairs(value) do
-                count = count + 1
-                if count > 30 then
-                    result.truncated = true
-                    break
-                end
-                if type(key) == "number" and key >= 1 and key <= 100 and key % 1 == 0 then
-                    result[tostring(key)] = diagnosticValue(item, depth + 1, privateArguments)
-                elseif type(key) == "string" and (key == "index" or key == "value" or key == "code" or key == "rotation" or key == "circle" or key == "position") then
-                    result[key] = diagnosticValue(item, depth + 1, privateArguments)
-                end
-            end
-            return result
-        end
-        return tostring(value)
-    end
-
-    local function diagnosticProperty(object, name, output)
-        local ok, value = pcall(function() return object[name] end)
-        if ok then output[name] = diagnosticValue(value, 0) end
-    end
-
-    local function diagnosticNode(object, parentId, id)
-        local node = { id = id, parent = parentId, name = object.Name, class = object.ClassName, properties = {}, attributes = {} }
-        local attrsOk, attributes = pcall(function() return object:GetAttributes() end)
-        if attrsOk then
-            for name, value in pairs(attributes) do
-                local lower = name:lower()
-                if lower:find("token", 1, true) or lower:find("password", 1, true) or lower:find("cookie", 1, true) or lower:find("secret", 1, true) then
-                    node.attributes[name] = "[redacted]"
-                else
-                    node.attributes[name] = diagnosticValue(value, 0)
-                end
-            end
-        end
-        local properties = {}
-        if object:IsA("BasePart") then
-            properties = { "CFrame", "Size", "Transparency", "CanCollide", "Anchored", "CanTouch" }
-        elseif object:IsA("Attachment") then
-            properties = { "CFrame", "WorldCFrame" }
-        elseif object:IsA("ProximityPrompt") then
-            properties = { "Enabled", "ActionText", "ObjectText", "HoldDuration", "MaxActivationDistance", "RequiresLineOfSight", "KeyboardKeyCode", "Style" }
-        elseif object:IsA("GuiObject") then
-            properties = { "Visible", "Position", "Size", "AnchorPoint", "Rotation", "LayoutOrder", "AbsolutePosition", "AbsoluteSize", "ZIndex" }
-            if object:IsA("TextLabel") or object:IsA("TextButton") then
-                table.insert(properties, "Text")
-                table.insert(properties, "TextColor3")
-            end
-        elseif object:IsA("SurfaceGui") then
-            properties = { "Enabled", "Face", "AlwaysOnTop", "CanvasSize", "Adornee" }
-        elseif object:IsA("ValueBase") then
-            properties = { "Value" }
-        elseif object:IsA("Model") then
-            properties = { "WorldPivot", "PrimaryPart" }
-        elseif object:IsA("LuaSourceContainer") then
-            properties = { "Disabled", "RunContext" }
-        end
-        for _, name in ipairs(properties) do
-            diagnosticProperty(object, name, node.properties)
-        end
-        return node
-    end
-
-    local function diagnosticTree(root, limit)
-        local nodes = {}
-        local queue = { { object = root, parent = 0 } }
-        local index = 1
-        while index <= #queue and #nodes < limit do
-            local item = queue[index]
-            index = index + 1
-            local id = #nodes + 1
-            local ok, node = pcall(diagnosticNode, item.object, item.parent, id)
-            if ok then
-                table.insert(nodes, node)
-                local childrenOk, children = pcall(function() return item.object:GetChildren() end)
-                if childrenOk then
-                    for _, child in ipairs(children) do
-                        table.insert(queue, { object = child, parent = id })
-                    end
-                end
-            end
-        end
-        return { nodes = nodes, truncated = index <= #queue, limit = limit }
-    end
-
-    local function diagnosticSafe()
-        local player = Players.LocalPlayer
-        local character = player and player.Character
-        local root = character and character:FindFirstChild("HumanoidRootPart")
-        return root and closestSafe(root) or nil
-    end
-
-    local function diagnosticSnapshot(label)
-        refreshPaths()
-        local safe = diagnosticSafe()
-        if not safe then error("Không tìm thấy Safe. Hãy đến gần Safe và thử lại.") end
-        local hints = {}
-        for paper in pairs(mapPapers) do
-            if paper.Parent then
-                local text = hintLabel(paper)
-                table.insert(hints, { path = paper:GetFullName(), text = text and text.Text or "", position = tostring(findPosition(paper)) })
-                if #hints >= 30 then break end
-            end
-        end
-        local ui = {}
-        local playerGui = Players.LocalPlayer and Players.LocalPlayer:FindFirstChildOfClass("PlayerGui")
-        if playerGui then
-            local seen = {}
-            for _, object in ipairs(playerGui:GetDescendants()) do
-                local lower = object.Name:lower()
-                if (lower:find("safe", 1, true) or lower:find("dial", 1, true) or lower:match("^lock")) and not seen[object] then
-                    local ancestor = object.Parent
-                    local nested = false
-                    while ancestor and ancestor ~= playerGui do
-                        if seen[ancestor] then nested = true break end
-                        ancestor = ancestor.Parent
-                    end
-                    if not nested then
-                        seen[object] = true
-                        table.insert(ui, { path = object:GetFullName(), tree = diagnosticTree(object, 400) })
-                        if #ui >= 5 then break end
-                    end
-                end
-            end
-        end
-        return { phase = label, time = os.time(), safePath = safe:GetFullName(), tree = diagnosticTree(safe, 2000), hints = hints, ui = ui }
-    end
-
-    local function installDiagnosticHook()
-        if not env or type(hookmetamethod) ~= "function" or type(getnamecallmethod) ~= "function" or type(newcclosure) ~= "function" then
-            return nil, "Executor thiếu hookmetamethod, getnamecallmethod, newcclosure hoặc getgenv."
-        end
-        local existing = env.PetapetaSafeDiagnosticHook
-        if type(existing) == "table" and existing.installed then return existing end
-        local state = { installed = false, busy = false, handler = nil }
-        local original
-        local ok = pcall(function()
-            original = hookmetamethod(game, "__namecall", newcclosure(function(object, ...)
-                if not state.busy and state.handler then
-                    local method = getnamecallmethod()
-                    if method == "FireServer" or method == "InvokeServer" then
-                        local allowed = true
-                        if type(checkcaller) == "function" then
-                            local checked, result = pcall(checkcaller)
-                            if checked and result then allowed = false end
-                        end
-                        if allowed then
-                            state.busy = true
-                            pcall(state.handler, object, method, ...)
-                            state.busy = false
-                        end
-                    end
-                end
-                return original(object, ...)
-            end))
-        end)
-        if not ok or type(original) ~= "function" then
-            return nil, "Không cài được hook ghi remote."
-        end
-        state.installed = true
-        env.PetapetaSafeDiagnosticHook = state
-        return state
-    end
-
-    local function onDiagnosticRemote(object, method, ...)
-        if not diagnosticActive or #diagnosticEvents >= 250 or typeof(object) ~= "Instance" then return end
-        if not object:IsA("RemoteEvent") and not object:IsA("RemoteFunction") then return end
-        local count = select("#", ...)
-        local args = {}
-        for i = 1, math.min(count, 8) do
-            args[i] = diagnosticValue(select(i, ...), 0, true)
-        end
-        table.insert(diagnosticEvents, { time = os.clock(), path = object:GetFullName(), class = object.ClassName, method = method, argumentCount = count, arguments = args })
-    end
-
-    local function startSafeCapture()
-        diagnosticActive = false
-        table.clear(diagnosticEvents)
-        table.clear(diagnosticSnapshots)
-        table.insert(diagnosticSnapshots, diagnosticSnapshot("before"))
-        local state, failure = installDiagnosticHook()
-        if state then
-            diagnosticHook = state
-            diagnosticActive = true
-            state.handler = onDiagnosticRemote
-            diagnosticStatus = "recording"
-            notify("Đang ghi Safe. Hãy mở khóa, xoay các vòng và bấm Mở; sau đó bấm Stop Safe Capture.", 12)
-        else
-            diagnosticStatus = failure
-            notify("Đã chụp trạng thái Safe nhưng không ghi được remote: " .. failure, 12)
-        end
-    end
-
-    local function stopSafeCapture()
-        diagnosticActive = false
-        if diagnosticHook and diagnosticHook.handler == onDiagnosticRemote then diagnosticHook.handler = nil end
-        diagnosticStatus = "stopped"
-        table.insert(diagnosticSnapshots, diagnosticSnapshot("after"))
-        notify("Đã lưu " .. #diagnosticEvents .. " remote liên quan và trạng thái sau. Hãy xuất hoặc upload log.", 10)
-    end
-
-    local function diagnosticScripts(safe)
-        local result = { enabled = diagnosticDecompile, records = {}, limit = 10 }
-        if not diagnosticDecompile then return result end
-        local decompiler = decompile or (env and env.decompile)
-        if type(decompiler) ~= "function" then
-            result.error = "Executor không có hàm decompile. Dex có thể cung cấp hàm này nếu được bật."
-            return result
-        end
-        local candidates = {}
-        local seen = {}
-        local function consider(object, insideSafe)
-            if seen[object] or not object:IsA("LuaSourceContainer") then return end
-            local viable = object:IsA("LocalScript") or object:IsA("ModuleScript")
-            if object:IsA("Script") then
-                local ok, context = pcall(function() return object.RunContext end)
-                viable = ok and context == Enum.RunContext.Client
-            end
-            if not viable then return end
-            local name = object.Name:lower()
-            if insideSafe or name:find("safe", 1, true) or name:find("lock", 1, true) or name:find("memo", 1, true) or name:find("focus", 1, true) or name:find("gimmick", 1, true) then
-                seen[object] = true
-                table.insert(candidates, object)
-            end
-        end
-        if safe then
-            for _, object in ipairs(safe:GetDescendants()) do consider(object, true) end
-        end
-        local player = Players.LocalPlayer
-        local sources = { ReplicatedStorage }
-        local scripts = player and player:FindFirstChild("PlayerScripts")
-        local gui = player and player:FindFirstChildOfClass("PlayerGui")
-        if scripts then table.insert(sources, scripts) end
-        if gui then table.insert(sources, gui) end
-        for _, source in ipairs(sources) do
-            for _, object in ipairs(source:GetDescendants()) do consider(object, false) end
-        end
-        result.candidateCount = #candidates
-        for i = 1, math.min(#candidates, 10) do
-            local object = candidates[i]
-            local record = { path = object:GetFullName(), class = object.ClassName, status = "pending" }
-            local finished = false
-            local success, source
-            task.spawn(function()
-                success, source = pcall(decompiler, object)
-                finished = true
-            end)
-            local deadline = os.clock() + 5
-            while not finished and os.clock() < deadline do task.wait(0.1) end
-            if not finished then
-                record.status = "timeout"
-            elseif not success or type(source) ~= "string" then
-                record.status = "failed"
-            else
-                record.status = "ok"
-                record.source = source:sub(1, 50000)
-                record.truncated = #source > 50000
-            end
-            table.insert(result.records, record)
-        end
-        return result
-    end
-
-    local oldMakeSafeData = makeSafeData
-    makeSafeData = function()
-        local snapshot = diagnosticSnapshot("export")
-        local safe = diagnosticSafe()
-        local basicOk, basic = pcall(oldMakeSafeData)
-        local parsed = nil
-        if basicOk then
-            local ok, value = pcall(function() return HttpService:JSONDecode(basic) end)
-            if ok then parsed = value end
-        end
-        return HttpService:JSONEncode({
-            version = 2,
-            captureStatus = diagnosticStatus,
-            remoteFilter = "all outgoing remotes during capture; string arguments redacted except simple safe values",
-            basic = parsed,
-            snapshots = diagnosticSnapshots,
-            current = snapshot,
-            remotes = diagnosticEvents,
-            remoteLimit = 250,
-            scripts = diagnosticScripts(safe)
-        })
-    end
-
     local function runSafeJob(safe, prompt, generation)
         if safeJob then return end
         safeJob = true
         local ok, err = pcall(function()
-            local event = ReplicatedStorage:FindFirstChild("MemoTextColorUpdateEvent")
-            if not event or not event:IsA("RemoteEvent") then
-                error("Không tìm thấy MemoTextColorUpdateEvent.")
-            end
             if type(fireproximityprompt) ~= "function" then
                 error("Executor không hỗ trợ fireproximityprompt.")
             end
             local _, root = characterRoot()
-            local paper = closestHint(root)
-            local label = paper and hintLabel(paper)
-            if not label or label.Text == "" then
-                error("Chưa tìm thấy Hint Paper tầng hiện tại.")
-            end
-            local symbols = { "イ", "ロ", "ハ", "ニ", "ホ", "ヘ", "ト", "チ", "リ", "ヌ", "ル", "ヲ" }
-            local numbers = {}
-            for index, symbol in ipairs(symbols) do
-                numbers[symbol] = index
-            end
-            local target = {}
-            local chars = {}
-            for _, codepoint in utf8.codes(label.Text) do
-                local symbol = utf8.char(codepoint)
-                if numbers[symbol] then
-                    table.insert(chars, symbol)
-                    table.insert(target, numbers[symbol])
-                elseif not symbol:match("^%s$") then
-                    error("Hint Paper có ký tự chưa biết: " .. symbol)
-                end
-            end
-            if #target ~= 3 then
-                error("Hint Paper phải có đúng 3 ký tự.")
-            end
-            for index = 1, 3 do
-                local frames = getCircleFrames(safe, index)
-                local found = false
-                for _, frame in ipairs(frames or {}) do
-                    for _, text in ipairs(frame.labels) do
-                        if text == chars[index] then found = true end
-                    end
-                end
-                if not found then
-                    error("Không thấy ký tự " .. chars[index] .. " ở Circle" .. index .. ".")
-                end
-            end
-            if not alive or not safeAura or generation ~= safeGeneration or not safe.Parent or not prompt.Parent then
-                return
-            end
-            local position = promptPosition(prompt)
-            if not position or (position - root.Position).Magnitude > prompt.MaxActivationDistance then
-                error("Đã rời khỏi tầm Safe.InteractPoint.focus.")
-            end
-            if safeIsOpen(safe) then
-                notify("Safe đã được báo mở.")
-                return
-            end
-            fireproximityprompt(prompt)
-            task.wait(0.3)
             if not alive or not safeAura or generation ~= safeGeneration or not safe.Parent then return end
-            event:FireServer(target)
-            safeAttempted[safe] = true
-            task.wait(0.3)
             if safeIsOpen(safe) then
-                notify("Safe đã được báo mở.")
+                local point = safe:FindFirstChild("HandleInteractPoint")
+                local handle = point and point:FindFirstChild("handle")
+                if not handle or not handle:IsA("ProximityPrompt") then
+                    error("Không tìm thấy Safe.HandleInteractPoint.handle.")
+                end
+                local position = promptPosition(handle)
+                if not handle.Enabled then error("Prompt mở cửa két chưa được bật.") end
+                if not position or (position - root.Position).Magnitude > handle.MaxActivationDistance then
+                    error("Hãy đến gần tay nắm két.")
+                end
+                if safeAttempted[safe] == "handle" then return end
+                fireproximityprompt(handle)
+                safeAttempted[safe] = "handle"
+                notify("Đã thử prompt Open; hãy kiểm tra cửa két và Key.", 10)
             else
-                notify("Đã gửi mã " .. table.concat(target, ", ") .. ". Chưa xác nhận Safe mở; remote có thể chỉ cập nhật màu Memo.", 12)
+                if safeAttempted[safe] == "focus" then return end
+                if not prompt or not prompt.Parent or not prompt.Enabled then
+                    error("Prompt Unlock chưa được bật.")
+                end
+                local position = promptPosition(prompt)
+                if not position or (position - root.Position).Magnitude > prompt.MaxActivationDistance then return end
+                fireproximityprompt(prompt)
+                safeAttempted[safe] = "focus"
+                notify("Đã thử mở giao diện vòng khóa. Hãy tự xoay theo Hint Paper; chưa xác định được cách tự xoay.", 12)
             end
         end)
         safeJob = false
-        if not ok then
-            safeNote("Safe Aura: " .. tostring(err))
-        end
+        if not ok then safeNote("Auto Open Safe: " .. tostring(err)) end
     end
 
     local function renderPart(object)
@@ -1224,101 +757,19 @@ local initialized, initError = pcall(function()
         end
     end
 
-    local function uploadSafeData()
-        if not uploadToken or uploadToken == "" then
-            error("Hãy nhập token GitHub vào ô phía trên trước khi tải log.")
-        end
-        local requestFn = request or http_request or (syn and syn.request) or (http and http.request)
-        if type(requestFn) ~= "function" then
-            error("Executor không hỗ trợ HTTP request.")
-        end
-        local data = makeSafeData()
-        local api = "https://api.github.com/repos/nguyennhlat2004/ATx-Project"
-        local function github(method, path, body)
-            local options = {
-                Url = api .. path,
-                Method = method,
-                Headers = {
-                    Authorization = "Bearer " .. uploadToken,
-                    Accept = "application/vnd.github+json",
-                    ["Content-Type"] = "application/json",
-                    ["X-GitHub-Api-Version"] = "2022-11-28"
-                }
-            }
-            if body then options.Body = HttpService:JSONEncode(body) end
-            local success, result = pcall(requestFn, options)
-            if not success or type(result) ~= "table" then
-                error("Không thể kết nối API GitHub.")
-            end
-            local code = tonumber(result.StatusCode or result.Status or 0) or 0
-            if code < 200 or code >= 300 then
-                error("GitHub API trả mã " .. tostring(code) .. ". Kiểm tra token, quyền repo hoặc nhánh main.")
-            end
-            local parsed, decoded = pcall(function() return HttpService:JSONDecode(result.Body or "") end)
-            if not parsed or type(decoded) ~= "table" then
-                error("Không đọc được phản hồi từ GitHub API.")
-            end
-            return decoded
-        end
-        local ref = github("GET", "/git/ref/heads/main")
-        local parent = ref.object and ref.object.sha
-        if not parent then error("Không đọc được commit main.") end
-        local commit = github("GET", "/git/commits/" .. parent)
-        local baseTree = commit.tree and commit.tree.sha
-        if not baseTree then error("Không đọc được tree main.") end
-        local blob = github("POST", "/git/blobs", { content = data, encoding = "utf-8" })
-        if not blob.sha then error("Không tạo được blob log.") end
-        local tree = github("POST", "/git/trees", { base_tree = baseTree, tree = { { path = "Petapeta_Safe_Diagnostic.json", mode = "100644", type = "blob", sha = blob.sha } } })
-        if not tree.sha then error("Không tạo được tree log.") end
-        local newCommit = github("POST", "/git/commits", { message = "", tree = tree.sha, parents = { parent } })
-        if not newCommit.sha then error("Không tạo được commit rỗng cho log.") end
-        github("PATCH", "/git/refs/heads/main", { sha = newCommit.sha, force = false })
-        uploadToken = nil
-        notify("Đã tải Petapeta_Safe_Diagnostic.json lên GitHub; token đã xóa khỏi bộ nhớ script.", 10)
-    end
-
-    local SafeSection = Main:AddSection("Safe Aura")
+    local SafeSection = Main:AddSection("Safe")
     SafeSection:AddToggle("SafeAura", {
-        Title = "Auto Open Safe (Thử nghiệm)",
+        Title = "Auto Open Safe",
         Default = false,
         Callback = runCallback(function(value)
             safeAura = value
             safeGeneration = safeGeneration + 1
             if value then
                 table.clear(safeAttempted)
-                notify("Safe Aura đọc Hint Paper và gửi mã một lần; chưa xác nhận remote mở Safe.", 10)
+                notify("Tự mở giao diện và thử tay nắm sau khi Unlocked; bạn vẫn phải tự xoay vòng.", 10)
             end
         end)
     })
-    SafeSection:AddButton({ Title = "Start Safe Capture", Callback = runCallback(startSafeCapture) })
-    SafeSection:AddButton({ Title = "Stop Safe Capture", Callback = runCallback(stopSafeCapture) })
-    SafeSection:AddToggle("SafeDiagnosticDecompile", {
-        Title = "Include Decompiled Scripts",
-        Default = false,
-        Callback = runCallback(function(value)
-            diagnosticDecompile = value
-            if value then
-                notify("Cảnh báo: decompiler có thể gửi bytecode tới bên thứ ba. Source sẽ nằm trong log công khai khi upload.", 15)
-            end
-        end)
-    })
-    SafeSection:AddButton({ Title = "Export Safe Data", Callback = runCallback(exportSafe) })
-    local tokenInput
-    local clearingToken = false
-    tokenInput = SafeSection:AddInput("SafeUploadToken", {
-        Title = "GitHub Token (tạm thời)",
-        Placeholder = "Dán token rồi xác nhận",
-        Finished = true,
-        Callback = runCallback(function(value)
-            if clearingToken or value == "" then return end
-            uploadToken = value
-            clearingToken = true
-            if tokenInput then tokenInput:SetValue("") end
-            clearingToken = false
-            notify("Đã nhận token trong bộ nhớ; ô nhập đã được xóa.")
-        end)
-    })
-    SafeSection:AddButton({ Title = "Upload Safe Data to GitHub", Callback = runCallback(uploadSafeData) })
 
     local EspSection = Main:AddSection("ESP")
     EspSection:AddToggle("EspItems", { Title = "ESP Items", Default = false, Callback = runCallback(function(value)
@@ -1402,9 +853,7 @@ local initialized, initError = pcall(function()
                             local safe = prompt.Parent and prompt.Parent.Parent
                             if not safe then
                                 safeNote("Chưa tìm thấy Safe trong các Room đã tải.")
-                            elseif safeIsOpen(safe) then
-                                safeNote("Safe gần nhất đã mở.")
-                            elseif position and (position - root.Position).Magnitude <= prompt.MaxActivationDistance and not safeAttempted[safe] then
+                            elseif position and (position - root.Position).Magnitude <= prompt.MaxActivationDistance then
                                 local generation = safeGeneration
                                 task.spawn(function() runSafeJob(safe, prompt, generation) end)
                             end
@@ -1628,18 +1077,11 @@ local initialized, initError = pcall(function()
     if env then
         env.PetapetaCleanup = function()
             alive = false
-            diagnosticActive = false
-            if diagnosticHook and diagnosticHook.handler == onDiagnosticRemote then diagnosticHook.handler = nil end
             safeAura = false
             safeGeneration = safeGeneration + 1
             flySerial = flySerial + 1
-            uploadToken = nil
             disconnectAll(featureConnections)
             disconnectAll(mapConnections)
-            for prompt, connection in pairs(safePromptConnections) do
-                connection:Disconnect()
-                safePromptConnections[prompt] = nil
-            end
             for object in pairs(espEntries) do
                 destroyEsp(object)
             end
