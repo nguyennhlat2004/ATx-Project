@@ -744,72 +744,79 @@ local initialized, initError = pcall(function()
             task.wait(1)
         end
     end)
-    local Teleport = Main:AddSection("Teleport")
+    local function teleportOfuda()
+        refreshPaths()
+        local _, root = characterRoot()
+        local box = nearest(boxes, root)
+        if not box then error("Không tìm thấy Ofuda Box trong SpawnedItems.") end
+        teleportTo(box)
+    end
 
-    Teleport:AddButton({
-        Title = "Teleport To Safe",
-        Callback = runCallback(function()
-            refreshPaths()
-            local _, root = characterRoot()
-            local doors = {}
-            for safe in pairs(mapSafes) do
-                local door = safe:FindFirstChild("Door")
-                if door and door.Parent then
-                    doors[door] = true
-                end
-            end
-            local door = nearest(doors, root)
-            if not door then
-                error("Không tìm thấy Safe.Door trong Server.MapGenerated.Rooms.")
-            end
-            teleportTo(door)
-        end)
-    })
+    local function teleportSpawnedKey()
+        refreshPaths()
+        local _, root = characterRoot()
+        local available = {}
+        for key in pairs(keys) do
+            if key.Parent then available[key] = true end
+        end
+        local key = nearest(available, root)
+        if not key then error("Không tìm thấy Key trong SpawnedItems.") end
+        teleportTo(key)
+    end
 
-    Teleport:AddButton({
-        Title = "Teleport To Ofuda Box",
-        Callback = runCallback(function()
-            refreshPaths()
-            local _, root = characterRoot()
-            local box = nearest(boxes, root)
-            if not box then
-                error("Không tìm thấy Ofuda Box trong SpawnedItems.")
-            end
-            teleportTo(box)
-        end)
-    })
+    local function teleportSafe()
+        refreshPaths()
+        local _, root = characterRoot()
+        local doors = {}
+        for safe in pairs(mapSafes) do
+            local door = safe:FindFirstChild("Door")
+            if door and door.Parent then doors[door] = true end
+        end
+        local door = nearest(doors, root)
+        if not door then error("Không tìm thấy Safe.Door trong Server.MapGenerated.Rooms.") end
+        teleportTo(door)
+    end
 
-    Teleport:AddButton({
-        Title = "Teleport To Key",
-        Callback = runCallback(function()
-            refreshPaths()
-            local _, root = characterRoot()
-            local available = {}
-            for key in pairs(keys) do
-                if key.Parent then
-                    available[key] = true
-                end
-            end
-            local key = nearest(available, root)
-            if not key then
-                error("Không tìm thấy Key trong SpawnedItems.")
-            end
-            teleportTo(key)
-        end)
-    })
+    local function teleportSafeKey()
+        refreshPaths()
+        local _, root = characterRoot()
+        local safe = nearest(mapSafes, root)
+        if not safe then error("Không tìm thấy Safe trong Server.MapGenerated.Rooms.") end
+        local unlocked = safe:FindFirstChild("Unlocked")
+        if not unlocked or not unlocked:IsA("BoolValue") or not unlocked.Value then
+            error("Safe chưa báo Unlock; Key có thể đang bị ẩn. Hãy mở khóa Safe trước.")
+        end
+        local key = safe:FindFirstChild("Key")
+        local keyHere = safe:FindFirstChild("KeyHere")
+        local keyPosition = key and findPosition(key)
+        local expectedPosition = keyHere and findPosition(keyHere)
+        if not keyPosition or not expectedPosition or (keyPosition.Position - expectedPosition.Position).Magnitude > 30 then
+            error("Key trong Safe chưa xuất hiện tại KeyHere; hãy đợi rồi thử lại.")
+        end
+        teleportTo(key)
+    end
 
-    Teleport:AddButton({
-        Title = "Teleport To Hint Paper",
-        Callback = runCallback(function()
-            refreshPaths()
-            local _, root = characterRoot()
-            local paper = nearest(mapPapers, root)
-            if not paper then
-                error("Không tìm thấy HintPaper trong Server.MapGenerated.Rooms.")
-            end
-            teleportTo(paper)
-        end)
-    })
+    local function teleportHint()
+        refreshPaths()
+        local _, root = characterRoot()
+        local paper = nearest(mapPapers, root)
+        if not paper then error("Không tìm thấy HintPaper trong Server.MapGenerated.Rooms.") end
+        teleportTo(paper)
+    end
+
+    local Level1Teleport = Main:AddSection("Teleport · Level 1")
+    Level1Teleport:AddButton({ Title = "Teleport To Key", Callback = runCallback(teleportSpawnedKey) })
+    Level1Teleport:AddButton({ Title = "Teleport To Ofuda Box", Callback = runCallback(teleportOfuda) })
+
+    for _, level in ipairs({ 2, 3 }) do
+        local section = Main:AddSection("Teleport · Level " .. level)
+        section:AddButton({ Title = "Teleport To Key (Safe)", Callback = runCallback(teleportSafeKey) })
+        section:AddButton({ Title = "Teleport To Ofuda Box", Callback = runCallback(teleportOfuda) })
+        section:AddButton({ Title = "Teleport To Safe", Callback = runCallback(teleportSafe) })
+        section:AddButton({ Title = "Teleport To Hint Paper", Callback = runCallback(teleportHint) })
+    end
+
+    local Level4Teleport = Main:AddSection("Teleport · Level 4")
 
     local selectedDoll = "Doll Blue"
     local dollTargets = {
@@ -819,7 +826,7 @@ local initialized, initError = pcall(function()
         ["Doll Yellow"] = "DollYellow",
         ["Doll Black Head"] = "DollBlackHead"
     }
-    Teleport:AddDropdown("TeleportDoll", {
+    Level4Teleport:AddDropdown("TeleportDoll", {
         Title = "Chọn Doll",
         Values = { "Doll Blue", "Doll Red", "Doll White", "Doll Yellow", "Doll Black Head" },
         Multi = false,
@@ -828,7 +835,7 @@ local initialized, initError = pcall(function()
             if dollTargets[value] then selectedDoll = value end
         end)
     })
-    Teleport:AddButton({
+    Level4Teleport:AddButton({
         Title = "Teleport To Doll",
         Callback = runCallback(function()
             refreshPaths()
@@ -845,7 +852,7 @@ local initialized, initError = pcall(function()
         end)
     })
 
-    Teleport:AddButton({
+    Level4Teleport:AddButton({
         Title = "Teleport To Doll Room",
         Callback = runCallback(function()
             refreshPaths()
@@ -858,9 +865,11 @@ local initialized, initError = pcall(function()
         end)
     })
 
+    local Level5Teleport = Main:AddSection("Teleport · Level 5")
+
     for _, name in ipairs({ "Rope", "Lighter", "Dish" }) do
         local targetName = name
-        Teleport:AddButton({
+        Level5Teleport:AddButton({
             Title = "Teleport To " .. targetName,
             Callback = runCallback(function()
                 refreshPaths()
@@ -878,7 +887,7 @@ local initialized, initError = pcall(function()
         })
     end
 
-    Teleport:AddButton({
+    Level5Teleport:AddButton({
         Title = "Teleport To Rituals Room",
         Callback = runCallback(function()
             refreshPaths()
