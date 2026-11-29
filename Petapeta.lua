@@ -306,12 +306,15 @@ local initialized, initError = pcall(function()
     local notifyEnemy = false
     local lastEnemy
     local mapHides = {}
+    local mapEspItems = {}
+    local mapEspNames = { Rope = true, Lighter = true, Dish = true }
     local enemies = {}
     local espEntries = {}
     local espSelection = {}
-    local espValues = { "Key", "Ofuda Box", "Hint Paper", "Safe", "Doll Blue", "Doll Red", "Doll White", "Doll Yellow", "Doll Black Head", "Petapeta", "Tủ trốn" }
+    local espValues = { "Key", "Ofuda Box", "Hint Paper", "Safe", "Doll Blue", "Doll Red", "Doll White", "Doll Yellow", "Doll Black Head", "Dish", "Lighter", "Rope", "Petapeta", "Tủ trốn" }
     local espAllowed = {}
     for _, name in ipairs(espValues) do espAllowed[name] = true end
+    local syncEspTargets
     local featureConnections = {}
     local flyActive = false
     local flySerial = 0
@@ -362,9 +365,13 @@ local initialized, initError = pcall(function()
         dollMovePrompts[object] = nil
         if keys[object] and keys[object].scope == "map" then removeKey(object) end
         mapHides[object] = nil
+        mapEspItems[object] = nil
     end
 
     local function addMapObject(object)
+        if mapEspNames[object.Name] and (object:IsA("Model") or object:IsA("BasePart") or object:IsA("Tool")) then
+            mapEspItems[object] = true
+        end
         local parent = object.Parent
         local inRoomDoorContainer = parent and (parent.Name == "Room" or (parent.Name == "Doors" and parent.Parent and parent.Parent.Name == "Room"))
         if object:IsA("Model") and (object.Name:match("^Fusuma%d+$") or (inRoomDoorContainer and (object.Name == "Door" or object.Name:match("^Door%d+$")))) then
@@ -412,6 +419,7 @@ local initialized, initError = pcall(function()
         table.clear(dollHeadPrompts)
         table.clear(dollMovePrompts)
         table.clear(mapHides)
+        table.clear(mapEspItems)
         mapFolder = folder
         if not folder then
             return
@@ -452,6 +460,7 @@ local initialized, initError = pcall(function()
         end
         lastEnemy = enemy
         if syncCollectTargets then syncCollectTargets() end
+        if syncEspTargets then syncEspTargets() end
     end
 
     describeLevel = function()
@@ -703,6 +712,7 @@ local initialized, initError = pcall(function()
         if object:IsA("Model") then
             return object.PrimaryPart or object:FindFirstChildWhichIsA("BasePart", true)
         end
+        if object:IsA("Tool") then return object:FindFirstChildWhichIsA("BasePart", true) end
         return nil
     end
 
@@ -720,7 +730,7 @@ local initialized, initError = pcall(function()
         local part = renderPart(object)
         if not part then return end
         local highlight = Instance.new("Highlight")
-        highlight.Adornee = object
+        highlight.Adornee = object:IsA("Tool") and part or object
         highlight.FillColor = color
         highlight.OutlineColor = color
         highlight.FillTransparency = 0.65
@@ -778,6 +788,25 @@ local initialized, initError = pcall(function()
         for doll, title in pairs(dolls) do
             if espSelection[title] then wanted[doll] = { "Dolls", title, Color3.fromRGB(0, 255, 100) } end
         end
+        if itemFolder then
+            for _, item in ipairs(itemFolder:GetChildren()) do
+                local name = dollNames[item.Name] or collectName(item)
+                if espSelection[name] and name ~= "Key" and name ~= "Ofuda Box" and not dollNames[item.Name] and (item:IsA("Model") or item:IsA("BasePart") or item:IsA("Tool")) then
+                    wanted[item] = { "Items", name, Color3.fromRGB(0, 255, 100) }
+                end
+            end
+        end
+        for item in pairs(mapEspItems) do
+            if item.Parent and espSelection[item.Name] then
+                local ancestor = item.Parent
+                local nested = false
+                while ancestor and ancestor ~= mapFolder do
+                    if ancestor.Name == item.Name and mapEspItems[ancestor] then nested = true break end
+                    ancestor = ancestor.Parent
+                end
+                if not nested then wanted[item] = { "Items", item.Name, Color3.fromRGB(0, 255, 100) } end
+            end
+        end
         if espSelection["Petapeta"] then
             for enemy in pairs(enemies) do wanted[enemy] = { "Enemy", "Petapeta", Color3.fromRGB(255, 50, 50) } end
         end
@@ -831,7 +860,7 @@ local initialized, initError = pcall(function()
     end
 
     local EspSection = Main:AddSection("ESP")
-    EspSection:AddDropdown("EspTargets", {
+    local espDropdown = EspSection:AddDropdown("EspTargets", {
         Title = "Chọn ESP",
         Description = "Có thể chọn nhiều mục cùng lúc",
         Values = espValues,
@@ -848,6 +877,26 @@ local initialized, initError = pcall(function()
             collectEsp()
         end)
     })
+
+    syncEspTargets = function()
+        local changed = false
+        if itemFolder then
+            for _, item in ipairs(itemFolder:GetChildren()) do
+                if item:IsA("Model") or item:IsA("BasePart") or item:IsA("Tool") then
+                    local name = dollNames[item.Name] or collectName(item)
+                    if name ~= "" and #name <= 120 and not espAllowed[name] then
+                        espAllowed[name] = true
+                        table.insert(espValues, name)
+                        changed = true
+                    end
+                end
+            end
+        end
+        if changed then
+            table.sort(espValues)
+            espDropdown:SetValues(espValues)
+        end
+    end
 
     local NotifySection = Main:AddSection("Notify")
     NotifySection:AddToggle("NotifyPetapeta", {
@@ -1085,6 +1134,7 @@ local initialized, initError = pcall(function()
         local seen = {}
         local codes = {}
         local function addCode(code)
+            if code == "123456789" then return end
             if not seen[code] then
                 seen[code] = true
                 table.insert(codes, code)
@@ -1164,13 +1214,11 @@ local initialized, initError = pcall(function()
             local codes = getTVCodes()
             if #codes == 0 then
                 notify("Code: chưa có", 8)
-            elseif #codes == 1 then
-                notify("Code: " .. codes[1], 15)
             else
                 for i = 1, #codes, 6 do
                     local group = {}
-                    for j = i, math.min(i + 5, #codes) do table.insert(group, codes[j]) end
-                    notify("Code TV: " .. table.concat(group, " · "), 25)
+                    for j = i, math.min(i + 5, #codes) do table.insert(group, '- "' .. codes[j] .. '"') end
+                    notify(table.concat(group, "\n"), 25)
                 end
             end
         end)
@@ -1209,23 +1257,7 @@ local initialized, initError = pcall(function()
 
     local Level6Teleport = Main:AddSection("Teleport · Level 6")
     Level6Teleport:AddButton({
-        Title = "Skip Run Stage 1",
-        Callback = runCallback(function()
-            local server = Workspace:FindFirstChild("Server")
-            local generated = server and server:FindFirstChild("MapGenerated")
-            local rooms = generated and generated:FindFirstChild("Rooms")
-            local room = rooms and rooms:FindFirstChild("CandleRoom")
-            local props = room and room:FindFirstChild("Props")
-            local stand = props and props:FindFirstChild("LighterStand")
-            local hit = stand and stand:FindFirstChild("HitCheckPart")
-            if hit and hit:IsA("BasePart") then
-                local position = hit.Position + Vector3.new(0, 6, 0)
-                teleportTo(position, nil, position.Y)
-            end
-        end)
-    })
-    Level6Teleport:AddButton({
-        Title = "Skip Run Stage 2 (Beta)",
+        Title = "Skip Puzzle And Run",
         Callback = runCallback(function()
             local server = Workspace:FindFirstChild("Server")
             local core = server and server:FindFirstChild("MapCore")
@@ -1372,8 +1404,22 @@ local initialized, initError = pcall(function()
                     if id == "EspTargets" then
                         if type(value) == "table" then
                             local filtered = {}
+                            local valuesChanged = false
+                            local count = 0
                             for name, enabled in pairs(value) do
-                                if enabled == true and espAllowed[name] then filtered[name] = true end
+                                if enabled == true and type(name) == "string" and #name > 0 and #name <= 120 and count < 100 then
+                                    filtered[name] = true
+                                    count = count + 1
+                                    if not espAllowed[name] then
+                                        espAllowed[name] = true
+                                        table.insert(espValues, name)
+                                        valuesChanged = true
+                                    end
+                                end
+                            end
+                            if valuesChanged then
+                                table.sort(espValues)
+                                espDropdown:SetValues(espValues)
                             end
                             value = filtered
                             valid = true
