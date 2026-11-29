@@ -8,7 +8,7 @@ local HttpService = game:GetService("HttpService")
 local function fallbackNotify(content)
     pcall(function()
         StarterGui:SetCore("SendNotification", {
-            Title = "Petapeta",
+            Title = "Nexus Stella ⭐️",
             Text = tostring(content),
             Duration = 8
         })
@@ -27,7 +27,7 @@ end
 local function notify(content, duration)
     local ok = pcall(function()
         Fluent:Notify({
-            Title = "Petapeta",
+            Title = "Nexus Stella ⭐️",
             Content = tostring(content),
             Duration = duration or 6
         })
@@ -44,8 +44,8 @@ local initialized, initError = pcall(function()
     end
 
     local Window = Fluent:CreateWindow({
-        Title = "Petapeta",
-        SubTitle = "Main",
+        Title = "Nexus Stella ⭐️",
+        SubTitle = "By nhat0258 | v1.0.4",
         TabWidth = 130,
         Size = UDim2.fromOffset(500, 360),
         Acrylic = false,
