@@ -69,6 +69,7 @@ local initialized, initError = pcall(function()
     }
     local originalHolds = {}
     local autoCollectKey = false
+    local fixDollHead = false
     local lastBackgroundError = 0
     local lightingOriginal = {}
     local lightingTargets = {
@@ -175,11 +176,11 @@ local initialized, initError = pcall(function()
         keys[key] = nil
     end
 
-    local function addKey(key)
+    local function addKey(key, scope)
         if key.Name ~= "Key" or keys[key] then
             return
         end
-        local entry = { connections = {}, pending = false }
+        local entry = { connections = {}, pending = false, scope = scope }
         keys[key] = entry
         local function refreshPrompt()
             local point = key:FindFirstChild("InteractPoint")
@@ -213,7 +214,7 @@ local initialized, initError = pcall(function()
 
     local function addItem(item)
         addBox(item)
-        addKey(item)
+        addKey(item, "item")
         if dollNames[item.Name] and (item:IsA("Model") or item:IsA("BasePart")) then
             dolls[item] = dollNames[item.Name]
         end
@@ -226,8 +227,8 @@ local initialized, initError = pcall(function()
         disconnectAll(itemFolderConnections)
         table.clear(boxes)
         table.clear(dolls)
-        for key in pairs(keys) do
-            removeKey(key)
+        for key, entry in pairs(keys) do
+            if entry.scope == "item" then removeKey(key) end
         end
         itemFolder = folder
         if not folder then
@@ -274,6 +275,12 @@ local initialized, initError = pcall(function()
     local mapPapers = {}
     local dollRoomPapers = {}
     local ritualSheets = {}
+    local dollHeadPrompts = {}
+    local dollMovePrompts = {}
+    local removedDoors = {}
+    local deleteDoors = false
+    local notifyEnemy = false
+    local lastEnemy
     local mapHides = {}
     local enemies = {}
     local espEntries = {}
@@ -290,6 +297,24 @@ local initialized, initError = pcall(function()
     espGui.DisplayOrder = -100
     espGui.Parent = Players.LocalPlayer:FindFirstChildOfClass("PlayerGui") or CoreGui
 
+    local function hideDoor(door)
+        local parent = door.Parent
+        if deleteDoors and parent and not removedDoors[door] then
+            removedDoors[door] = parent
+            door.Parent = nil
+        end
+    end
+
+    local function restoreDoors()
+        local cached = removedDoors
+        removedDoors = {}
+        for door, parent in pairs(cached) do
+            if parent and parent:IsDescendantOf(Workspace) then
+                pcall(function() if not door.Parent then door.Parent = parent end end)
+            end
+        end
+    end
+
     local function removeMapObject(object)
         mapDoors[object] = nil
         mapTouches[object] = nil
@@ -297,14 +322,26 @@ local initialized, initError = pcall(function()
         mapPapers[object] = nil
         dollRoomPapers[object] = nil
         ritualSheets[object] = nil
+        dollHeadPrompts[object] = nil
+        dollMovePrompts[object] = nil
+        if keys[object] and keys[object].scope == "map" then removeKey(object) end
         mapHides[object] = nil
     end
 
     local function addMapObject(object)
-        if object:IsA("Model") and object.Name:match("^Fusuma%d+$") then
+        local parent = object.Parent
+        local inRoomDoorContainer = parent and (parent.Name == "Room" or (parent.Name == "Doors" and parent.Parent and parent.Parent.Name == "Room"))
+        if object:IsA("Model") and (object.Name:match("^Fusuma%d+$") or (inRoomDoorContainer and (object.Name == "Door" or object.Name:match("^Door%d+$")))) then
             mapDoors[object] = true
+            if deleteDoors then task.defer(function() guarded(function() hideDoor(object) end) end) end
         elseif object:IsA("Model") and object.Name == "Safe" then
             mapSafes[object] = true
+        elseif object.Name == "Key" and object.Parent and object.Parent.Name == "Safe" then
+            addKey(object, "map")
+        elseif object:IsA("ProximityPrompt") and object.Name == "HeadlessDoll" and object.Parent and object.Parent.Name == "NoHeadPromptPoint" and object.Parent.Parent and object.Parent.Parent.Name == "DollHouseGimic" then
+            dollHeadPrompts[object] = true
+        elseif object:IsA("ProximityPrompt") and object.Name == "MoveDolls" and object.Parent and object.Parent.Name == "GimicPromptPoint" and object.Parent.Parent and object.Parent.Parent.Name == "DollHouseGimic" then
+            dollMovePrompts[object] = true
         elseif (object:IsA("Model") or object:IsA("BasePart")) and object.Name == "HintPaper" then
             mapPapers[object] = true
         elseif object.Name == "Paper" and object.Parent and object.Parent.Name == "DollHouseGimic" then
@@ -323,12 +360,18 @@ local initialized, initError = pcall(function()
             return
         end
         disconnectAll(mapConnections)
+        for key, entry in pairs(keys) do
+            if entry.scope == "map" then removeKey(key) end
+        end
+        restoreDoors()
         table.clear(mapDoors)
         table.clear(mapTouches)
         table.clear(mapSafes)
         table.clear(mapPapers)
         table.clear(dollRoomPapers)
         table.clear(ritualSheets)
+        table.clear(dollHeadPrompts)
+        table.clear(dollMovePrompts)
         table.clear(mapHides)
         mapFolder = folder
         if not folder then
@@ -362,7 +405,13 @@ local initialized, initError = pcall(function()
         table.clear(enemies)
         if enemy and enemy:IsA("Model") then
             enemies[enemy] = true
+        else
+            enemy = nil
         end
+        if notifyEnemy and enemy and enemy ~= lastEnemy then
+            notify("Petapeta đã xuất hiện!", 8)
+        end
+        lastEnemy = enemy
     end
 
     local function promptPosition(prompt)
@@ -413,7 +462,7 @@ local initialized, initError = pcall(function()
         return cf.Position + cf.LookVector * side * 3, cf.Position
     end
 
-    teleportTo = function(target, verticalOffset)
+    teleportTo = function(target, verticalOffset, absoluteY)
         if flyActive then
             error("Đang bay tới mục tiêu khác.")
         end
@@ -426,6 +475,7 @@ local initialized, initError = pcall(function()
         local targetPosition = targetCF.Position
         local side = (root.Position - targetPosition):Dot(targetCF.LookVector) >= 0 and 1 or -1
         local finish = targetPosition + targetCF.LookVector * side * 4 + Vector3.new(0, 2 + (verticalOffset or 0), 0)
+        if absoluteY then finish = Vector3.new(targetPosition.X, absoluteY, targetPosition.Z) end
         local start = root.Position
         local path = finish - start
         local pathLengthSquared = path:Dot(path)
@@ -457,7 +507,7 @@ local initialized, initError = pcall(function()
             length = length + (waypoint.point - previous).Magnitude
             previous = waypoint.point
         end
-        local duration = math.clamp(length / 200, 0.2, 3)
+        local duration = math.clamp(length / 450, 0.12, 3)
         flyActive = true
         flySerial = flySerial + 1
         local serial = flySerial
@@ -483,13 +533,14 @@ local initialized, initError = pcall(function()
             if humanoid then
                 humanoid.PlatformStand = true
             end
-            for _, waypoint in ipairs(waypoints) do
+            for waypointIndex, waypoint in ipairs(waypoints) do
                 if not alive or serial ~= flySerial or not root.Parent or Players.LocalPlayer.Character ~= character then
                     error("Đã hủy chuyến bay.")
                 end
                 local from = root.Position
                 local segment = (waypoint.point - from).Magnitude
                 local segmentTime = math.max(0.01, duration * segment / math.max(length, 1))
+                if waypointIndex == #waypoints then segmentTime = math.max(segmentTime, 0.4) end
                 local elapsed = 0
                 while elapsed < segmentTime do
                     if not alive or serial ~= flySerial or not root.Parent or Players.LocalPlayer.Character ~= character then
@@ -497,15 +548,22 @@ local initialized, initError = pcall(function()
                     end
                     local delta = RunService.Heartbeat:Wait()
                     elapsed = elapsed + delta
-                    local position = from:Lerp(waypoint.point, math.min(elapsed / segmentTime, 1))
-                    local look = waypoint.point - position
+                    local progress = math.min(elapsed / segmentTime, 1)
+                    if waypointIndex == #waypoints then progress = 1 - (1 - progress) ^ 2 end
+                    local position = from:Lerp(waypoint.point, progress)
+                    local deltaLook = waypoint.point - position
+                    local look = Vector3.new(deltaLook.X, 0, deltaLook.Z)
                     if look.Magnitude < 0.01 then
-                        look = targetPosition - position
+                        local targetLook = targetPosition - position
+                        look = Vector3.new(targetLook.X, 0, targetLook.Z)
                     end
                     if look.Magnitude < 0.01 then
-                        look = root.CFrame.LookVector
+                        local currentLook = root.CFrame.LookVector
+                        look = Vector3.new(currentLook.X, 0, currentLook.Z)
+                        if look.Magnitude < 0.01 then look = Vector3.new(0, 0, -1) end
                     end
-                    root.AssemblyLinearVelocity = Vector3.new()
+                    root.AssemblyLinearVelocity = Vector3.zero
+                    root.AssemblyAngularVelocity = Vector3.zero
                     character:PivotTo(CFrame.lookAt(position, position + look))
                 end
                 if waypoint.door and waypoint.door.Parent then
@@ -513,10 +571,11 @@ local initialized, initError = pcall(function()
                 end
             end
             local direction = targetPosition - root.Position
-            if direction.Magnitude > 0.01 then
-                character:PivotTo(CFrame.lookAt(root.Position, targetPosition))
+            local horizontal = Vector3.new(direction.X, 0, direction.Z)
+            if horizontal.Magnitude > 0.01 then
+                character:PivotTo(CFrame.lookAt(root.Position, root.Position + horizontal))
                 local camera = Workspace.CurrentCamera
-                if camera then
+                if camera and (targetPosition - camera.CFrame.Position).Magnitude > 0.01 then
                     camera.CFrame = CFrame.lookAt(camera.CFrame.Position, targetPosition)
                 end
             end
@@ -524,6 +583,10 @@ local initialized, initError = pcall(function()
         if added then
             added:Disconnect()
         end
+        pcall(function()
+            root.AssemblyLinearVelocity = Vector3.zero
+            root.AssemblyAngularVelocity = Vector3.zero
+        end)
         for part, value in pairs(collisions) do
             pcall(function()
                 if part.Parent then
@@ -619,7 +682,13 @@ local initialized, initError = pcall(function()
     local function collectEsp()
         local wanted = {}
         if espEnabled.Items then
-            for key in pairs(keys) do wanted[key] = { "Items", "Key", Color3.fromRGB(0, 255, 100) } end
+            for key, entry in pairs(keys) do
+                local safe = entry.scope == "map" and key.Parent
+                local unlocked = safe and safe:FindFirstChild("Unlocked")
+                if entry.scope ~= "map" or (unlocked and unlocked:IsA("BoolValue") and unlocked.Value) then
+                    wanted[key] = { "Items", "Key", Color3.fromRGB(0, 255, 100) }
+                end
+            end
             for box in pairs(boxes) do wanted[box] = { "Items", box.Name, Color3.fromRGB(0, 255, 100) } end
             for paper in pairs(mapPapers) do
                 wanted[paper] = { "Items", "Hint Paper", Color3.fromRGB(0, 255, 100) }
@@ -718,6 +787,40 @@ local initialized, initError = pcall(function()
         end
     end) })
 
+    local NotifySection = Main:AddSection("Notify")
+    NotifySection:AddToggle("NotifyPetapeta", {
+        Title = "Notify Petapeta",
+        Default = false,
+        Callback = runCallback(function(value)
+            notifyEnemy = value
+            if value then
+                lastEnemy = nil
+                refreshPaths()
+            end
+        end)
+    })
+
+    local DoorSection = Main:AddSection("Door")
+    DoorSection:AddToggle("DeleteDoor", {
+        Title = "Delete Door",
+        Default = false,
+        Callback = runCallback(function(value)
+            deleteDoors = value
+            if value then
+                refreshPaths()
+                local count = 0
+                local list = {}
+                for door in pairs(mapDoors) do table.insert(list, door) end
+                for _, door in ipairs(list) do
+                    if door.Parent then hideDoor(door) count = count + 1 end
+                end
+                if count == 0 then notify("Chưa tìm thấy cửa Fusuma; sẽ tiếp tục chờ.") end
+            else
+                restoreDoors()
+            end
+        end)
+    })
+
     local PlayerSection = Player:AddSection("Walk Speed")
     PlayerSection:AddToggle("TPWalk", { Title = "Walk Speed", Default = false, Callback = runCallback(function(value) tpWalk = value end) })
     PlayerSection:AddSlider("TPWalkSpeed", { Title = "Speed (stud/s)", Default = 16, Min = 16, Max = 200, Rounding = 0, Callback = runCallback(function(value) tpSpeed = value end) })
@@ -749,19 +852,19 @@ local initialized, initError = pcall(function()
         local _, root = characterRoot()
         local box = nearest(boxes, root)
         if not box then error("Không tìm thấy Ofuda Box trong SpawnedItems.") end
-        teleportTo(box)
+        teleportTo(box, nil, 38)
     end
 
     local function teleportSpawnedKey()
         refreshPaths()
         local _, root = characterRoot()
         local available = {}
-        for key in pairs(keys) do
-            if key.Parent then available[key] = true end
+        for key, entry in pairs(keys) do
+            if key.Parent and entry.scope == "item" then available[key] = true end
         end
         local key = nearest(available, root)
         if not key then error("Không tìm thấy Key trong SpawnedItems.") end
-        teleportTo(key)
+        teleportTo(key, nil, 38)
     end
 
     local function teleportSafe()
@@ -793,7 +896,7 @@ local initialized, initError = pcall(function()
         if not keyPosition or not expectedPosition or (keyPosition.Position - expectedPosition.Position).Magnitude > 30 then
             error("Key trong Safe chưa xuất hiện tại KeyHere; hãy đợi rồi thử lại.")
         end
-        teleportTo(key)
+        teleportTo(key, nil, 38)
     end
 
     local function teleportHint()
@@ -848,7 +951,7 @@ local initialized, initError = pcall(function()
             end
             local doll = nearest(available, root)
             if not doll then error("Không tìm thấy " .. selectedDoll .. " trong SpawnedItems.") end
-            teleportTo(doll)
+            teleportTo(doll, nil, 38)
         end)
     })
 
@@ -862,6 +965,27 @@ local initialized, initError = pcall(function()
                 error("Không tìm thấy DollHouseGimic.Paper trong Server.MapGenerated.Rooms.")
             end
             teleportTo(paper, -8)
+        end)
+    })
+
+    Level4Teleport:AddButton({
+        Title = "Mở chế độ xếp Doll",
+        Callback = runCallback(function()
+            if type(fireproximityprompt) ~= "function" then error("Executor không hỗ trợ fireproximityprompt.") end
+            refreshPaths()
+            local _, root = characterRoot()
+            local closest, distance
+            for prompt in pairs(dollMovePrompts) do
+                local position = promptPosition(prompt)
+                if prompt.Parent and position then
+                    local current = (position - root.Position).Magnitude
+                    if not distance or current < distance then closest, distance = prompt, current end
+                end
+            end
+            if not closest then error("Không tìm thấy DollHouseGimic.GimicPromptPoint.MoveDolls.") end
+            if not closest.Enabled or distance > closest.MaxActivationDistance then error("Hãy đến gần MoveDolls và kiểm tra prompt đã bật.") end
+            fireproximityprompt(closest)
+            notify("Đã thử mở chế độ xếp Doll; tự xếp theo bảng trong phòng.")
         end)
     })
 
@@ -882,7 +1006,7 @@ local initialized, initError = pcall(function()
                 end
                 local target = nearest(available, root)
                 if not target then error("Không tìm thấy " .. targetName .. " trong SpawnedItems.") end
-                teleportTo(target)
+                teleportTo(target, nil, 38)
             end)
         })
     end
@@ -894,7 +1018,7 @@ local initialized, initError = pcall(function()
             local _, root = characterRoot()
             local sheet = nearest(ritualSheets, root)
             if not sheet then error("Không tìm thấy Room.Other.Sheet trong Server.MapGenerated.Rooms.") end
-            teleportTo(sheet)
+            teleportTo(sheet, nil, 42.5)
         end)
     })
 
@@ -932,6 +1056,24 @@ local initialized, initError = pcall(function()
         end)
     })
 
+    local dollHeadToggle
+    dollHeadToggle = Aura:AddToggle("FixDollHead", {
+        Title = "Fix Doll Head Aura",
+        Default = false,
+        Callback = runCallback(function(value)
+            if value and type(fireproximityprompt) ~= "function" then
+                notify("Executor không hỗ trợ fireproximityprompt.")
+                if dollHeadToggle then dollHeadToggle:SetValue(false) end
+                return
+            end
+            fixDollHead = value
+            if value then
+                refreshPaths()
+                if not next(dollHeadPrompts) then notify("Chưa tìm thấy HeadlessDoll; sẽ tiếp tục chờ.") end
+            end
+        end)
+    })
+
     local Other = Main:AddSection("Khác")
 
     Other:AddButton({
@@ -952,7 +1094,7 @@ local initialized, initError = pcall(function()
     })
 
     local configPath = "Petapeta_Config.json"
-    local configIds = { "EspItems", "EspDolls", "EspEnemy", "EspHide", "TPWalk", "TPWalkSpeed", "TeleportDoll", "AutoCollectKey" }
+    local configIds = { "EspItems", "EspDolls", "EspEnemy", "EspHide", "TPWalk", "TPWalkSpeed", "TeleportDoll", "AutoCollectKey", "FixDollHead", "DeleteDoor", "NotifyPetapeta" }
     local configAvailable = type(isfile) == "function" and type(readfile) == "function" and type(writefile) == "function"
     local configReady = false
     local configDirty = false
@@ -1076,6 +1218,8 @@ local initialized, initError = pcall(function()
         env.PetapetaCleanup = function()
             saveConfig()
             alive = false
+            deleteDoors = false
+            restoreDoors()
             flySerial = flySerial + 1
             disconnectAll(featureConnections)
             disconnectAll(mapConnections)
@@ -1147,9 +1291,12 @@ local initialized, initError = pcall(function()
                     local character = player and player.Character
                     local root = character and character:FindFirstChild("HumanoidRootPart")
                     if not root then return end
-                    for _, entry in pairs(keys) do
+                    for key, entry in pairs(keys) do
                         local prompt = entry.prompt
-                        if prompt and prompt.Parent then
+                        local safe = entry.scope == "map" and key.Parent
+                        local unlocked = safe and safe:FindFirstChild("Unlocked")
+                        local allowed = entry.scope ~= "map" or (unlocked and unlocked:IsA("BoolValue") and unlocked.Value)
+                        if allowed and prompt and prompt.Parent then
                             guarded(function()
                                 if originalHolds[prompt] == nil then
                                     originalHolds[prompt] = prompt.HoldDuration
@@ -1177,6 +1324,39 @@ local initialized, initError = pcall(function()
                 end)
             end
             task.wait(0.2)
+        end
+    end)
+    task.spawn(function()
+        while alive do
+            if fixDollHead then
+                guarded(function()
+                    local player = Players.LocalPlayer
+                    local character = player and player.Character
+                    local root = character and character:FindFirstChild("HumanoidRootPart")
+                    local humanoid = character and character:FindFirstChildWhichIsA("Humanoid")
+                    local backpack = player and player:FindFirstChildOfClass("Backpack")
+                    if not root or not humanoid then return end
+                    for prompt in pairs(dollHeadPrompts) do
+                        local position = prompt.Parent and promptPosition(prompt)
+                        if prompt.Enabled and position and (position - root.Position).Magnitude <= prompt.MaxActivationDistance then
+                            local tool = character:FindFirstChild("DollBlackHead") or (backpack and backpack:FindFirstChild("DollBlackHead"))
+                            if tool and tool:IsA("Tool") then
+                                if tool.Parent ~= character then
+                                    humanoid:EquipTool(tool)
+                                    task.wait(0.15)
+                                end
+                                if alive and fixDollHead and tool.Parent == character and prompt.Parent and prompt.Enabled then
+                                    local current = promptPosition(prompt)
+                                    if current and (current - root.Position).Magnitude <= prompt.MaxActivationDistance then
+                                        fireproximityprompt(prompt)
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end)
+            end
+            task.wait(0.5)
         end
     end)
     notify("Đã tải. Nhấn logo để mở giao diện.")
