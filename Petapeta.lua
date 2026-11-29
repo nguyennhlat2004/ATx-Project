@@ -1056,7 +1056,7 @@ local initialized, initError = pcall(function()
         end)
     })
 
-    local function getTVCode(position)
+    local function closestTV(position, horizontalOnly)
         local closest, closestDistance
         for tv in pairs(televisions) do
             if tv.Parent then
@@ -1064,13 +1064,19 @@ local initialized, initError = pcall(function()
                 if ok and cf then
                     local dx = cf.Position.X - position.X
                     local dz = cf.Position.Z - position.Z
-                    local distance = dx * dx + dz * dz
+                    local dy = horizontalOnly and 0 or cf.Position.Y - position.Y
+                    local distance = dx * dx + dy * dy + dz * dz
                     if not closestDistance or distance < closestDistance then
                         closest, closestDistance = tv, distance
                     end
                 end
             end
         end
+        return closest
+    end
+
+    local function getTVCode(position)
+        local closest = closestTV(position, true)
         if not closest then return nil end
         local ok, code = pcall(function() return closest:GetAttribute("Code") end)
         if ok and (type(code) == "string" or type(code) == "number") and tostring(code) ~= "" then
@@ -1087,6 +1093,29 @@ local initialized, initError = pcall(function()
     end
 
     local Level5Teleport = Main:AddSection("Teleport · Level 5")
+
+    Level5Teleport:AddButton({
+        Title = "Notify TV Code",
+        Callback = runCallback(function()
+            refreshPaths()
+            local _, root = characterRoot()
+            local tv = closestTV(root.Position, false)
+            if not tv then
+                notify("Không thấy TelevisionW trong Rooms đã tải.", 10)
+                return
+            end
+            local ok, code = pcall(function() return tv:GetAttribute("Code") end)
+            if not ok then
+                notify("Không đọc được attribute Code của TV gần nhất.", 10)
+            elseif code == nil then
+                notify("TV gần nhất: attribute Code = nil; có thể chưa được tạo hoặc chưa đồng bộ.", 12)
+            elseif type(code) == "string" and code == "" then
+                notify("TV gần nhất: attribute Code đang là chuỗi rỗng.", 12)
+            else
+                notify("TV gần nhất · Code = " .. tostring(code), 20)
+            end
+        end)
+    })
 
     for _, name in ipairs({ "Rope", "Lighter", "Dish" }) do
         local targetName = name
