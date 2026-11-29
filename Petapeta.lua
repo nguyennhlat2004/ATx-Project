@@ -1084,33 +1084,70 @@ local initialized, initError = pcall(function()
     local function getTVCodes()
         local seen = {}
         local codes = {}
+        local function addCode(code)
+            if not seen[code] then
+                seen[code] = true
+                table.insert(codes, code)
+            end
+        end
         local function addText(value)
             if type(value) ~= "string" and type(value) ~= "number" then return end
             local text = tostring(value):gsub("<[^>]->", "")
             for code in text:gmatch("%d+") do
-                if #code >= 3 and #code <= 8 and not seen[code] then
-                    seen[code] = true
-                    table.insert(codes, code)
-                end
+                if #code >= 3 and #code <= 8 then addCode(code) end
             end
         end
-        for tv in pairs(televisions) do
-            if tv.Parent then
+        local function isText(object)
+            return object:IsA("TextLabel") or object:IsA("TextBox") or object:IsA("TextButton")
+        end
+        local function readTV(tv)
+            pcall(function()
+                local code = tv:GetAttribute("Code")
+                if type(code) == "string" or type(code) == "number" then
+                    local text = tostring(code):match("^%s*(.-)%s*$")
+                    if text ~= "" then addCode(text) end
+                end
+            end)
+            for _, object in ipairs(tv:GetDescendants()) do
                 pcall(function()
-                    local code = tv:GetAttribute("Code")
-                    if type(code) == "string" or type(code) == "number" then
-                        local text = tostring(code):match("^%s*(.-)%s*$")
-                        if text ~= "" and not seen[text] then
-                            seen[text] = true
-                            table.insert(codes, text)
-                        end
+                    if isText(object) then addText(object.Text) end
+                    if (object:IsA("StringValue") or object:IsA("IntValue") or object:IsA("NumberValue")) and object.Name:lower():find("code", 1, true) then
+                        addText(object.Value)
                     end
                 end)
+            end
+        end
+        for _, object in ipairs(Workspace:GetDescendants()) do
+            if object.Name == "TelevisionW" and object:IsA("Model") and object.Parent then
+                pcall(readTV, object)
+            end
+        end
+        local player = Players.LocalPlayer
+        local playerGui = player and player:FindFirstChildOfClass("PlayerGui")
+        if playerGui then
+            local function memoName(name)
+                local lower = name:lower():gsub("[%s_%-]", "")
+                return lower:find("memo", 1, true) or lower:find("notepaper", 1, true) or lower:find("keyword", 1, true) or lower:find("ghichep", 1, true) or lower:find("tukhoa", 1, true)
+            end
+            local function hasMarker(text)
+                local lower = text:lower()
+                return lower:find("keyword", 1, true) or lower:find("key word", 1, true) or lower:find("từ khóa", 1, true) or text:find("TỪ KHÓA", 1, true)
+            end
+            for _, object in ipairs(playerGui:GetDescendants()) do
                 pcall(function()
-                    for _, object in ipairs(tv:GetDescendants()) do
-                        if object:IsA("TextLabel") or object:IsA("TextBox") then
-                            if object:FindFirstAncestorWhichIsA("SurfaceGui") or object:FindFirstAncestorWhichIsA("BillboardGui") then
-                                addText(object.Text)
+                    if not isText(object) then return end
+                    local parent = object
+                    local isMemo = false
+                    while parent and parent ~= playerGui do
+                        if memoName(parent.Name) then isMemo = true break end
+                        parent = parent.Parent
+                    end
+                    if isMemo or hasMarker(object.Text) then addText(object.Text) end
+                    if hasMarker(object.Text) and object.Parent and object.Parent ~= playerGui then
+                        local siblings = object.Parent:GetDescendants()
+                        if #siblings <= 35 then
+                            for _, sibling in ipairs(siblings) do
+                                if isText(sibling) then addText(sibling.Text) end
                             end
                         end
                     end
@@ -1190,7 +1227,17 @@ local initialized, initError = pcall(function()
     Level6Teleport:AddButton({
         Title = "Skip Run Stage 2 (Beta)",
         Callback = runCallback(function()
-            teleportTo(Vector3.new(987.356, 58.857, 228.315), nil, 58.857)
+            local server = Workspace:FindFirstChild("Server")
+            local core = server and server:FindFirstChild("MapCore")
+            local floor = core and core:FindFirstChild("_1stFloor")
+            local room = floor and floor:FindFirstChild("1st_6")
+            local entrance = room and room:FindFirstChild("Entrance")
+            local target = entrance and entrance:FindFirstChild("Entrance")
+            local targetCF = target and findPosition(target)
+            if targetCF then
+                local position = targetCF.Position + Vector3.new(0, 8, 0)
+                teleportTo(position, nil, position.Y)
+            end
         end)
     })
 
