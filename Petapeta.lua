@@ -1084,16 +1084,37 @@ local initialized, initError = pcall(function()
     local function getTVCodes()
         local seen = {}
         local codes = {}
+        local function addText(value)
+            if type(value) ~= "string" and type(value) ~= "number" then return end
+            local text = tostring(value):gsub("<[^>]->", "")
+            for code in text:gmatch("%d+") do
+                if #code >= 3 and #code <= 8 and not seen[code] then
+                    seen[code] = true
+                    table.insert(codes, code)
+                end
+            end
+        end
         for tv in pairs(televisions) do
             if tv.Parent then
-                local ok, code = pcall(function() return tv:GetAttribute("Code") end)
-                if ok and ((type(code) == "string" and code:find("%S")) or type(code) == "number") then
-                    local text = tostring(code)
-                    if not seen[text] then
-                        seen[text] = true
-                        table.insert(codes, text)
+                pcall(function()
+                    local code = tv:GetAttribute("Code")
+                    if type(code) == "string" or type(code) == "number" then
+                        local text = tostring(code):match("^%s*(.-)%s*$")
+                        if text ~= "" and not seen[text] then
+                            seen[text] = true
+                            table.insert(codes, text)
+                        end
                     end
-                end
+                end)
+                pcall(function()
+                    for _, object in ipairs(tv:GetDescendants()) do
+                        if object:IsA("TextLabel") or object:IsA("TextBox") then
+                            if object:FindFirstAncestorWhichIsA("SurfaceGui") or object:FindFirstAncestorWhichIsA("BillboardGui") then
+                                addText(object.Text)
+                            end
+                        end
+                    end
+                end)
             end
         end
         table.sort(codes)
@@ -1109,7 +1130,11 @@ local initialized, initError = pcall(function()
             elseif #codes == 1 then
                 notify("Code: " .. codes[1], 15)
             else
-                notify("Các code TV: " .. table.concat(codes, " · "), 20)
+                for i = 1, #codes, 6 do
+                    local group = {}
+                    for j = i, math.min(i + 5, #codes) do table.insert(group, codes[j]) end
+                    notify("Code TV: " .. table.concat(group, " · "), 25)
+                end
             end
         end)
     })
@@ -1155,11 +1180,15 @@ local initialized, initError = pcall(function()
             local room = rooms and rooms:FindFirstChild("CandleRoom")
             local props = room and room:FindFirstChild("Props")
             local stand = props and props:FindFirstChild("LighterStand")
-            if stand then teleportTo(stand, nil, 42) end
+            local hit = stand and stand:FindFirstChild("HitCheckPart")
+            if hit and hit:IsA("BasePart") then
+                local position = hit.Position + Vector3.new(0, 6, 0)
+                teleportTo(position, nil, position.Y)
+            end
         end)
     })
     Level6Teleport:AddButton({
-        Title = "Skip Run Stage 2",
+        Title = "Skip Run Stage 2 (Beta)",
         Callback = runCallback(function()
             teleportTo(Vector3.new(987.356, 58.857, 228.315), nil, 58.857)
         end)
