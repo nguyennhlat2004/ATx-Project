@@ -71,6 +71,8 @@ local initialized, initError = pcall(function()
     local autoCollectKey = false
     local fixDollHead = false
     local lastBackgroundError = 0
+    local lastCallbackNotice = {}
+    local describeLevel
     local lightingOriginal = {}
     local lightingTargets = {
         Ambient = Color3.fromRGB(255, 255, 255),
@@ -90,7 +92,8 @@ local initialized, initError = pcall(function()
     end
 
     local function backgroundError(err)
-        if os.clock() - lastBackgroundError >= 10 then
+        if tostring(err):find("PETAPETA_CHARACTER_UNAVAILABLE", 1, true) then return end
+        if os.clock() - lastBackgroundError >= 20 then
             lastBackgroundError = os.clock()
             notify("Lỗi tác vụ ngầm: " .. tostring(err))
         end
@@ -120,9 +123,10 @@ local initialized, initError = pcall(function()
     local function characterRoot()
         local player = Players.LocalPlayer
         local character = player and player.Character
+        local humanoid = character and character:FindFirstChildWhichIsA("Humanoid")
         local root = character and character:FindFirstChild("HumanoidRootPart")
-        if not root then
-            error("Không tìm thấy HumanoidRootPart. Hãy đợi nhân vật xuất hiện.")
+        if not root or not humanoid or humanoid.Health <= 0 then
+            error("PETAPETA_CHARACTER_UNAVAILABLE", 0)
         end
         return character, root
     end
@@ -256,11 +260,27 @@ local initialized, initError = pcall(function()
         bindItems(server and server:FindFirstChild("SpawnedItems"))
     end
 
-    local function runCallback(callback)
+    local function runCallback(callback, expectedLevel)
         return function(...)
             local ok, err = pcall(callback, ...)
-            if not ok then
-                notify("Lỗi: " .. tostring(err))
+            if ok then return end
+            local text = tostring(err)
+            if text:find("PETAPETA_CHARACTER_UNAVAILABLE", 1, true) then
+                text = "Nhân vật đang chết hoặc hồi sinh; hãy chờ xuất hiện rồi thử lại."
+            else
+                text = text:gsub("^.-:%d+:%s*", "")
+                if text:find("Không tìm thấy", 1, true) or text:find("Chưa tìm thấy", 1, true) then
+                    if expectedLevel then text = text .. " Mục này thuộc " .. expectedLevel .. "." end
+                    if describeLevel then
+                        local found, description = pcall(describeLevel)
+                        if found and description then text = text .. " " .. description end
+                    end
+                end
+            end
+            local now = os.clock()
+            if not lastCallbackNotice[text] or now - lastCallbackNotice[text] >= 8 then
+                lastCallbackNotice[text] = now
+                notify(text, 8)
             end
         end
     end
@@ -330,6 +350,14 @@ local initialized, initError = pcall(function()
 
     local function addMapObject(object)
         local parent = object.Parent
+        if (object.Name == "doorL" or object.Name == "doorR") and parent and parent.Name == "DialShelf" and parent.Parent and parent.Parent.Name == "DialGimmick" then
+            task.defer(function()
+                if alive and object.Parent == parent then
+                    pcall(function() object:Destroy() end)
+                end
+            end)
+            return
+        end
         local inRoomDoorContainer = parent and (parent.Name == "Room" or (parent.Name == "Doors" and parent.Parent and parent.Parent.Name == "Room"))
         if object:IsA("Model") and (object.Name:match("^Fusuma%d+$") or (inRoomDoorContainer and (object.Name == "Door" or object.Name:match("^Door%d+$")))) then
             mapDoors[object] = true
@@ -412,6 +440,36 @@ local initialized, initError = pcall(function()
             notify("Petapeta đã xuất hiện!", 8)
         end
         lastEnemy = enemy
+    end
+
+    describeLevel = function()
+        local level4 = next(dollRoomPapers) ~= nil or next(dollHeadPrompts) ~= nil or next(dollMovePrompts) ~= nil
+        local level5 = next(ritualSheets) ~= nil
+        local hasCommon = next(boxes) ~= nil
+        for key, entry in pairs(keys) do
+            if key.Parent and entry.scope == "item" then hasCommon = true end
+        end
+        local function scan(container)
+            if not container then return end
+            for _, object in ipairs(container:GetChildren()) do
+                local name = object.Name
+                if dollNames[name] then level4 = true end
+                if name == "Rope" or name == "Lighter" or name == "Dish" then level5 = true end
+                if name == "Key" or name:match("^OfudaBox%d+$") then hasCommon = true end
+            end
+        end
+        local player = Players.LocalPlayer
+        scan(itemFolder)
+        scan(player and player:FindFirstChildOfClass("Backpack"))
+        scan(player and player.Character)
+        local safe = next(mapSafes) ~= nil
+        local categories = (safe and 1 or 0) + (level4 and 1 or 0) + (level5 and 1 or 0)
+        if categories > 1 then return "Level chưa rõ: có dữ liệu của nhiều màn." end
+        if level4 then return "Level ước tính: 4." end
+        if level5 then return "Level ước tính: 5." end
+        if safe then return "Level ước tính: 2 hoặc 3." end
+        if hasCommon then return "Level có thể là 1; cũng có thể Safe chưa tải ở Level 2–3." end
+        return "Chưa đủ dữ liệu để xác định level." 
     end
 
     local function promptPosition(prompt)
@@ -534,8 +592,8 @@ local initialized, initError = pcall(function()
                 humanoid.PlatformStand = true
             end
             for waypointIndex, waypoint in ipairs(waypoints) do
-                if not alive or serial ~= flySerial or not root.Parent or Players.LocalPlayer.Character ~= character then
-                    error("Đã hủy chuyến bay.")
+                if not alive or serial ~= flySerial or not root.Parent or Players.LocalPlayer.Character ~= character or (humanoid and humanoid.Health <= 0) then
+                    error("PETAPETA_CHARACTER_UNAVAILABLE", 0)
                 end
                 local from = root.Position
                 local segment = (waypoint.point - from).Magnitude
@@ -543,8 +601,8 @@ local initialized, initError = pcall(function()
                 if waypointIndex == #waypoints then segmentTime = math.max(segmentTime, 0.4) end
                 local elapsed = 0
                 while elapsed < segmentTime do
-                    if not alive or serial ~= flySerial or not root.Parent or Players.LocalPlayer.Character ~= character then
-                        error("Đã hủy chuyến bay.")
+                    if not alive or serial ~= flySerial or not root.Parent or Players.LocalPlayer.Character ~= character or (humanoid and humanoid.Health <= 0) then
+                        error("PETAPETA_CHARACTER_UNAVAILABLE", 0)
                     end
                     local delta = RunService.Heartbeat:Wait()
                     elapsed = elapsed + delta
@@ -908,15 +966,15 @@ local initialized, initError = pcall(function()
     end
 
     local Level1Teleport = Main:AddSection("Teleport · Level 1")
-    Level1Teleport:AddButton({ Title = "Teleport To Key", Callback = runCallback(teleportSpawnedKey) })
+    Level1Teleport:AddButton({ Title = "Teleport To Key", Callback = runCallback(teleportSpawnedKey, "Level 1") })
     Level1Teleport:AddButton({ Title = "Teleport To Ofuda Box", Callback = runCallback(teleportOfuda) })
 
     for _, level in ipairs({ 2, 3 }) do
         local section = Main:AddSection("Teleport · Level " .. level)
-        section:AddButton({ Title = "Teleport To Key (Safe)", Callback = runCallback(teleportSafeKey) })
+        section:AddButton({ Title = "Teleport To Key (Safe)", Callback = runCallback(teleportSafeKey, "Level 2–3") })
         section:AddButton({ Title = "Teleport To Ofuda Box", Callback = runCallback(teleportOfuda) })
-        section:AddButton({ Title = "Teleport To Safe", Callback = runCallback(teleportSafe) })
-        section:AddButton({ Title = "Teleport To Hint Paper", Callback = runCallback(teleportHint) })
+        section:AddButton({ Title = "Teleport To Safe", Callback = runCallback(teleportSafe, "Level 2–3") })
+        section:AddButton({ Title = "Teleport To Hint Paper", Callback = runCallback(teleportHint, "Level 2–3") })
     end
 
     local Level4Teleport = Main:AddSection("Teleport · Level 4")
@@ -1290,7 +1348,8 @@ local initialized, initError = pcall(function()
                     local player = Players.LocalPlayer
                     local character = player and player.Character
                     local root = character and character:FindFirstChild("HumanoidRootPart")
-                    if not root then return end
+                    local humanoid = character and character:FindFirstChildWhichIsA("Humanoid")
+                    if not root or not humanoid or humanoid.Health <= 0 then return end
                     for key, entry in pairs(keys) do
                         local prompt = entry.prompt
                         local safe = entry.scope == "map" and key.Parent
@@ -1335,7 +1394,7 @@ local initialized, initError = pcall(function()
                     local root = character and character:FindFirstChild("HumanoidRootPart")
                     local humanoid = character and character:FindFirstChildWhichIsA("Humanoid")
                     local backpack = player and player:FindFirstChildOfClass("Backpack")
-                    if not root or not humanoid then return end
+                    if not root or not humanoid or humanoid.Health <= 0 then return end
                     for prompt in pairs(dollHeadPrompts) do
                         local position = prompt.Parent and promptPosition(prompt)
                         if prompt.Enabled and position and (position - root.Position).Magnitude <= prompt.MaxActivationDistance then
