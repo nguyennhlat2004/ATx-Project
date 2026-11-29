@@ -1042,20 +1042,36 @@ local initialized, initError = pcall(function()
     })
 
     local Level5Teleport = Main:AddSection("Teleport · Level 5")
+    local function getTVCodes()
+        local seen = {}
+        local codes = {}
+        for tv in pairs(televisions) do
+            if tv.Parent then
+                local ok, code = pcall(function() return tv:GetAttribute("Code") end)
+                if ok and ((type(code) == "string" and code:find("%S")) or type(code) == "number") then
+                    local text = tostring(code)
+                    if not seen[text] then
+                        seen[text] = true
+                        table.insert(codes, text)
+                    end
+                end
+            end
+        end
+        table.sort(codes)
+        return codes
+    end
     Level5Teleport:AddButton({
         Title = "Notify TV Code",
         Callback = runCallback(function()
             refreshPaths()
-            for tv in pairs(televisions) do
-                if tv.Parent then
-                    local ok, code = pcall(function() return tv:GetAttribute("Code") end)
-                    if ok and ((type(code) == "string" and code:find("%S")) or type(code) == "number") then
-                        notify("Code: " .. tostring(code), 15)
-                        return
-                    end
-                end
+            local codes = getTVCodes()
+            if #codes == 0 then
+                notify("Code: chưa có", 8)
+            elseif #codes == 1 then
+                notify("Code: " .. codes[1], 15)
+            else
+                notify("Các code TV: " .. table.concat(codes, " · "), 20)
             end
-            notify("Code: chưa có", 8)
         end)
     })
 
