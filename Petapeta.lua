@@ -307,6 +307,7 @@ local initialized, initError = pcall(function()
     local dollRoomPapers = {}
     local ritualSheets = {}
     local televisions = {}
+    local syncTVList
     local dollHeadPrompts = {}
     local dollMovePrompts = {}
     local removedDoors = {}
@@ -449,6 +450,7 @@ local initialized, initError = pcall(function()
         end
         lastEnemy = enemy
         if syncCollectTargets then syncCollectTargets() end
+        if syncTVList then syncTVList() end
     end
 
     describeLevel = function()
@@ -1056,63 +1058,80 @@ local initialized, initError = pcall(function()
         end)
     })
 
-    local function closestTV(position, horizontalOnly)
-        local closest, closestDistance
+    local Level5Teleport = Main:AddSection("Teleport · Level 5")
+    local tvIds = setmetatable({}, { __mode = "k" })
+    local tvCounter = 0
+    local tvChoices = {}
+    local selectedTV
+    local tvSignature = ""
+    local tvDropdown
+    tvDropdown = Level5Teleport:AddDropdown("TVChoice", {
+        Title = "Chọn TV",
+        Description = "Phân biệt TV theo số và tọa độ X / Y / Z",
+        Values = { "Chưa có TV" },
+        Multi = false,
+        AllowNull = true,
+        Callback = runCallback(function(value)
+            selectedTV = tvChoices[value]
+        end)
+    })
+    syncTVList = function()
+        local list = {}
+        local mapping = {}
+        local selectedLabel
         for tv in pairs(televisions) do
             if tv.Parent then
                 local ok, cf = pcall(findPosition, tv)
                 if ok and cf then
-                    local dx = cf.Position.X - position.X
-                    local dz = cf.Position.Z - position.Z
-                    local dy = horizontalOnly and 0 or cf.Position.Y - position.Y
-                    local distance = dx * dx + dy * dy + dz * dz
-                    if not closestDistance or distance < closestDistance then
-                        closest, closestDistance = tv, distance
+                    if not tvIds[tv] then
+                        tvCounter = tvCounter + 1
+                        tvIds[tv] = tvCounter
                     end
+                    local pos = cf.Position
+                    local label = string.format("TV %03d · X %.0f / Y %.0f / Z %.0f", tvIds[tv], pos.X, pos.Y, pos.Z)
+                    mapping[label] = tv
+                    table.insert(list, label)
+                    if tv == selectedTV then selectedLabel = label end
                 end
             end
         end
-        return closest
-    end
-
-    local function getTVCode(position)
-        local closest = closestTV(position, true)
-        if not closest then return nil end
-        local ok, code = pcall(function() return closest:GetAttribute("Code") end)
-        if ok and (type(code) == "string" or type(code) == "number") and tostring(code) ~= "" then
-            return tostring(code)
+        table.sort(list)
+        if #list == 0 then table.insert(list, "Chưa có TV") end
+        local signature = table.concat(list, "\n")
+        tvChoices = mapping
+        if signature ~= tvSignature then
+            tvSignature = signature
+            tvDropdown:SetValues(list)
+            if selectedTV then
+                if selectedLabel then
+                    tvDropdown:SetValue(selectedLabel)
+                else
+                    selectedTV = nil
+                    tvDropdown:SetValue(nil)
+                end
+            end
         end
-        local noise = closest:FindFirstChild("NoisePart")
-        local gui = noise and noise:FindFirstChild("SurfaceGui")
-        local frame = gui and gui:FindFirstChild("Frame")
-        local label = frame and frame:FindFirstChild("TextLabel")
-        if label and label:IsA("TextLabel") and label.Visible and label.Text ~= "" then
-            return label.Text
-        end
-        return nil
     end
-
-    local Level5Teleport = Main:AddSection("Teleport · Level 5")
-
+    refreshPaths()
     Level5Teleport:AddButton({
         Title = "Notify TV Code",
         Callback = runCallback(function()
             refreshPaths()
-            local _, root = characterRoot()
-            local tv = closestTV(root.Position, false)
-            if not tv then
-                notify("Không thấy TelevisionW trong Rooms đã tải.", 10)
+            local tv = selectedTV
+            if not tv or not televisions[tv] or not tv.Parent then
+                notify("Hãy chọn đúng TV trong dropdown Chọn TV trước.", 10)
                 return
             end
             local ok, code = pcall(function() return tv:GetAttribute("Code") end)
+            local id = tvIds[tv] or 0
             if not ok then
-                notify("Không đọc được attribute Code của TV gần nhất.", 10)
+                notify("TV " .. id .. ": không đọc được attribute Code.", 10)
             elseif code == nil then
-                notify("TV gần nhất: attribute Code = nil; có thể chưa được tạo hoặc chưa đồng bộ.", 12)
+                notify("TV " .. id .. ": attribute Code = nil; có thể chưa được tạo hoặc chưa đồng bộ.", 12)
             elseif type(code) == "string" and code == "" then
-                notify("TV gần nhất: attribute Code đang là chuỗi rỗng.", 12)
+                notify("TV " .. id .. ": attribute Code đang là chuỗi rỗng.", 12)
             else
-                notify("TV gần nhất · Code = " .. tostring(code), 20)
+                notify("TV " .. id .. " · Code = " .. tostring(code), 20)
             end
         end)
     })
@@ -1133,28 +1152,14 @@ local initialized, initError = pcall(function()
                 local target = nearest(available, root)
                 if not target then
                     if targetName == "Rope" then
-                        local code = getTVCode(root.Position)
-                        if code then
-                            notify("Mã TV gần nhất: " .. code .. ". Rope chưa xuất hiện; hãy mở tủ rồi thử lại.", 15)
-                        else
-                            notify("Chưa thấy Rope hoặc mã TV; hãy chờ map tải và kiểm tra tủ.", 12)
-                        end
+                        notify("Chưa thấy Rope. Nếu Rope ở trong tủ, hãy chọn đúng TV và kiểm tra mã để mở tủ.", 12)
                         return
                     end
                     error("Không tìm thấy " .. targetName .. " trong SpawnedItems.")
                 end
-                local ropeCode
-                if targetName == "Rope" then
-                    local targetCF = findPosition(target)
-                    if targetCF then ropeCode = getTVCode(targetCF.Position) end
-                end
                 teleportTo(target, nil, 38)
                 if targetName == "Rope" then
-                    if ropeCode then
-                        notify("Mã TV gần Rope: " .. ropeCode .. ". Nếu tủ còn khóa, hãy nhập mã để mở.", 15)
-                    else
-                        notify("Đã TP tới vị trí Rope. Nếu tủ còn khóa, hãy xem mã trên TV.", 12)
-                    end
+                    notify("Đã TP tới vị trí Rope. Nếu tủ còn khóa, hãy chọn đúng TV rồi xem Code.", 12)
                 end
             end)
         })
