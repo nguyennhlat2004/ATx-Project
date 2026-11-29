@@ -84,7 +84,9 @@ local initialized, initError = pcall(function()
     local lastBackgroundError = 0
     local lastCallbackNotice = {}
     local describeLevel
+    local nightVision = true
     local lightingOriginal = {}
+    local hiddenAtmospheres = {}
     local lightingTargets = {
         Ambient = Color3.fromRGB(255, 255, 255),
         OutdoorAmbient = Color3.fromRGB(255, 255, 255),
@@ -945,6 +947,29 @@ local initialized, initError = pcall(function()
     PlayerSection:AddToggle("TPWalk", { Title = "Walk Speed", Default = false, Callback = runCallback(function(value) tpWalk = value end) })
     PlayerSection:AddSlider("TPWalkSpeed", { Title = "Speed (stud/s)", Default = 16, Min = 16, Max = 200, Rounding = 0, Callback = runCallback(function(value) tpSpeed = value end) })
 
+    local VisionSection = Player:AddSection("Vision")
+    VisionSection:AddToggle("NightVision", {
+        Title = "Night Vision",
+        Default = true,
+        Callback = runCallback(function(value)
+            nightVision = value
+            if not value then
+                for property, original in pairs(lightingOriginal) do
+                    pcall(function() Lighting[property] = original end)
+                    lightingOriginal[property] = nil
+                end
+                for atmosphere, parent in pairs(hiddenAtmospheres) do
+                    pcall(function()
+                        if not atmosphere.Parent and (parent == Lighting or parent:IsDescendantOf(Lighting)) then
+                            atmosphere.Parent = parent
+                        end
+                    end)
+                    hiddenAtmospheres[atmosphere] = nil
+                end
+            end
+        end)
+    })
+
     local PlayerEspSection = Player:AddSection("ESP")
     PlayerEspSection:AddToggle("EspPlayers", {
         Title = "ESP Player",
@@ -1374,7 +1399,7 @@ local initialized, initError = pcall(function()
     })
 
     local configPath = "Petapeta_Config.json"
-    local configIds = { "EspTargets", "EspPlayers", "Noclip", "TPWalk", "TPWalkSpeed", "TeleportDoll", "CollectTargets", "CollectAuraEnabled", "FixDollHead", "DeleteDoor", "NotifyPetapeta" }
+    local configIds = { "EspTargets", "EspPlayers", "NightVision", "Noclip", "TPWalk", "TPWalkSpeed", "TeleportDoll", "CollectTargets", "CollectAuraEnabled", "FixDollHead", "DeleteDoor", "NotifyPetapeta" }
     local configAvailable = type(isfile) == "function" and type(readfile) == "function" and type(writefile) == "function"
     local configReady = false
     local configDirty = false
@@ -1580,10 +1605,18 @@ local initialized, initError = pcall(function()
             end
             table.clear(boxes)
             table.clear(dolls)
+            nightVision = false
             for property, value in pairs(lightingOriginal) do
+                pcall(function() Lighting[property] = value end)
+                lightingOriginal[property] = nil
+            end
+            for atmosphere, parent in pairs(hiddenAtmospheres) do
                 pcall(function()
-                    Lighting[property] = value
+                    if not atmosphere.Parent and (parent == Lighting or parent:IsDescendantOf(Lighting)) then
+                        atmosphere.Parent = parent
+                    end
                 end)
+                hiddenAtmospheres[atmosphere] = nil
             end
             pcall(function()
                 logoGui:Destroy()
@@ -1599,25 +1632,31 @@ local initialized, initError = pcall(function()
     guarded(refreshPaths)
     task.spawn(function()
         while alive do
-            guarded(function()
-                for property, value in pairs(lightingTargets) do
-                    guarded(function()
-                        if lightingOriginal[property] == nil then
-                            lightingOriginal[property] = Lighting[property]
-                        end
-                        if Lighting[property] ~= value then
-                            Lighting[property] = value
-                        end
-                    end)
-                end
-                for _, atmosphere in ipairs(Lighting:GetDescendants()) do
-                    if atmosphere:IsA("Atmosphere") then
+            if nightVision then
+                guarded(function()
+                    for property, value in pairs(lightingTargets) do
                         guarded(function()
-                            atmosphere:Destroy()
+                            if lightingOriginal[property] == nil then
+                                lightingOriginal[property] = Lighting[property]
+                            end
+                            if Lighting[property] ~= value then
+                                Lighting[property] = value
+                            end
                         end)
                     end
-                end
-            end)
+                    for _, atmosphere in ipairs(Lighting:GetDescendants()) do
+                        if atmosphere:IsA("Atmosphere") then
+                            guarded(function()
+                                local parent = atmosphere.Parent
+                                if parent then
+                                    hiddenAtmospheres[atmosphere] = parent
+                                    atmosphere.Parent = nil
+                                end
+                            end)
+                        end
+                    end
+                end)
+            end
             task.wait(0.5)
         end
     end)
