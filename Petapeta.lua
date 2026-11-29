@@ -1113,25 +1113,41 @@ local initialized, initError = pcall(function()
         end
     end
     refreshPaths()
+    local function findTVCode(preferred)
+        local order = {}
+        if preferred and televisions[preferred] and preferred.Parent then
+            table.insert(order, preferred)
+        end
+        local rest = {}
+        for tv in pairs(televisions) do
+            if tv ~= preferred and tv.Parent and tvIds[tv] then table.insert(rest, tv) end
+        end
+        table.sort(rest, function(a, b) return tvIds[a] < tvIds[b] end)
+        for _, tv in ipairs(rest) do table.insert(order, tv) end
+        for _, tv in ipairs(order) do
+            local ok, code = pcall(function() return tv:GetAttribute("Code") end)
+            if ok and ((type(code) == "string" and code:find("%S")) or type(code) == "number") then
+                return tv, tostring(code), #order
+            end
+        end
+        return nil, nil, #order
+    end
     Level5Teleport:AddButton({
         Title = "Notify TV Code",
         Callback = runCallback(function()
             refreshPaths()
-            local tv = selectedTV
-            if not tv or not televisions[tv] or not tv.Parent then
-                notify("Hãy chọn đúng TV trong dropdown Chọn TV trước.", 10)
-                return
-            end
-            local ok, code = pcall(function() return tv:GetAttribute("Code") end)
-            local id = tvIds[tv] or 0
-            if not ok then
-                notify("TV " .. id .. ": không đọc được attribute Code.", 10)
-            elseif code == nil then
-                notify("TV " .. id .. ": attribute Code = nil; có thể chưa được tạo hoặc chưa đồng bộ.", 12)
-            elseif type(code) == "string" and code == "" then
-                notify("TV " .. id .. ": attribute Code đang là chuỗi rỗng.", 12)
+            local requested = selectedTV
+            local tv, code, count = findTVCode(requested)
+            if count == 0 then
+                notify("Chưa thấy TV trong Rooms đã tải.", 10)
+            elseif not tv then
+                notify("Đã kiểm tra " .. count .. " TV; chưa có attribute Code đọc được hoặc mã đang rỗng.", 12)
+            elseif requested and tv ~= requested then
+                notify("TV " .. (tvIds[requested] or "đã chọn") .. " không có mã; tìm thấy Code = " .. code .. " ở TV " .. tvIds[tv] .. ". Chưa chắc thuộc đúng tủ.", 20)
+            elseif requested then
+                notify("TV " .. tvIds[tv] .. " · Code = " .. code, 20)
             else
-                notify("TV " .. id .. " · Code = " .. tostring(code), 20)
+                notify("Tìm thấy Code = " .. code .. " ở TV " .. tvIds[tv] .. ". Chưa chắc thuộc đúng tủ; chọn TV để kiểm tra cụ thể.", 20)
             end
         end)
     })
