@@ -73,7 +73,7 @@ local initialized, initError = pcall(function()
     local collectKnown = {}
     local syncCollectTargets
     local collectLastFired = setmetatable({}, { __mode = "k" })
-    local collectDefaults = { "Key", "Ofuda Box", "DollBlue", "DollRed", "DollWhite", "DollYellow", "DollBlackHead", "Rope", "Lighter", "Dish" }
+    local collectDefaults = { "Key", "Ofuda Box", "DollBlue", "DollRed", "DollWhite", "DollYellow", "DollBlackHead", "Lighter", "Dish" }
     for _, name in ipairs(collectDefaults) do collectKnown[name] = true end
     local function collectName(object)
         local name = object.Name
@@ -103,7 +103,8 @@ local initialized, initError = pcall(function()
     end
 
     local function backgroundError(err)
-        if tostring(err):find("PETAPETA_CHARACTER_UNAVAILABLE", 1, true) then return end
+        local message = tostring(err)
+        if message:find("PETAPETA_CHARACTER_UNAVAILABLE", 1, true) or message:find("Không tìm thấy", 1, true) or message:find("Chưa tìm thấy", 1, true) then return end
         if os.clock() - lastBackgroundError >= 20 then
             lastBackgroundError = os.clock()
             notify("Lỗi tác vụ ngầm: " .. tostring(err))
@@ -271,23 +272,13 @@ local initialized, initError = pcall(function()
         bindItems(server and server:FindFirstChild("SpawnedItems"))
     end
 
-    local function runCallback(callback, expectedLevel)
+    local function runCallback(callback)
         return function(...)
             local ok, err = pcall(callback, ...)
             if ok then return end
             local text = tostring(err)
-            if text:find("PETAPETA_CHARACTER_UNAVAILABLE", 1, true) then
-                text = "Nhân vật đang chết hoặc hồi sinh; hãy chờ xuất hiện rồi thử lại."
-            else
-                text = text:gsub("^.-:%d+:%s*", "")
-                if text:find("Không tìm thấy", 1, true) or text:find("Chưa tìm thấy", 1, true) then
-                    if expectedLevel then text = text .. " Mục này thuộc " .. expectedLevel .. "." end
-                    if describeLevel then
-                        local found, description = pcall(describeLevel)
-                        if found and description then text = text .. " " .. description end
-                    end
-                end
-            end
+            if text:find("PETAPETA_CHARACTER_UNAVAILABLE", 1, true) or text:find("Không tìm thấy", 1, true) or text:find("Chưa tìm thấy", 1, true) or text:find("chưa xuất hiện", 1, true) then return end
+            text = text:gsub("^.-:%d+:%s*", "")
             local now = os.clock()
             if not lastCallbackNotice[text] or now - lastCallbackNotice[text] >= 8 then
                 lastCallbackNotice[text] = now
@@ -307,7 +298,6 @@ local initialized, initError = pcall(function()
     local dollRoomPapers = {}
     local ritualSheets = {}
     local televisions = {}
-    local syncTVList
     local dollHeadPrompts = {}
     local dollMovePrompts = {}
     local removedDoors = {}
@@ -450,7 +440,6 @@ local initialized, initError = pcall(function()
         end
         lastEnemy = enemy
         if syncCollectTargets then syncCollectTargets() end
-        if syncTVList then syncTVList() end
     end
 
     describeLevel = function()
@@ -831,28 +820,24 @@ local initialized, initError = pcall(function()
         espEnabled.Items = value
         if value then
             refreshPaths()
-            if not next(keys) and not next(boxes) and not next(mapPapers) and not next(mapSafes) then notify("Chưa tìm thấy items; ESP sẽ tiếp tục chờ.") end
         end
     end) })
     EspSection:AddToggle("EspDolls", { Title = "ESP Doll", Default = false, Callback = runCallback(function(value)
         espEnabled.Dolls = value
         if value then
             refreshPaths()
-            if not next(dolls) then notify("Chưa tìm thấy Doll hoặc DollBlackHead; ESP sẽ tiếp tục chờ.") end
         end
     end) })
     EspSection:AddToggle("EspEnemy", { Title = "ESP Petapeta", Default = false, Callback = runCallback(function(value)
         espEnabled.Enemy = value
         if value then
             refreshPaths()
-            if not next(enemies) then notify("Chưa tìm thấy ClientEnemy.EnemyModel; ESP sẽ tiếp tục chờ.") end
         end
     end) })
     EspSection:AddToggle("EspHide", { Title = "ESP Tủ Trốn", Default = false, Callback = runCallback(function(value)
         espEnabled.Hide = value
         if value then
             refreshPaths()
-            if not next(mapHides) then notify("Chưa tìm thấy HideTansu; ESP sẽ tiếp tục chờ.") end
         end
     end) })
 
@@ -877,13 +862,11 @@ local initialized, initError = pcall(function()
             deleteDoors = value
             if value then
                 refreshPaths()
-                local count = 0
                 local list = {}
                 for door in pairs(mapDoors) do table.insert(list, door) end
                 for _, door in ipairs(list) do
-                    if door.Parent then hideDoor(door) count = count + 1 end
+                    if door.Parent then hideDoor(door) end
                 end
-                if count == 0 then notify("Chưa tìm thấy cửa Fusuma; sẽ tiếp tục chờ.") end
             else
                 restoreDoors()
             end
@@ -1059,96 +1042,20 @@ local initialized, initError = pcall(function()
     })
 
     local Level5Teleport = Main:AddSection("Teleport · Level 5")
-    local tvIds = setmetatable({}, { __mode = "k" })
-    local tvCounter = 0
-    local tvChoices = {}
-    local selectedTV
-    local tvSignature = ""
-    local tvDropdown
-    tvDropdown = Level5Teleport:AddDropdown("TVChoice", {
-        Title = "Chọn TV",
-        Description = "Phân biệt TV theo số và tọa độ X / Y / Z",
-        Values = { "Chưa có TV" },
-        Multi = false,
-        AllowNull = true,
-        Callback = runCallback(function(value)
-            selectedTV = tvChoices[value]
-        end)
-    })
-    syncTVList = function()
-        local list = {}
-        local mapping = {}
-        local selectedLabel
-        for tv in pairs(televisions) do
-            if tv.Parent then
-                local ok, cf = pcall(findPosition, tv)
-                if ok and cf then
-                    if not tvIds[tv] then
-                        tvCounter = tvCounter + 1
-                        tvIds[tv] = tvCounter
-                    end
-                    local pos = cf.Position
-                    local label = string.format("TV %03d · X %.0f / Y %.0f / Z %.0f", tvIds[tv], pos.X, pos.Y, pos.Z)
-                    mapping[label] = tv
-                    table.insert(list, label)
-                    if tv == selectedTV then selectedLabel = label end
-                end
-            end
-        end
-        table.sort(list)
-        if #list == 0 then table.insert(list, "Chưa có TV") end
-        local signature = table.concat(list, "\n")
-        tvChoices = mapping
-        if signature ~= tvSignature then
-            tvSignature = signature
-            tvDropdown:SetValues(list)
-            if selectedTV then
-                if selectedLabel then
-                    tvDropdown:SetValue(selectedLabel)
-                else
-                    selectedTV = nil
-                    tvDropdown:SetValue(nil)
-                end
-            end
-        end
-    end
-    refreshPaths()
-    local function findTVCode(preferred)
-        local order = {}
-        if preferred and televisions[preferred] and preferred.Parent then
-            table.insert(order, preferred)
-        end
-        local rest = {}
-        for tv in pairs(televisions) do
-            if tv ~= preferred and tv.Parent and tvIds[tv] then table.insert(rest, tv) end
-        end
-        table.sort(rest, function(a, b) return tvIds[a] < tvIds[b] end)
-        for _, tv in ipairs(rest) do table.insert(order, tv) end
-        for _, tv in ipairs(order) do
-            local ok, code = pcall(function() return tv:GetAttribute("Code") end)
-            if ok and ((type(code) == "string" and code:find("%S")) or type(code) == "number") then
-                return tv, tostring(code), #order
-            end
-        end
-        return nil, nil, #order
-    end
     Level5Teleport:AddButton({
         Title = "Notify TV Code",
         Callback = runCallback(function()
             refreshPaths()
-            local requested = selectedTV
-            local tv, code, count = findTVCode(requested)
-            if count == 0 then
-                notify("Chưa thấy TV trong Rooms đã tải.", 10)
-            elseif not tv then
-                notify("Đã kiểm tra " .. count .. " TV; chưa có attribute Code đọc được hoặc mã đang rỗng.", 12)
-            elseif requested and tv ~= requested then
-                notify("TV " .. (tvIds[requested] or "đã chọn") .. " không có mã; tìm thấy Code = " .. code .. " ở TV " .. tvIds[tv] .. ". Chưa chắc thuộc đúng tủ.", 20)
-            elseif requested then
-                notify("TV " .. tvIds[tv] .. " · Code = " .. code, 20)
-            else
-                notify("Tìm thấy Code = " .. code .. " ở TV " .. tvIds[tv] .. ". Chưa chắc thuộc đúng tủ; chọn TV để kiểm tra cụ thể.", 20)
+            for tv in pairs(televisions) do
+                if tv.Parent then
+                    local ok, code = pcall(function() return tv:GetAttribute("Code") end)
+                    if ok and ((type(code) == "string" and code:find("%S")) or type(code) == "number") then
+                        notify("Code: " .. tostring(code), 15)
+                        return
+                    end
+                end
             end
+            notify("Code: chưa có", 8)
         end)
     })
 
@@ -1166,17 +1073,8 @@ local initialized, initError = pcall(function()
                     end
                 end
                 local target = nearest(available, root)
-                if not target then
-                    if targetName == "Rope" then
-                        notify("Chưa thấy Rope. Nếu Rope ở trong tủ, hãy chọn đúng TV và kiểm tra mã để mở tủ.", 12)
-                        return
-                    end
-                    error("Không tìm thấy " .. targetName .. " trong SpawnedItems.")
-                end
+                if not target then return end
                 teleportTo(target, nil, 38)
-                if targetName == "Rope" then
-                    notify("Đã TP tới vị trí Rope. Nếu tủ còn khóa, hãy chọn đúng TV rồi xem Code.", 12)
-                end
             end)
         })
     end
@@ -1203,7 +1101,7 @@ local initialized, initError = pcall(function()
             collectSelection = {}
             if type(value) == "table" then
                 for name, enabled in pairs(value) do
-                    if enabled == true and type(name) == "string" then collectSelection[name] = true end
+                    if enabled == true and type(name) == "string" and name ~= "Rope" then collectSelection[name] = true end
                 end
             end
         end)
@@ -1212,7 +1110,7 @@ local initialized, initError = pcall(function()
         local changed = false
         local function remember(object)
             local name = collectName(object)
-            if name ~= "" and not collectKnown[name] then
+            if name ~= "" and name ~= "Rope" and not collectKnown[name] then
                 collectKnown[name] = true
                 changed = true
             end
@@ -1250,7 +1148,6 @@ local initialized, initError = pcall(function()
                 for prompt in pairs(originalHolds) do restoreHold(prompt) end
             else
                 refreshPaths()
-                if not next(collectSelection) then notify("Hãy chọn ít nhất một item trong Chọn Items.") end
             end
         end)
     })
@@ -1268,7 +1165,6 @@ local initialized, initError = pcall(function()
             fixDollHead = value
             if value then
                 refreshPaths()
-                if not next(dollHeadPrompts) then notify("Chưa tìm thấy HeadlessDoll; sẽ tiếp tục chờ.") end
             end
         end)
     })
@@ -1335,7 +1231,7 @@ local initialized, initError = pcall(function()
                             local valuesChanged = false
                             local count = 0
                             for name, enabled in pairs(value) do
-                                if type(name) == "string" and #name > 0 and #name <= 120 and enabled == true and count < 100 then
+                                if type(name) == "string" and name ~= "Rope" and #name > 0 and #name <= 120 and enabled == true and count < 100 then
                                     filtered[name] = true
                                     count = count + 1
                                     if not collectKnown[name] then collectKnown[name] = true valuesChanged = true end
@@ -1523,11 +1419,17 @@ local initialized, initError = pcall(function()
                     end
                     local activePrompts = {}
                     local function scanItem(item)
-                        if not item.Parent or not collectSelection[collectName(item)] then return end
+                        if not item.Parent or item.Name == "Rope" or not collectSelection[collectName(item)] then return end
                         local descendants = item:GetDescendants()
                         if item:IsA("ProximityPrompt") then table.insert(descendants, item) end
                         for _, prompt in ipairs(descendants) do
-                            if prompt:IsA("ProximityPrompt") and not activePrompts[prompt] then
+                            local current = prompt
+                            local ropePrompt = false
+                            while current and current ~= item do
+                                if current.Name == "Rope" then ropePrompt = true break end
+                                current = current.Parent
+                            end
+                            if not ropePrompt and prompt:IsA("ProximityPrompt") and not activePrompts[prompt] then
                                 activePrompts[prompt] = true
                                 pcall(function()
                                     local position = prompt.Parent and promptPosition(prompt)
@@ -1597,7 +1499,6 @@ local initialized, initError = pcall(function()
             task.wait(0.5)
         end
     end)
-    notify("Đã tải. Nhấn logo để mở giao diện.")
 end)
 
 if not initialized then
