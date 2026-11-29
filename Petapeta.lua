@@ -306,6 +306,7 @@ local initialized, initError = pcall(function()
     local mapPapers = {}
     local dollRoomPapers = {}
     local ritualSheets = {}
+    local televisions = {}
     local dollHeadPrompts = {}
     local dollMovePrompts = {}
     local removedDoors = {}
@@ -353,6 +354,7 @@ local initialized, initError = pcall(function()
         mapPapers[object] = nil
         dollRoomPapers[object] = nil
         ritualSheets[object] = nil
+        televisions[object] = nil
         dollHeadPrompts[object] = nil
         dollMovePrompts[object] = nil
         if keys[object] and keys[object].scope == "map" then removeKey(object) end
@@ -361,14 +363,6 @@ local initialized, initError = pcall(function()
 
     local function addMapObject(object)
         local parent = object.Parent
-        if (object.Name == "doorL" or object.Name == "doorR") and parent and parent.Name == "DialShelf" and parent.Parent and parent.Parent.Name == "DialGimmick" then
-            task.defer(function()
-                if alive and object.Parent == parent then
-                    pcall(function() object:Destroy() end)
-                end
-            end)
-            return
-        end
         local inRoomDoorContainer = parent and (parent.Name == "Room" or (parent.Name == "Doors" and parent.Parent and parent.Parent.Name == "Room"))
         if object:IsA("Model") and (object.Name:match("^Fusuma%d+$") or (inRoomDoorContainer and (object.Name == "Door" or object.Name:match("^Door%d+$")))) then
             mapDoors[object] = true
@@ -383,6 +377,8 @@ local initialized, initError = pcall(function()
             dollMovePrompts[object] = true
         elseif (object:IsA("Model") or object:IsA("BasePart")) and object.Name == "HintPaper" then
             mapPapers[object] = true
+        elseif object.Name == "TelevisionW" and parent and parent.Name == "Props" and parent.Parent and parent.Parent.Name == "Room" then
+            televisions[object] = true
         elseif object.Name == "Paper" and object.Parent and object.Parent.Name == "DollHouseGimic" then
             dollRoomPapers[object] = true
         elseif object.Name == "Sheet" and object.Parent and object.Parent.Name == "Other" and object.Parent.Parent and object.Parent.Parent.Name == "Room" then
@@ -409,6 +405,7 @@ local initialized, initError = pcall(function()
         table.clear(mapPapers)
         table.clear(dollRoomPapers)
         table.clear(ritualSheets)
+        table.clear(televisions)
         table.clear(dollHeadPrompts)
         table.clear(dollMovePrompts)
         table.clear(mapHides)
@@ -1059,6 +1056,36 @@ local initialized, initError = pcall(function()
         end)
     })
 
+    local function getTVCode(position)
+        local closest, closestDistance
+        for tv in pairs(televisions) do
+            if tv.Parent then
+                local ok, cf = pcall(findPosition, tv)
+                if ok and cf then
+                    local dx = cf.Position.X - position.X
+                    local dz = cf.Position.Z - position.Z
+                    local distance = dx * dx + dz * dz
+                    if not closestDistance or distance < closestDistance then
+                        closest, closestDistance = tv, distance
+                    end
+                end
+            end
+        end
+        if not closest then return nil end
+        local ok, code = pcall(function() return closest:GetAttribute("Code") end)
+        if ok and (type(code) == "string" or type(code) == "number") and tostring(code) ~= "" then
+            return tostring(code)
+        end
+        local noise = closest:FindFirstChild("NoisePart")
+        local gui = noise and noise:FindFirstChild("SurfaceGui")
+        local frame = gui and gui:FindFirstChild("Frame")
+        local label = frame and frame:FindFirstChild("TextLabel")
+        if label and label:IsA("TextLabel") and label.Visible and label.Text ~= "" then
+            return label.Text
+        end
+        return nil
+    end
+
     local Level5Teleport = Main:AddSection("Teleport · Level 5")
 
     for _, name in ipairs({ "Rope", "Lighter", "Dish" }) do
@@ -1075,8 +1102,31 @@ local initialized, initError = pcall(function()
                     end
                 end
                 local target = nearest(available, root)
-                if not target then error("Không tìm thấy " .. targetName .. " trong SpawnedItems.") end
+                if not target then
+                    if targetName == "Rope" then
+                        local code = getTVCode(root.Position)
+                        if code then
+                            notify("Mã TV gần nhất: " .. code .. ". Rope chưa xuất hiện; hãy mở tủ rồi thử lại.", 15)
+                        else
+                            notify("Chưa thấy Rope hoặc mã TV; hãy chờ map tải và kiểm tra tủ.", 12)
+                        end
+                        return
+                    end
+                    error("Không tìm thấy " .. targetName .. " trong SpawnedItems.")
+                end
+                local ropeCode
+                if targetName == "Rope" then
+                    local targetCF = findPosition(target)
+                    if targetCF then ropeCode = getTVCode(targetCF.Position) end
+                end
                 teleportTo(target, nil, 38)
+                if targetName == "Rope" then
+                    if ropeCode then
+                        notify("Mã TV gần Rope: " .. ropeCode .. ". Nếu tủ còn khóa, hãy nhập mã để mở.", 15)
+                    else
+                        notify("Đã TP tới vị trí Rope. Nếu tủ còn khóa, hãy xem mã trên TV.", 12)
+                    end
+                end
             end)
         })
     end
