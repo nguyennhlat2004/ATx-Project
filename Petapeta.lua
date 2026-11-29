@@ -1134,7 +1134,7 @@ local initialized, initError = pcall(function()
         local seen = {}
         local codes = {}
         local function addCode(code)
-            if code == "123456789" then return end
+            if code == "123456" then return end
             if not seen[code] then
                 seen[code] = true
                 table.insert(codes, code)
