@@ -119,6 +119,7 @@ local initialized, initError = pcall(function()
     end
 
     local function findPosition(object)
+        if typeof(object) == "Vector3" then return CFrame.new(object) end
         if object:IsA("BasePart") then
             return object.CFrame
         end
@@ -307,12 +308,23 @@ local initialized, initError = pcall(function()
     local mapHides = {}
     local enemies = {}
     local espEntries = {}
-    local espEnabled = { Items = false, Dolls = false, Enemy = false, Hide = false }
+    local espSelection = {}
+    local espValues = { "Key", "Ofuda Box", "Hint Paper", "Safe", "Doll Blue", "Doll Red", "Doll White", "Doll Yellow", "Doll Black Head", "Petapeta", "Tủ trốn" }
+    local espAllowed = {}
+    for _, name in ipairs(espValues) do espAllowed[name] = true end
     local featureConnections = {}
     local flyActive = false
     local flySerial = 0
     local tpWalk = false
     local tpSpeed = 16
+    local noclip = false
+    local noclipCollisions = {}
+    local function restoreNoclip()
+        for part, value in pairs(noclipCollisions) do
+            pcall(function() if part.Parent then part.CanCollide = value end end)
+            noclipCollisions[part] = nil
+        end
+    end
     local espGui = Instance.new("ScreenGui")
     espGui.Name = "PetapetaESP"
     espGui.ResetOnSpawn = false
@@ -368,7 +380,7 @@ local initialized, initError = pcall(function()
             dollMovePrompts[object] = true
         elseif (object:IsA("Model") or object:IsA("BasePart")) and object.Name == "HintPaper" then
             mapPapers[object] = true
-        elseif object.Name == "TelevisionW" and parent and parent.Name == "Props" and parent.Parent and parent.Parent.Name == "Room" then
+        elseif object:IsA("Model") and object.Name == "TelevisionW" then
             televisions[object] = true
         elseif object.Name == "Paper" and object.Parent and object.Parent.Name == "DollHouseGimic" then
             dollRoomPapers[object] = true
@@ -658,6 +670,7 @@ local initialized, initError = pcall(function()
             end)
         end
         flyActive = false
+        if not noclip then restoreNoclip() end
         if not success then
             error(failure)
         end
@@ -739,7 +752,7 @@ local initialized, initError = pcall(function()
 
     local function collectEsp()
         local wanted = {}
-        if espEnabled.Items then
+        if espSelection["Key"] then
             for key, entry in pairs(keys) do
                 local safe = entry.scope == "map" and key.Parent
                 local unlocked = safe and safe:FindFirstChild("Unlocked")
@@ -747,10 +760,14 @@ local initialized, initError = pcall(function()
                     wanted[key] = { "Items", "Key", Color3.fromRGB(0, 255, 100) }
                 end
             end
+        end
+        if espSelection["Ofuda Box"] then
             for box in pairs(boxes) do wanted[box] = { "Items", box.Name, Color3.fromRGB(0, 255, 100) } end
-            for paper in pairs(mapPapers) do
-                wanted[paper] = { "Items", "Hint Paper", Color3.fromRGB(0, 255, 100) }
-            end
+        end
+        if espSelection["Hint Paper"] then
+            for paper in pairs(mapPapers) do wanted[paper] = { "Items", "Hint Paper", Color3.fromRGB(0, 255, 100) } end
+        end
+        if espSelection["Safe"] then
             for safe in pairs(mapSafes) do
                 local door = safe:FindFirstChild("Door")
                 if door and (door:IsA("Model") or door:IsA("BasePart")) then
@@ -758,15 +775,13 @@ local initialized, initError = pcall(function()
                 end
             end
         end
-        if espEnabled.Dolls then
-            for doll, title in pairs(dolls) do
-                wanted[doll] = { "Dolls", title, Color3.fromRGB(0, 255, 100) }
-            end
+        for doll, title in pairs(dolls) do
+            if espSelection[title] then wanted[doll] = { "Dolls", title, Color3.fromRGB(0, 255, 100) } end
         end
-        if espEnabled.Enemy then
+        if espSelection["Petapeta"] then
             for enemy in pairs(enemies) do wanted[enemy] = { "Enemy", "Petapeta", Color3.fromRGB(255, 50, 50) } end
         end
-        if espEnabled.Hide then
+        if espSelection["Tủ trốn"] then
             for hide in pairs(mapHides) do wanted[hide] = { "Hide", "Tủ trốn", Color3.fromRGB(255, 225, 0) } end
         end
         for object, entry in pairs(espEntries) do
@@ -816,30 +831,23 @@ local initialized, initError = pcall(function()
     end
 
     local EspSection = Main:AddSection("ESP")
-    EspSection:AddToggle("EspItems", { Title = "ESP Items", Default = false, Callback = runCallback(function(value)
-        espEnabled.Items = value
-        if value then
+    EspSection:AddDropdown("EspTargets", {
+        Title = "Chọn ESP",
+        Description = "Có thể chọn nhiều mục cùng lúc",
+        Values = espValues,
+        Multi = true,
+        Default = {},
+        Callback = runCallback(function(value)
+            espSelection = {}
+            if type(value) == "table" then
+                for name, enabled in pairs(value) do
+                    if enabled == true and espAllowed[name] then espSelection[name] = true end
+                end
+            end
             refreshPaths()
-        end
-    end) })
-    EspSection:AddToggle("EspDolls", { Title = "ESP Doll", Default = false, Callback = runCallback(function(value)
-        espEnabled.Dolls = value
-        if value then
-            refreshPaths()
-        end
-    end) })
-    EspSection:AddToggle("EspEnemy", { Title = "ESP Petapeta", Default = false, Callback = runCallback(function(value)
-        espEnabled.Enemy = value
-        if value then
-            refreshPaths()
-        end
-    end) })
-    EspSection:AddToggle("EspHide", { Title = "ESP Tủ Trốn", Default = false, Callback = runCallback(function(value)
-        espEnabled.Hide = value
-        if value then
-            refreshPaths()
-        end
-    end) })
+            collectEsp()
+        end)
+    })
 
     local NotifySection = Main:AddSection("Notify")
     NotifySection:AddToggle("NotifyPetapeta", {
@@ -876,6 +884,27 @@ local initialized, initError = pcall(function()
     local PlayerSection = Player:AddSection("Walk Speed")
     PlayerSection:AddToggle("TPWalk", { Title = "Walk Speed", Default = false, Callback = runCallback(function(value) tpWalk = value end) })
     PlayerSection:AddSlider("TPWalkSpeed", { Title = "Speed (stud/s)", Default = 16, Min = 16, Max = 200, Rounding = 0, Callback = runCallback(function(value) tpSpeed = value end) })
+
+    local MovementSection = Player:AddSection("Movement")
+    MovementSection:AddToggle("Noclip", { Title = "Noclip", Default = false, Callback = runCallback(function(value)
+        noclip = value
+        if not value and not flyActive then restoreNoclip() end
+    end) })
+    table.insert(featureConnections, RunService.Stepped:Connect(function()
+        guarded(function()
+            if noclip and not flyActive then
+                local character = Players.LocalPlayer.Character
+                if character then
+                    for _, part in ipairs(character:GetDescendants()) do
+                        if part:IsA("BasePart") then
+                            if noclipCollisions[part] == nil then noclipCollisions[part] = part.CanCollide end
+                            part.CanCollide = false
+                        end
+                    end
+                end
+            end
+        end)
+    end))
 
     table.insert(featureConnections, RunService.Heartbeat:Connect(function(delta)
         guarded(function()
@@ -959,6 +988,15 @@ local initialized, initError = pcall(function()
         teleportTo(paper)
     end
 
+    local function showHintPaper()
+        refreshPaths()
+        local _, root = characterRoot()
+        local paper = closestHint(root)
+        local label = paper and hintLabel(paper)
+        if not label or label.Text == "" then return end
+        notify(label.Text, 25)
+    end
+
     local Level1Teleport = Main:AddSection("Teleport · Level 1")
     Level1Teleport:AddButton({ Title = "Teleport To Key", Callback = runCallback(teleportSpawnedKey, "Level 1") })
     Level1Teleport:AddButton({ Title = "Teleport To Ofuda Box", Callback = runCallback(teleportOfuda) })
@@ -969,6 +1007,7 @@ local initialized, initError = pcall(function()
         section:AddButton({ Title = "Teleport To Ofuda Box", Callback = runCallback(teleportOfuda) })
         section:AddButton({ Title = "Teleport To Safe", Callback = runCallback(teleportSafe, "Level 2–3") })
         section:AddButton({ Title = "Teleport To Hint Paper", Callback = runCallback(teleportHint, "Level 2–3") })
+        section:AddButton({ Title = "Show Hint Paper", Callback = runCallback(showHintPaper) })
     end
 
     local Level4Teleport = Main:AddSection("Teleport · Level 4")
@@ -1106,6 +1145,26 @@ local initialized, initError = pcall(function()
         end)
     })
 
+    local Level6Teleport = Main:AddSection("Teleport · Level 6")
+    Level6Teleport:AddButton({
+        Title = "Skip Run Stage 1",
+        Callback = runCallback(function()
+            local server = Workspace:FindFirstChild("Server")
+            local generated = server and server:FindFirstChild("MapGenerated")
+            local rooms = generated and generated:FindFirstChild("Rooms")
+            local room = rooms and rooms:FindFirstChild("CandleRoom")
+            local props = room and room:FindFirstChild("Props")
+            local stand = props and props:FindFirstChild("LighterStand")
+            if stand then teleportTo(stand, nil, 42) end
+        end)
+    })
+    Level6Teleport:AddButton({
+        Title = "Skip Run Stage 2",
+        Callback = runCallback(function()
+            teleportTo(Vector3.new(987.356, 58.857, 228.315), nil, 58.857)
+        end)
+    })
+
     local Aura = Main:AddSection("Collect Aura")
     local collectDropdown = Aura:AddDropdown("CollectTargets", {
         Title = "Chọn Items",
@@ -1185,27 +1244,8 @@ local initialized, initError = pcall(function()
         end)
     })
 
-    local Other = Main:AddSection("Khác")
-
-    Other:AddButton({
-        Title = "Show Hint Paper",
-        Callback = runCallback(function()
-            refreshPaths()
-            local _, root = characterRoot()
-            local paper = closestHint(root)
-            local label = paper and hintLabel(paper)
-            if not label then
-                error("Không tìm thấy HintPaper hoặc TextLabel trong các Room đã tải.")
-            end
-            if label.Text == "" then
-                error("Hint Paper không có nội dung.")
-            end
-            notify(label.Text, 25)
-        end)
-    })
-
     local configPath = "Petapeta_Config.json"
-    local configIds = { "EspItems", "EspDolls", "EspEnemy", "EspHide", "TPWalk", "TPWalkSpeed", "TeleportDoll", "CollectTargets", "CollectAuraEnabled", "FixDollHead", "DeleteDoor", "NotifyPetapeta" }
+    local configIds = { "EspTargets", "Noclip", "TPWalk", "TPWalkSpeed", "TeleportDoll", "CollectTargets", "CollectAuraEnabled", "FixDollHead", "DeleteDoor", "NotifyPetapeta" }
     local configAvailable = type(isfile) == "function" and type(readfile) == "function" and type(writefile) == "function"
     local configReady = false
     local configDirty = false
@@ -1237,11 +1277,32 @@ local initialized, initError = pcall(function()
                 if config.values.CollectAuraEnabled == nil and type(config.values.AutoCollectKey) == "boolean" then
                     config.values.CollectAuraEnabled = config.values.AutoCollectKey
                 end
+                if config.values.EspTargets == nil then
+                    local old = {}
+                    if config.values.EspItems == true then
+                        for _, name in ipairs({ "Key", "Ofuda Box", "Hint Paper", "Safe" }) do old[name] = true end
+                    end
+                    if config.values.EspDolls == true then
+                        for _, name in pairs(dollNames) do old[name] = true end
+                    end
+                    if config.values.EspEnemy == true then old["Petapeta"] = true end
+                    if config.values.EspHide == true then old["Tủ trốn"] = true end
+                    config.values.EspTargets = old
+                end
                 for _, id in ipairs(configIds) do
                     local value = config.values[id]
                     local option = Fluent.Options[id]
                     local valid = false
-                    if id == "CollectTargets" then
+                    if id == "EspTargets" then
+                        if type(value) == "table" then
+                            local filtered = {}
+                            for name, enabled in pairs(value) do
+                                if enabled == true and espAllowed[name] then filtered[name] = true end
+                            end
+                            value = filtered
+                            valid = true
+                        end
+                    elseif id == "CollectTargets" then
                         if type(value) == "table" then
                             local filtered = {}
                             local valuesChanged = false
@@ -1356,6 +1417,8 @@ local initialized, initError = pcall(function()
         env.PetapetaCleanup = function()
             saveConfig()
             alive = false
+            noclip = false
+            if not flyActive then restoreNoclip() end
             deleteDoors = false
             restoreDoors()
             flySerial = flySerial + 1
