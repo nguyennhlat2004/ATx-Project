@@ -53,7 +53,7 @@ local initialized, initError = pcall(function()
         MinimizeKey = Enum.KeyCode.LeftControl
     })
 
-    local Main = Window:AddTab({ Title = "Main", Icon = "home" })
+    local Main = Window:AddTab({ Title = "Chapter 1", Icon = "home" })
     local alive = true
     local itemFolder
     local itemFolderConnections = {}
