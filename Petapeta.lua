@@ -310,6 +310,7 @@ local initialized, initError = pcall(function()
     local mapEspNames = { Rope = true, Lighter = true, Dish = true }
     local enemies = {}
     local espEntries = {}
+    local espPlayerEnabled = false
     local espSelection = {}
     local espValues = { "Key", "Ofuda Box", "Hint Paper", "Safe", "Doll Blue", "Doll Red", "Doll White", "Doll Yellow", "Doll Black Head", "Dish", "Lighter", "Rope", "Petapeta", "Tủ trốn" }
     local espAllowed = {}
@@ -807,6 +808,16 @@ local initialized, initError = pcall(function()
                 if not nested then wanted[item] = { "Items", item.Name, Color3.fromRGB(0, 255, 100) } end
             end
         end
+        if espPlayerEnabled then
+            for _, player in ipairs(Players:GetPlayers()) do
+                if player ~= Players.LocalPlayer then
+                    local character = player.Character
+                    if character and character.Parent then
+                        wanted[character] = { "Player", player.Name, Color3.fromRGB(180, 80, 255) }
+                    end
+                end
+            end
+        end
         if espSelection["Petapeta"] then
             for enemy in pairs(enemies) do wanted[enemy] = { "Enemy", "Petapeta", Color3.fromRGB(255, 50, 50) } end
         end
@@ -933,6 +944,16 @@ local initialized, initError = pcall(function()
     local PlayerSection = Player:AddSection("Walk Speed")
     PlayerSection:AddToggle("TPWalk", { Title = "Walk Speed", Default = false, Callback = runCallback(function(value) tpWalk = value end) })
     PlayerSection:AddSlider("TPWalkSpeed", { Title = "Speed (stud/s)", Default = 16, Min = 16, Max = 200, Rounding = 0, Callback = runCallback(function(value) tpSpeed = value end) })
+
+    local PlayerEspSection = Player:AddSection("ESP")
+    PlayerEspSection:AddToggle("EspPlayers", {
+        Title = "ESP Player",
+        Default = false,
+        Callback = runCallback(function(value)
+            espPlayerEnabled = value
+            collectEsp()
+        end)
+    })
 
     local MovementSection = Player:AddSection("Movement")
     MovementSection:AddToggle("Noclip", { Title = "Noclip", Default = false, Callback = runCallback(function(value)
@@ -1353,7 +1374,7 @@ local initialized, initError = pcall(function()
     })
 
     local configPath = "Petapeta_Config.json"
-    local configIds = { "EspTargets", "Noclip", "TPWalk", "TPWalkSpeed", "TeleportDoll", "CollectTargets", "CollectAuraEnabled", "FixDollHead", "DeleteDoor", "NotifyPetapeta" }
+    local configIds = { "EspTargets", "EspPlayers", "Noclip", "TPWalk", "TPWalkSpeed", "TeleportDoll", "CollectTargets", "CollectAuraEnabled", "FixDollHead", "DeleteDoor", "NotifyPetapeta" }
     local configAvailable = type(isfile) == "function" and type(readfile) == "function" and type(writefile) == "function"
     local configReady = false
     local configDirty = false
