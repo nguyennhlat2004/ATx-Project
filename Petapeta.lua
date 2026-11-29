@@ -68,7 +68,18 @@ local initialized, initError = pcall(function()
         DollBlackHead = "Doll Black Head"
     }
     local originalHolds = {}
-    local autoCollectKey = false
+    local autoCollect = false
+    local collectSelection = {}
+    local collectKnown = {}
+    local syncCollectTargets
+    local collectLastFired = setmetatable({}, { __mode = "k" })
+    local collectDefaults = { "Key", "Ofuda Box", "DollBlue", "DollRed", "DollWhite", "DollYellow", "DollBlackHead", "Rope", "Lighter", "Dish" }
+    for _, name in ipairs(collectDefaults) do collectKnown[name] = true end
+    local function collectName(object)
+        local name = object.Name
+        if name:match("^OfudaBox%d+$") then return "Ofuda Box" end
+        return name
+    end
     local fixDollHead = false
     local lastBackgroundError = 0
     local lastCallbackNotice = {}
@@ -440,6 +451,7 @@ local initialized, initError = pcall(function()
             notify("Petapeta đã xuất hiện!", 8)
         end
         lastEnemy = enemy
+        if syncCollectTargets then syncCollectTargets() end
     end
 
     describeLevel = function()
@@ -1081,35 +1093,64 @@ local initialized, initError = pcall(function()
     })
 
     local Aura = Main:AddSection("Collect Aura")
-    local autoKeyToggle
-    autoKeyToggle = Aura:AddToggle("AutoCollectKey", {
-        Title = "Auto Collect Key",
+    local collectDropdown = Aura:AddDropdown("CollectTargets", {
+        Title = "Chọn Items",
+        Description = "Có thể chọn nhiều items cùng lúc",
+        Values = collectDefaults,
+        Multi = true,
+        Default = {},
+        Callback = runCallback(function(value)
+            collectSelection = {}
+            if type(value) == "table" then
+                for name, enabled in pairs(value) do
+                    if enabled == true and type(name) == "string" then collectSelection[name] = true end
+                end
+            end
+        end)
+    })
+    syncCollectTargets = function()
+        local changed = false
+        local function remember(object)
+            local name = collectName(object)
+            if name ~= "" and not collectKnown[name] then
+                collectKnown[name] = true
+                changed = true
+            end
+        end
+        if itemFolder then
+            for _, item in ipairs(itemFolder:GetChildren()) do remember(item) end
+        end
+        for safe in pairs(mapSafes) do
+            if safe.Parent then
+                for _, item in ipairs(safe:GetChildren()) do
+                    if item.Name == "Key" or item:FindFirstChild("whereInteractP") then remember(item) end
+                end
+            end
+        end
+        if changed then
+            local values = {}
+            for name in pairs(collectKnown) do table.insert(values, name) end
+            table.sort(values)
+            collectDropdown:SetValues(values)
+        end
+    end
+    refreshPaths()
+    local collectToggle
+    collectToggle = Aura:AddToggle("CollectAuraEnabled", {
+        Title = "Collect Aura",
         Default = false,
         Callback = runCallback(function(value)
             if value and type(fireproximityprompt) ~= "function" then
                 notify("Executor không hỗ trợ fireproximityprompt.")
-                if autoKeyToggle then
-                    autoKeyToggle:SetValue(false)
-                end
+                if collectToggle then collectToggle:SetValue(false) end
                 return
             end
-            autoCollectKey = value
+            autoCollect = value
             if not value then
-                for prompt in pairs(originalHolds) do
-                    restoreHold(prompt)
-                end
-                return
-            end
-            refreshPaths()
-            local found = false
-            for _, entry in pairs(keys) do
-                if entry.prompt and entry.prompt.Parent then
-                    found = true
-                    break
-                end
-            end
-            if not found then
-                notify("Chưa tìm thấy ItemInteractP của Key; sẽ tiếp tục chờ.")
+                for prompt in pairs(originalHolds) do restoreHold(prompt) end
+            else
+                refreshPaths()
+                if not next(collectSelection) then notify("Hãy chọn ít nhất một item trong Chọn Items.") end
             end
         end)
     })
@@ -1152,7 +1193,7 @@ local initialized, initError = pcall(function()
     })
 
     local configPath = "Petapeta_Config.json"
-    local configIds = { "EspItems", "EspDolls", "EspEnemy", "EspHide", "TPWalk", "TPWalkSpeed", "TeleportDoll", "AutoCollectKey", "FixDollHead", "DeleteDoor", "NotifyPetapeta" }
+    local configIds = { "EspItems", "EspDolls", "EspEnemy", "EspHide", "TPWalk", "TPWalkSpeed", "TeleportDoll", "CollectTargets", "CollectAuraEnabled", "FixDollHead", "DeleteDoor", "NotifyPetapeta" }
     local configAvailable = type(isfile) == "function" and type(readfile) == "function" and type(writefile) == "function"
     local configReady = false
     local configDirty = false
@@ -1178,11 +1219,38 @@ local initialized, initError = pcall(function()
         if existsOk and exists then
             local ok, config = pcall(function() return HttpService:JSONDecode(readfile(configPath)) end)
             if ok and type(config) == "table" and type(config.values) == "table" then
+                if config.values.CollectTargets == nil and config.values.AutoCollectKey == true then
+                    config.values.CollectTargets = { Key = true }
+                end
+                if config.values.CollectAuraEnabled == nil and type(config.values.AutoCollectKey) == "boolean" then
+                    config.values.CollectAuraEnabled = config.values.AutoCollectKey
+                end
                 for _, id in ipairs(configIds) do
                     local value = config.values[id]
                     local option = Fluent.Options[id]
                     local valid = false
-                    if id == "TPWalkSpeed" then
+                    if id == "CollectTargets" then
+                        if type(value) == "table" then
+                            local filtered = {}
+                            local valuesChanged = false
+                            local count = 0
+                            for name, enabled in pairs(value) do
+                                if type(name) == "string" and #name > 0 and #name <= 120 and enabled == true and count < 100 then
+                                    filtered[name] = true
+                                    count = count + 1
+                                    if not collectKnown[name] then collectKnown[name] = true valuesChanged = true end
+                                end
+                            end
+                            if valuesChanged then
+                                local options = {}
+                                for name in pairs(collectKnown) do table.insert(options, name) end
+                                table.sort(options)
+                                collectDropdown:SetValues(options)
+                            end
+                            value = filtered
+                            valid = true
+                        end
+                    elseif id == "TPWalkSpeed" then
                         valid = type(value) == "number" and value == value and value >= 16 and value <= 200
                     elseif id == "TeleportDoll" then
                         valid = type(value) == "string" and dollTargets[value] ~= nil
@@ -1343,46 +1411,57 @@ local initialized, initError = pcall(function()
     end)
     task.spawn(function()
         while alive do
-            if autoCollectKey then
+            if autoCollect then
                 guarded(function()
                     local player = Players.LocalPlayer
                     local character = player and player.Character
                     local root = character and character:FindFirstChild("HumanoidRootPart")
                     local humanoid = character and character:FindFirstChildWhichIsA("Humanoid")
-                    if not root or not humanoid or humanoid.Health <= 0 then return end
-                    for key, entry in pairs(keys) do
-                        local prompt = entry.prompt
-                        local safe = entry.scope == "map" and key.Parent
-                        local unlocked = safe and safe:FindFirstChild("Unlocked")
-                        local allowed = entry.scope ~= "map" or (unlocked and unlocked:IsA("BoolValue") and unlocked.Value)
-                        if allowed and prompt and prompt.Parent then
-                            guarded(function()
-                                if originalHolds[prompt] == nil then
-                                    originalHolds[prompt] = prompt.HoldDuration
-                                end
-                                if prompt.HoldDuration ~= 0 then
-                                    prompt.HoldDuration = 0
-                                end
-                                local holder = prompt.Parent
-                                local position
-                                if holder:IsA("Attachment") then
-                                    position = holder.WorldPosition
-                                else
-                                    local cf = findPosition(holder)
-                                    position = cf and cf.Position
-                                end
-                                if not position then
-                                    error("Không tìm thấy vị trí ItemInteractP của Key.")
-                                end
-                                if prompt.Enabled and (position - root.Position).Magnitude <= prompt.MaxActivationDistance then
-                                    fireproximityprompt(prompt)
-                                end
-                            end)
+                    if not root or not humanoid or humanoid.Health <= 0 then
+                        for prompt in pairs(originalHolds) do restoreHold(prompt) end
+                        return
+                    end
+                    local activePrompts = {}
+                    local function scanItem(item)
+                        if not item.Parent or not collectSelection[collectName(item)] then return end
+                        local descendants = item:GetDescendants()
+                        if item:IsA("ProximityPrompt") then table.insert(descendants, item) end
+                        for _, prompt in ipairs(descendants) do
+                            if prompt:IsA("ProximityPrompt") and not activePrompts[prompt] then
+                                activePrompts[prompt] = true
+                                pcall(function()
+                                    local position = prompt.Parent and promptPosition(prompt)
+                                    if prompt.Enabled and position and (position - root.Position).Magnitude <= prompt.MaxActivationDistance then
+                                        if originalHolds[prompt] == nil then originalHolds[prompt] = prompt.HoldDuration end
+                                        if prompt.HoldDuration ~= 0 then prompt.HoldDuration = 0 end
+                                        if not collectLastFired[prompt] or os.clock() - collectLastFired[prompt] >= 0.5 then
+                                            collectLastFired[prompt] = os.clock()
+                                            fireproximityprompt(prompt)
+                                        end
+                                    end
+                                end)
+                            end
                         end
+                    end
+                    if itemFolder then
+                        for _, item in ipairs(itemFolder:GetChildren()) do scanItem(item) end
+                    end
+                    for safe in pairs(mapSafes) do
+                        if safe.Parent then
+                            local unlocked = safe:FindFirstChild("Unlocked")
+                            if unlocked and unlocked:IsA("BoolValue") and unlocked.Value then
+                                for _, item in ipairs(safe:GetChildren()) do
+                                    if item.Name == "Key" or item:FindFirstChild("whereInteractP") then scanItem(item) end
+                                end
+                            end
+                        end
+                    end
+                    for prompt in pairs(originalHolds) do
+                        if not activePrompts[prompt] or not prompt.Parent then restoreHold(prompt) end
                     end
                 end)
             end
-            task.wait(0.2)
+            task.wait(0.35)
         end
     end)
     task.spawn(function()
