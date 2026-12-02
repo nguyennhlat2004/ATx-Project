@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Glory Bot chess.com autopilot
 // @namespace    glory-bot
-// @version      8.5
-// @description  Glory Bot v8.5
+// @version      8.6
+// @description  Glory Bot v8.6
 // @author       Glory Bot
 // @match        https://www.chess.com/*
 // @match        https://chess.com/*
@@ -1732,7 +1732,7 @@
             (document.body || document.documentElement).appendChild(bx);
         } catch (e) {}
     }
-    window.__gloryVer = "8.5";
+    window.__gloryVer = "8.6";
     window.__bootWarn = bootWarn;
     if (window.__covnAuto) {
         if (document.getElementById("covnAp")) {
@@ -2557,14 +2557,15 @@
         if (!/K/.test(place) || !/k/.test(place)) return {
             notStarted: true
         };
+        if (!g.moves().length) return {
+            gameOver: true
+        };
         var bp = bookPick(fen, g);
         if (bp) return { move: bp, book: true, fen: fen };
         var lv = LV[level - 1] || LV[8];
         var dep = lv.depth, capms = Math.min(lv.cap, 4600), mg = lv.margin;
         if (window.__humanOn) {
             mg = Math.round(Math.max(mg, HM_M[level - 1] || 30) * humanForm);
-            dep = Math.min(dep, level <= 5 ? 7 : 9);
-            capms = Math.min(capms, 2200);
         }
         var r = C.bestMove(g, {
             maxDepth: dep,
@@ -2715,7 +2716,7 @@
     }
     function hybridPick(fen, level, done) {
         var out = computeBest(fen, level);
-        if (!out || out.notStarted || !out.move || out.book || window.__humanOn) { done(out); return; }
+        if (!out || out.notStarted || !out.move || out.book) { done(out); return; }
         var lv = Math.max(1, Math.min(9, level));
         var g = new C.Chess(fen);
         g.trackKeys = false;
@@ -2777,7 +2778,7 @@
     }
     function pickMove(st, level, withOut) {
         var mode = window.__engineMode || "js";
-        if (mode === "js" || window.__humanOn) { withOut(computeBest(st.fen, level)); return; }
+        if (mode === "js") { withOut(computeBest(st.fen, level)); return; }
         var settled = false;
         var once = function(out) {
             if (settled) return;
@@ -2948,8 +2949,11 @@
         statEl.innerHTML = msg;
         statEl.style.color = color || "#b7afa2";
         try {
-            statusLog.push(new Date().toTimeString().slice(0, 8) + " " + String(msg).replace(/<[^>]*>/g, "").replace(/\s+/g, " ").trim().slice(0, 140));
-            if (statusLog.length > 30) statusLog.shift();
+            var stTxt = String(msg).replace(/<[^>]*>/g, "").replace(/\s+/g, " ").trim().slice(0, 140);
+            if (!statusLog.length || statusLog[statusLog.length - 1].slice(9) !== stTxt) {
+                statusLog.push(new Date().toTimeString().slice(0, 8) + " " + stTxt);
+                if (statusLog.length > 30) statusLog.shift();
+            }
         } catch (e) {}
     }
     function pickDelay() {
@@ -3150,6 +3154,11 @@
                         busy = false;
                         return;
                     }
+                    if (out.gameOver) {
+                        status(ic("check") + " Ván đã kết thúc — bot dừng.");
+                        busy = false;
+                        return;
+                    }
                     if (!out.move) {
                         status(ic("alert") + " Không có nước hợp lệ!", "#d9a521");
                         busy = false;
@@ -3168,7 +3177,7 @@
                         var played = playOnChesscom(out.move);
                         if (played) {
                             try {
-                                moveLog.push({ i: moveLog.length + 1, uci: uci, san: san, sc: out.score, d: out.depth, eng: window.__engineMode || "js", fix: !!out.sfFix, fb: out.nnFallback || null, t: new Date().toTimeString().slice(0, 8) });
+                                moveLog.push({ i: moveLog.length + 1, uci: uci, san: san, sc: out.score, d: out.depth, eng: (window.__engineMode || "js") === "js" && window.__humanOn ? "js+hm" : window.__engineMode || "js", fix: !!out.sfFix, fb: out.nnFallback || null, t: new Date().toTimeString().slice(0, 8) });
                                 if (moveLog.length > 150) moveLog.shift();
                             } catch (e) {}
                             awaiting = true;
@@ -3189,7 +3198,7 @@
                                     if (stP) awaitFen = stP.fen;
                                 } catch (e) {}
                             }
-                            var msg = ic("check") + ' Bot đã đi: <b style="color:#f0c55a">' + san + "</b>" + (out.book ? " (" + ic("book") + " sách khai cuộc)" : " · " + (out.mate != null ? ic("bulb") + "CHIẾU HẾT trong " + out.mate + " nước!" : (out.score > 0 ? "+" : "") + (out.score / 100).toFixed(2) + " · d" + out.depth)) + (out.antiRep ? ' · <span style="color:#8fbf6f">' + ic("shield") + "tránh lặp thế (chống hòa)</span>" : "") + (out.talSac ? " · " + ic("flame") + '<span style="color:#e2a341"><b>THÍ KIỂU TAL</b></span>' : "") + (out.sfFix ? " · " + ic("bulb") + '<span style="color:#7fa650">NNUE đính chính (hụt ' + ((out.sfGap || 0) / 100).toFixed(1) + ')</span>' : "") + (out.nnFallback ? ' · <span style="color:#d9a521">NNUE lỗi — tạm dùng JS</span>' : "") + (out.sf && out.nodes ? " · " + out.nodes + " nodes" : "") + (genius ? "<br>" + ic("flame") + ' <b style="color:#e2a341">NƯỚC THIÊN TÀI!</b> Thí ' + pieceVi(genius.piece) + " — engine kiểm chứng: vẫn còn lời +" + (genius.gain / 100).toFixed(2) : "");
+                            var msg = ic("check") + ' Bot đã đi: <b style="color:#f0c55a">' + san + "</b>" + (out.book ? " (" + ic("book") + " sách khai cuộc)" : " · " + (out.mate != null && out.mate > 0 ? ic("bulb") + "CHIẾU HẾT trong " + out.mate + " nước!" : out.mate != null && out.mate < 0 ? "đối thủ đe dọa chiếu hết trong " + -out.mate + " nước" : (Math.max(-99.99, Math.min(99.99, (out.score || 0) / 100)) > 0 ? "+" : "") + Math.max(-99.99, Math.min(99.99, (out.score || 0) / 100)).toFixed(2) + " · d" + out.depth)) + (out.antiRep ? ' · <span style="color:#8fbf6f">' + ic("shield") + "tránh lặp thế (chống hòa)</span>" : "") + (out.talSac ? " · " + ic("flame") + '<span style="color:#e2a341"><b>THÍ KIỂU TAL</b></span>' : "") + (out.sfFix ? " · " + ic("bulb") + '<span style="color:#7fa650">NNUE đính chính (hụt ' + ((out.sfGap || 0) / 100).toFixed(1) + ')</span>' : "") + (out.nnFallback ? ' · <span style="color:#d9a521">NNUE lỗi — tạm dùng JS</span>' : "") + (out.sf && out.nodes ? " · " + out.nodes + " nodes" : "") + (genius ? "<br>" + ic("flame") + ' <b style="color:#e2a341">NƯỚC THIÊN TÀI!</b> Thí ' + pieceVi(genius.piece) + " — engine kiểm chứng: vẫn còn lời +" + (genius.gain / 100).toFixed(2) : "");
                             lastMoveMsg = msg;
                             status(msg);
                         } else {
@@ -3461,10 +3470,11 @@
     '<option value="2" selected>3-5s</option><option value="3">5-7s</option></select>' +
     '<select id="apColor" title="Màu quân bạn cầm" style="flex:1;padding:7px;background:#141210;border:1px solid #332f29;color:#f2efe9;border-radius:8px;font-size:12.5px;outline:none;pointer-events:auto">' +
     '<option value="auto">Màu quân: Tự nhận</option><option value="w">Màu quân: Trắng</option><option value="b">Màu quân: Đen</option></select></div>' +
-    '<div style="display:flex;gap:6px;align-items:center;margin-bottom:8px">' +
-    '<select id="apEngine" title="Động cơ tính nước: JS = Glory v7.1 như cũ · Lai = JS tìm nước, NNUE đính chính nước lệch lớn · NNUE = SF19 tính trực tiếp (Elo chưa đo)" style="flex:1.4;background:#141210;border:1px solid #332f29;color:#f2efe9;border-radius:8px;padding:7px;font-size:12.5px;outline:none;pointer-events:auto">' +
-    '<option value="js">Động cơ: JS (Glory)</option><option value="hybrid">Động cơ: Lai (JS+NNUE)</option><option value="sf">Động cơ: NNUE (SF19)</option></select>' +
-    '<select id="apNSize" title="Bộ NNUE tải 1 lần rồi cache: nhỏ 1.8MB nhanh trên điện thoại, lớn 95MB mạnh hơn (nên wifi)" style="flex:1;background:#141210;border:1px solid #332f29;color:#f2efe9;border-radius:8px;padding:7px;font-size:12.5px;outline:none;pointer-events:auto">' +
+    '<div style="margin-bottom:8px">' +
+    '<select id="apEngine" title="Động cơ tính nước: JS = Glory v7.1 như cũ · Lai = JS tìm nước, NNUE đính chính nước lệch lớn · NNUE = SF19 tính trực tiếp (Elo chưa đo)" style="width:100%;background:#141210;border:1px solid #332f29;color:#f2efe9;border-radius:8px;padding:7px;font-size:12.5px;outline:none;pointer-events:auto">' +
+    '<option value="js">Động cơ: JS (Glory)</option><option value="hybrid">Động cơ: Lai (JS+NNUE)</option><option value="sf">Động cơ: NNUE (SF19)</option></select></div>' +
+    '<div style="margin-bottom:8px">' +
+    '<select id="apNSize" title="Bộ NNUE tải 1 lần rồi cache: nhỏ 1.8MB nhanh trên điện thoại, lớn 95MB mạnh hơn (nên wifi)" style="width:100%;background:#141210;border:1px solid #332f29;color:#f2efe9;border-radius:8px;padding:7px;font-size:12.5px;outline:none;pointer-events:auto">' +
     '<option value="lite">NNUE: Nhỏ 1.8MB</option><option value="big">NNUE: Lớn 95MB</option></select></div>' +
     '<div id="apNnStat" style="margin:-3px 0 8px;font-size:11px;color:#8a8177;min-height:14px"></div>' +
     '<button id="apHuman" title="Suy nghĩ + chọn nước + rê chuột như người thật" style="width:100%;padding:7px;margin-bottom:8px;border:1px solid #332f29;border-radius:8px;background:transparent;color:#b7afa2;cursor:pointer;font-size:12.5px;pointer-events:auto;display:flex;align-items:center;gap:7px">' + ic('user', 14) + '<b style="color:#f2efe9;font-size:12px">Human Move</b><span style="flex:1"></span><span id="apHumanLv" style="font-size:10.5px;color:#8a8177"></span><span id="apHumanState" style="font-weight:700;font-size:11px;color:#8a8177;letter-spacing:.5px">TẮT</span></button>' +
@@ -3488,13 +3498,90 @@
     elEngine.value = window.__engineMode || "js";
     elNSize.value = window.__nnueSize || "lite";
     elLevel.value = String(cfg.level);
+    var DD_CLOSERS = [];
+    function closeAllDD() {
+        for (var dci = 0; dci < DD_CLOSERS.length; dci++) { try { DD_CLOSERS[dci](); } catch (e) {} }
+    }
+    document.addEventListener("click", function() { closeAllDD(); });
+    function mkDD(sel, flex) {
+        try {
+            var wrap = document.createElement("div");
+            wrap.setAttribute("data-dd", "1");
+            wrap.setAttribute("style", "position:relative;min-width:0;" + (flex ? "flex:" + flex + ";" : "width:100%;"));
+            var btn = document.createElement("div");
+            btn.setAttribute("data-dd", "1");
+            btn.setAttribute("style", "display:flex;align-items:center;gap:6px;background:#141210;border:1px solid #332f29;border-radius:8px;padding:7px 9px;font-size:12.5px;color:#f2efe9;cursor:pointer;pointer-events:auto;min-width:0");
+            var txt = document.createElement("span");
+            txt.setAttribute("style", "flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis");
+            var chev = document.createElement("span");
+            chev.textContent = "▾";
+            chev.setAttribute("style", "color:#8a8177;font-size:10px;flex:none");
+            btn.appendChild(txt);
+            btn.appendChild(chev);
+            var list = document.createElement("div");
+            list.setAttribute("data-dd", "1");
+            list.setAttribute("style", "position:absolute;top:calc(100% + 4px);left:0;right:0;z-index:80;background:#1a1710;border:1px solid #4a443c;border-radius:8px;max-height:172px;overflow-y:auto;display:none;box-shadow:0 12px 28px rgba(0,0,0,.55);pointer-events:auto");
+            var opts = [];
+            var os = sel.querySelectorAll("option");
+            for (var i = 0; i < os.length; i++) {
+                (function(op) {
+                    var it = document.createElement("div");
+                    it.setAttribute("data-dd", "1");
+                    it.setAttribute("style", "padding:8px 10px;font-size:12.5px;color:#d8d2c6;cursor:pointer;white-space:normal");
+                    it.textContent = op.textContent;
+                    it.addEventListener("click", function(ev) {
+                        try { ev.stopPropagation(); } catch (e) {}
+                        sel.value = op.value;
+                        try { sel.dispatchEvent(new Event("change")); } catch (e) {}
+                        refresh();
+                        closeAllDD();
+                    });
+                    list.appendChild(it);
+                    opts.push({ v: op.value, el: it });
+                })(os[i]);
+            }
+            function refresh() {
+                txt.textContent = (sel.selectedOptions && sel.selectedOptions[0] ? sel.selectedOptions[0].textContent : sel.value) || sel.value;
+                var cur = sel.value;
+                for (var j = 0; j < opts.length; j++) {
+                    opts[j].el.style.background = opts[j].v === cur ? "rgba(226,177,60,.18)" : "transparent";
+                    opts[j].el.style.color = opts[j].v === cur ? "#f0c55a" : "#d8d2c6";
+                }
+            }
+            function setOpen(v) {
+                list.style.display = v ? "block" : "none";
+                chev.textContent = v ? "▴" : "▾";
+                btn.style.borderColor = v ? "rgba(226,177,60,.6)" : "#332f29";
+            }
+            DD_CLOSERS.push(function() { setOpen(false); });
+            btn.addEventListener("click", function(ev) {
+                try { ev.stopPropagation(); } catch (e) {}
+                var willOpen = list.style.display === "none";
+                closeAllDD();
+                setOpen(willOpen);
+            });
+            sel.parentNode.insertBefore(wrap, sel);
+            wrap.appendChild(btn);
+            wrap.appendChild(list);
+            wrap.appendChild(sel);
+            sel.style.display = "none";
+            sel.addEventListener("change", refresh);
+            refresh();
+            return wrap;
+        } catch (e) { return null; }
+    }
+    mkDD(elLevel, "1.5");
+    mkDD(elDelay, "1.2");
+    mkDD(elColor, "1");
+    mkDD(elEngine, "");
+    mkDD(elNSize, "");
     elDelay.value = String(cfg.delayIdx);
     elAuto.checked = !!cfg.auto;
     elColor.value = window.__myColor == null ? "auto" : window.__myColor;
     var drag = null;
     var head = panel.querySelector("#apHead");
     head.addEventListener("pointerdown", function(e) {
-        if (e.target.closest("button, select, input, label")) return;
+        if (e.target.closest("button, select, input, label, [data-dd]")) return;
         drag = {
             x: e.clientX,
             y: e.clientY,
