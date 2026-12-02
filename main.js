@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Glory Bot chess.com autopilot
 // @namespace    glory-bot
-// @version      8.6
-// @description  Glory Bot v8.6
+// @version      8.7
+// @description  Glory Bot v8.7
 // @author       Glory Bot
 // @match        https://www.chess.com/*
 // @match        https://chess.com/*
@@ -1732,7 +1732,7 @@
             (document.body || document.documentElement).appendChild(bx);
         } catch (e) {}
     }
-    window.__gloryVer = "8.6";
+    window.__gloryVer = "8.7";
     window.__bootWarn = bootWarn;
     if (window.__covnAuto) {
         if (document.getElementById("covnAp")) {
@@ -2595,34 +2595,6 @@
             if (r.move !== r.scored[0].m) r.mate = null;
         }
         if (!r || !r.move) return null;
-        if (window.__talOn && r.score >= 600 && r.move) {
-            try {
-                var legal = g.moves();
-                for (var qi = 0; qi < legal.length; qi++) {
-                    var qm = legal[qi];
-                    if (Math.abs(qm.p) !== C.QUEEN) continue;
-                    g.makeMove(qm);
-                    var replies = g.moves();
-                    var enPrise = false;
-                    for (var ri = 0; ri < replies.length; ri++) {
-                        if (replies[ri].to === qm.to && Math.abs(replies[ri].p) < C.QUEEN) { enPrise = true; break; }
-                    }
-                    if (enPrise) {
-                        var rr = C.bestMove(g, { maxDepth: 6, timeCap: 500, book: false, prevKeys: histKeys });
-                        var sc2 = rr && rr.move ? -rr.score : -99999;
-                        if (sc2 >= 250) {
-                            r.move = qm;
-                            r.score = sc2;
-                            r.mate = null;
-                            r.talSac = true;
-                            g.unmake();
-                            break;
-                        }
-                    }
-                    g.unmake();
-                }
-            } catch (e) {}
-        }
         if (!r || !r.move) return null;
         if (r.score > 100 && r.scored && r.scored.length > 1) {
             try {
@@ -3171,7 +3143,6 @@
                     }
                     var uci = C.uciOf(out.move);
                     var san = out.san || uci;
-                    var genius = out.book ? null : geniusCheck(st2.fen, out.move);
                     var play = function() {
                         drawArrow(uci.slice(0, 2), uci.slice(2, 4));
                         var played = playOnChesscom(out.move);
@@ -3198,7 +3169,7 @@
                                     if (stP) awaitFen = stP.fen;
                                 } catch (e) {}
                             }
-                            var msg = ic("check") + ' Bot đã đi: <b style="color:#f0c55a">' + san + "</b>" + (out.book ? " (" + ic("book") + " sách khai cuộc)" : " · " + (out.mate != null && out.mate > 0 ? ic("bulb") + "CHIẾU HẾT trong " + out.mate + " nước!" : out.mate != null && out.mate < 0 ? "đối thủ đe dọa chiếu hết trong " + -out.mate + " nước" : (Math.max(-99.99, Math.min(99.99, (out.score || 0) / 100)) > 0 ? "+" : "") + Math.max(-99.99, Math.min(99.99, (out.score || 0) / 100)).toFixed(2) + " · d" + out.depth)) + (out.antiRep ? ' · <span style="color:#8fbf6f">' + ic("shield") + "tránh lặp thế (chống hòa)</span>" : "") + (out.talSac ? " · " + ic("flame") + '<span style="color:#e2a341"><b>THÍ KIỂU TAL</b></span>' : "") + (out.sfFix ? " · " + ic("bulb") + '<span style="color:#7fa650">NNUE đính chính (hụt ' + ((out.sfGap || 0) / 100).toFixed(1) + ')</span>' : "") + (out.nnFallback ? ' · <span style="color:#d9a521">NNUE lỗi — tạm dùng JS</span>' : "") + (out.sf && out.nodes ? " · " + out.nodes + " nodes" : "") + (genius ? "<br>" + ic("flame") + ' <b style="color:#e2a341">NƯỚC THIÊN TÀI!</b> Thí ' + pieceVi(genius.piece) + " — engine kiểm chứng: vẫn còn lời +" + (genius.gain / 100).toFixed(2) : "");
+                            var msg = ic("check") + ' Bot đã đi: <b style="color:#f0c55a">' + san + "</b>" + (out.book ? " (" + ic("book") + " sách khai cuộc)" : " · " + (out.mate != null && out.mate > 0 ? ic("bulb") + "CHIẾU HẾT trong " + out.mate + " nước!" : out.mate != null && out.mate < 0 ? "đối thủ đe dọa chiếu hết trong " + -out.mate + " nước" : (Math.max(-99.99, Math.min(99.99, (out.score || 0) / 100)) > 0 ? "+" : "") + Math.max(-99.99, Math.min(99.99, (out.score || 0) / 100)).toFixed(2) + " · d" + out.depth)) + (out.antiRep ? ' · <span style="color:#8fbf6f">' + ic("shield") + "tránh lặp thế (chống hòa)</span>" : "") + (out.sfFix ? " · " + ic("bulb") + '<span style="color:#7fa650">NNUE đính chính (hụt ' + ((out.sfGap || 0) / 100).toFixed(1) + ')</span>' : "") + (out.nnFallback ? ' · <span style="color:#d9a521">NNUE lỗi — tạm dùng JS</span>' : "") + (out.sf && out.nodes ? " · " + out.nodes + " nodes" : "");
                             lastMoveMsg = msg;
                             status(msg);
                         } else {
@@ -3249,19 +3220,7 @@
             moveNow(ms);
         }, 60);
     }
-    var evalBusy = false, badge = null;
-    function getBadge() {
-        if (!badge) {
-            badge = document.createElement("div");
-            badge.id = "covnEval";
-            badge.setAttribute("style", "position:fixed;top:14px;right:14px;z-index:2147483001;display:none;align-items:center;gap:8px;" + "background:rgba(24,22,19,.96);border:1px solid rgba(226,177,60,.5);border-left:3px solid #e2b13c;" + "border-radius:11px;padding:9px 14px;color:#f2efe9;font:12.5px/1.4 system-ui,Segoe UI,Arial,sans-serif;" + "box-shadow:0 8px 26px rgba(0,0,0,.5);max-width:min(340px,calc(100vw - 28px))");
-            (document.body || document.documentElement).appendChild(badge);
-        }
-        return badge;
-    }
-    function hideBadge() {
-        if (badge) badge.style.display = "none";
-    }
+    var evalBusy = false;
     function quickEval(fen) {
         var g = new C.Chess(fen);
         g.trackKeys = false;
@@ -3277,11 +3236,11 @@
         var k = String(fen).split(/\s+/).slice(0, 4).join(" ");
         if (nnEvalCache[k]) return Promise.resolve(nnEvalCache[k]);
         var use = function() {
-            return nnSetOpts({ multi: 1, skill: 20 }).then(function() {
+            return nnSetOpts({ multi: 2, skill: 20 }).then(function() {
                 return nnGo(fen, { depth: 12, movetime: 1200 });
             }).then(function(r) {
                 var top = r.list && r.list[0];
-                var v = { cp: null, mate: null, best: r.best || null };
+                var v = { cp: null, mate: null, best: r.best || null, list: (r.list || []).slice(0, 2) };
                 if (top) { v.cp = top.cp; v.mate = top.mate == null ? null : top.mate; }
                 var ks = Object.keys(nnEvalCache);
                 if (ks.length > 80) delete nnEvalCache[ks[0]];
@@ -3306,12 +3265,12 @@
         }
         return null;
     }
-    var sqIconEl = null, sqIconSq = null, sqIconTimer = null;
+    var sqIconEl = null, sqIconSq = null, sqRaf = 0;
     function sqIcon() {
         if (!sqIconEl) {
             sqIconEl = document.createElement("div");
             sqIconEl.id = "covnSqIcon";
-            sqIconEl.setAttribute("style", "position:fixed;z-index:2147483002;display:none;align-items:center;justify-content:center;min-width:22px;height:18px;border-radius:5px;background:#26c2a3;color:#141311;font:800 11px/1 system-ui,Segoe UI,Arial,sans-serif;border:2px solid rgba(255,255,255,.92);box-shadow:0 2px 6px rgba(0,0,0,.55);padding:0 3px;pointer-events:none");
+            sqIconEl.setAttribute("style", "position:fixed;z-index:2147483002;display:none;align-items:center;justify-content:center;width:20px;height:20px;border-radius:4px;background:#26c2a3;color:#141311;font:800 11px/1 system-ui,Segoe UI,Arial,sans-serif;border:2px solid rgba(255,255,255,.95);box-shadow:0 2px 6px rgba(0,0,0,.55);pointer-events:none");
             (document.body || document.documentElement).appendChild(sqIconEl);
         }
         return sqIconEl;
@@ -3323,10 +3282,15 @@
             if (!el) return;
             var r = el.getBoundingClientRect();
             var ic = sqIcon();
-            ic.style.left = Math.round(r.right - 17) + "px";
-            ic.style.top = Math.max(0, Math.round(r.top + 1)) + "px";
+            ic.style.left = Math.round(r.right - 25) + "px";
+            ic.style.top = Math.round(r.top + 1) + "px";
             ic.style.display = "flex";
         } catch (e) {}
+    }
+    function sqIconLoop() {
+        placeSqIcon();
+        if (sqIconSq) sqRaf = requestAnimationFrame(sqIconLoop);
+        else sqRaf = 0;
     }
     function showSqIcon(sq, sym, col) {
         var ic = sqIcon();
@@ -3334,59 +3298,111 @@
         ic.style.background = col;
         sqIconSq = sq;
         placeSqIcon();
-        if (!sqIconTimer) sqIconTimer = setInterval(placeSqIcon, 350);
+        if (!sqRaf) sqRaf = requestAnimationFrame(sqIconLoop);
     }
     function hideSqIcon() {
         sqIconSq = null;
         if (sqIconEl) sqIconEl.style.display = "none";
-        if (sqIconTimer) { clearInterval(sqIconTimer); sqIconTimer = null; }
+        if (sqRaf) { cancelAnimationFrame(sqRaf); sqRaf = 0; }
     }
+    function expPts(cp) {
+        var c = Math.max(-4000, Math.min(4000, cp == null ? 0 : cp));
+        return 1 / (1 + Math.exp(-c / 290));
+    }
+    function evalVal(e) {
+        if (e.cp != null) return e.cp;
+        if (e.mate != null) return e.mate > 0 ? 30000 - Math.abs(e.mate) * 10 : -30000 + Math.abs(e.mate) * 10;
+        return 0;
+    }
+    function isSacOffer(prevFen, uci) {
+        try {
+            var g = new C.Chess(prevFen);
+            g.trackKeys = false;
+            var ms = g.moves();
+            var m = null;
+            for (var i = 0; i < ms.length; i++) if (C.uciOf(ms[i]) === uci) { m = ms[i]; break; }
+            if (!m) return false;
+            if (m.cap && C.valOf(Math.abs(m.cap)) >= C.valOf(Math.abs(m.p)) - 10) return false;
+            g.makeMove(m);
+            var opp = g.moves();
+            for (var j = 0; j < opp.length; j++) {
+                var a = opp[j];
+                if (!a.cap) continue;
+                var vic = Math.abs(a.cap);
+                if (vic === C.KING) continue;
+                var at = Math.abs(g.board[a.from] || 0);
+                if (C.valOf(vic) - C.valOf(at) >= 100) return true;
+            }
+            return false;
+        } catch (e) { return false; }
+    }
+    var evalPending = null;
     function maybeEvalMove(prevFen, newFen, you) {
-        if (!window.__evalOn || evalBusy) return;
+        if (!window.__evalOn) return;
         if (!prevFen || !newFen || prevFen === newFen) return;
         try {
             var pl0 = String(prevFen).split(/\s+/)[0], pl1 = String(newFen).split(/\s+/)[0];
             if (!/K/.test(pl0) || !/k/.test(pl0) || !/K/.test(pl1) || !/k/.test(pl1)) return;
         } catch (e) { return; }
+        evalPending = { prevFen: prevFen, newFen: newFen, you: you };
+        if (!evalBusy) evalRunNext();
+    }
+    function evalRunNext() {
+        var job = evalPending;
+        evalPending = null;
+        if (!job) return;
+        var prevFen = job.prevFen, newFen = job.newFen, you = job.you;
         evalBusy = true;
-        hideBadge();
-        hideSqIcon();
-        setTimeout(function() {
-            var lm = null;
-            try { lm = lastMoveSq(prevFen, newFen); } catch (e) {}
-            var getEval = function(fen) {
-                return nnEvalFen(fen).catch(function() {
-                    return { cp: quickEval(fen), mate: null, best: null, js: true };
-                });
-            };
-            var val = function(e) {
-                if (e.cp != null) return e.cp;
-                if (e.mate != null) return e.mate > 0 ? 30000 - e.mate * 10 : -30000 - e.mate * 10;
-                return 0;
-            };
-            getEval(prevFen).then(function(be) {
-                return getEval(newFen).then(function(ae) { return { be: be, ae: ae }; });
-            }).then(function(rr) {
-                var b = val(rr.be), a = val(rr.ae);
-                var delta = -a - b;
-                var sym, name, col;
-                if (delta >= -15) { sym = "!!"; name = "Tuyệt vời"; col = "#26c2a3"; }
-                else if (delta >= -50) { sym = "!"; name = "Nước đỉnh"; col = "#81b64c"; }
-                else if (delta >= -100) { sym = "?!"; name = "Hơi sai"; col = "#d9a521"; }
-                else if (delta >= -220) { sym = "?"; name = "Sai lầm"; col = "#d97742"; }
-                else { sym = "??"; name = "Sai lầm nặng"; col = "#e05656"; }
-                if (rr.be.best && lm && lm.uci !== rr.be.best && delta < -30 && delta >= -50) { sym = "!"; name = "Nước đỉnh"; col = "#81b64c"; }
-                var mover = String(newFen).split(/\s+/)[1] === "b" ? "w" : "b";
-                var who = you ? mover === you ? "Bạn" : "Đối thủ" : mover === "w" ? "Trắng" : "Đen";
-                var mySc = you ? mover === you ? -a : a : mover === "w" ? -a : a;
-                var scStr = (mySc > 0 ? "+" : "") + (mySc / 100).toFixed(2);
-                var bd = getBadge();
-                bd.innerHTML = '<span style="display:inline-flex;align-items:center;justify-content:center;min-width:27px;height:22px;border-radius:6px;background:' + col + ';color:#141311;font-weight:800;font-size:13px;flex:none">' + sym + "</span>" + '<span><b style="color:' + col + '">' + name + "</b> · " + who + ' <span style="color:#b7afa2">(' + scStr + ")</span>" + (rr.be.js ? "" : ' <span style="color:#8a8177">· SF19 d12</span>') + "</span>";
-                bd.style.display = "flex";
-                if (lm) showSqIcon(lm.sq, sym, col);
+        var lm = null;
+        try { lm = lastMoveSq(prevFen, newFen); } catch (e) {}
+        var getEval = function(fen) {
+            return nnEvalFen(fen).catch(function() {
+                return { cp: quickEval(fen), mate: null, best: null, js: true, list: null };
+            });
+        };
+        var played = lm ? lm.uci : null;
+        getEval(prevFen).then(function(be) {
+            var b = evalVal(be);
+            var isBest = !!(played && be.best && played === be.best);
+            var second = be.list && be.list[1] ? be.list[1] : null;
+            var finish = function(aRaw) {
+                try {
+                    var a = evalVal(aRaw);
+                    var after = -a;
+                    var epB = expPts(b), epA = expPts(after);
+                    var epLost = Math.max(0, epB - epA);
+                    var forced = false, book = false;
+                    try {
+                        var gp = new C.Chess(prevFen);
+                        gp.trackKeys = false;
+                        var pm = gp.moves();
+                        forced = pm.length === 1;
+                        if (!forced && played) {
+                            var bk = bookPick(prevFen, gp);
+                            book = !!(bk && C.uciOf(bk) === played);
+                        }
+                    } catch (e) {}
+                    var sym, name, col;
+                    if (forced) { sym = "→"; name = "Bắt buộc"; col = "#8a8177"; }
+                    else if (book) { sym = "B"; name = "Sách"; col = "#8a8177"; }
+                    else if ((isBest || (second && played === second.uci && epLost <= 0.02)) && played && isSacOffer(prevFen, played) && epA >= 0.40 && epB <= 0.85) { sym = "!!"; name = "Xuất sắc"; col = "#26c2a3"; }
+                    else if (isBest && second && (epB - expPts(evalVal(second))) >= 0.10) { sym = "!"; name = "Nước duy nhất tốt"; col = "#6f9fd8"; }
+                    else if (isBest && epLost <= 0.01 && epB <= 0.42 && epA >= 0.55) { sym = "!"; name = "Nước xoay chuyển"; col = "#6f9fd8"; }
+                    else if (epLost > 0.20 && !(epB >= 0.75 && epA >= 0.40 && !isBest)) { sym = "??"; name = "Sai lầm nặng"; col = "#e05656"; }
+                    else if (epB >= 0.75 && epA <= 0.55 && !isBest) { sym = "×"; name = "Lỡ thắng"; col = "#c65d6e"; }
+                    else if (epLost > 0.10) { sym = "?"; name = "Sai lầm"; col = "#d97742"; }
+                    else if (epLost > 0.05) { sym = "?!"; name = "Hơi sai"; col = "#d9a521"; }
+                    else if (epLost <= 0.005 || isBest) { sym = "✓"; name = "Tốt nhất"; col = "#81b64c"; }
+                    else if (epLost <= 0.02) { sym = "✓"; name = "Đỉnh"; col = "#a0c47a"; }
+                    else { sym = "✓"; name = "Tốt"; col = "#b6cf9c"; }
+                    if (lm) showSqIcon(lm.sq, sym, col);
+                } catch (e) {}
                 evalBusy = false;
-            }).catch(function() { evalBusy = false; });
-        }, 60);
+                if (evalPending) evalRunNext();
+            };
+            if (isBest && be.mate == null) { finish({ cp: -b, mate: null }); return; }
+            getEval(newFen).then(finish).catch(function() { evalBusy = false; if (evalPending) evalRunNext(); });
+        }).catch(function() { evalBusy = false; if (evalPending) evalRunNext(); });
     }
     function getDebug() {
         var st = null;
@@ -3479,7 +3495,7 @@
     '<div id="apNnStat" style="margin:-3px 0 8px;font-size:11px;color:#8a8177;min-height:14px"></div>' +
     '<button id="apHuman" title="Suy nghĩ + chọn nước + rê chuột như người thật" style="width:100%;padding:7px;margin-bottom:8px;border:1px solid #332f29;border-radius:8px;background:transparent;color:#b7afa2;cursor:pointer;font-size:12.5px;pointer-events:auto;display:flex;align-items:center;gap:7px">' + ic('user', 14) + '<b style="color:#f2efe9;font-size:12px">Human Move</b><span style="flex:1"></span><span id="apHumanLv" style="font-size:10.5px;color:#8a8177"></span><span id="apHumanState" style="font-weight:700;font-size:11px;color:#8a8177;letter-spacing:.5px">TẮT</span></button>' +
     '<button id="apTal" title="Lối đánh Mikhail Tal: khai cuộc Sicilian / King Indian / Benoni, thí quân trừng phạt sự tham lam và mọi sai lầm (engine kiểm chứng vẫn thắng mới thí)" style="width:100%;padding:7px;margin-bottom:8px;border:1px solid #332f29;border-radius:8px;background:transparent;color:#b7afa2;cursor:pointer;font-size:12.5px;pointer-events:auto;display:flex;align-items:center;gap:7px">' + ic('swords', 14) + '<b style="color:#f2efe9;font-size:12px">Tal Mode</b><span style="flex:1"></span><span id="apTalState" style="font-weight:700;font-size:11px;color:#8a8177;letter-spacing:.5px">TẮT</span></button>' +
-    '<button id="apEval" title="Tự đánh giá nước đi của BẠN và ĐỐI THỦ sau mỗi nước bằng SF19 NNUE (chính xác như analysis web): icon kiểu chess.com gắn ngay quân vừa đi ở góc phải trên ô + hộp góc phải trên, bên kia đi thì ẩn/đổi" style="width:100%;padding:7px;margin-bottom:8px;border:1px solid #332f29;border-radius:8px;background:transparent;color:#b7afa2;cursor:pointer;font-size:12.5px;pointer-events:auto;display:flex;align-items:center;gap:7px">' + ic('bulb', 14) + '<b style="color:#f2efe9;font-size:12px">Đánh giá nước đi</b><span style="flex:1"></span><span id="apEvalState" style="font-weight:700;font-size:11px;color:#8a8177;letter-spacing:.5px">TẮT</span></button>' +
+    '<button id="apEval" title="Tự đánh giá nước đi của BẠN và ĐỐI THỦ sau mỗi nước bằng SF19 NNUE (chính xác như analysis web): icon vuông kiểu chess.com gắn ngay quân vừa đi ở góc phải trên ô — chuẩn Game Review (Expected Points), cập nhật liên tục mỗi nước" style="width:100%;padding:7px;margin-bottom:8px;border:1px solid #332f29;border-radius:8px;background:transparent;color:#b7afa2;cursor:pointer;font-size:12.5px;pointer-events:auto;display:flex;align-items:center;gap:7px">' + ic('bulb', 14) + '<b style="color:#f2efe9;font-size:12px">Đánh giá nước đi</b><span style="flex:1"></span><span id="apEvalState" style="font-weight:700;font-size:11px;color:#8a8177;letter-spacing:.5px">TẮT</span></button>' +
     '<div style="display:flex;gap:6px">' +
     '<button id="apGo" style="flex:1.4;padding:9px;border:0;border-radius:8px;cursor:pointer;background:linear-gradient(180deg,#f0c55a,#d9a32e);color:#221a06;font-weight:700;font-size:12.5px;pointer-events:auto;display:flex;align-items:center;justify-content:center;gap:7px">' + ic('play', 13) + 'Đi ngay</button>' +
     '<button id="apDbg" title="Copy TOÀN BỘ dữ liệu ván cờ từ đầu đến cuối: danh sách nước (SAN + tọa độ), FEN từng nước, mọi nước bot đi kèm điểm/sâu/động cơ, lịch sử trạng thái, cấu hình, chẩn đoán engine" style="flex:1;padding:9px;border:1px solid #332f29;border-radius:8px;background:transparent;color:#b7afa2;cursor:pointer;font-size:12.5px;pointer-events:auto;display:flex;align-items:center;justify-content:center;gap:7px">' + ic('clipboard', 13) + 'Báo lỗi</button></div></div>';
@@ -3707,7 +3723,6 @@
     panel.querySelector("#apHide").addEventListener("click", function(e) {
         try { e.stopPropagation(); } catch (err) {}
         panel.style.display = "none";
-        hideBadge();
         clickTs = [];
     });
     var clickTs = [];
@@ -3737,7 +3752,7 @@
         cfg.evalOn = window.__evalOn;
         saveCfg();
         renderEval();
-        if (!window.__evalOn) { hideBadge(); hideSqIcon(); }
+        if (!window.__evalOn) { hideSqIcon(); }
         else if (NNUE_ST.state === "off") { nnEnsure().catch(function() {}); }
         status(window.__evalOn ? "Đánh giá nước đi BẬT" : "Đánh giá nước đi TẮT");
     });
@@ -3829,7 +3844,6 @@
             var st = readState();
             if (!st) {
                 elSide.textContent = "";
-                hideBadge();
                 status("Không thấy bàn cờ — vào play/computer hoặc play/online.", "#d9a521");
                 return;
             }
