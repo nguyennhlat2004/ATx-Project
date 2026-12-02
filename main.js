@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Glory Bot chess.com autopilot
 // @namespace    glory-bot
-// @version      8.8
-// @description  Glory Bot v8.8
+// @version      8.9
+// @description  Glory Bot v8.9
 // @author       Glory Bot
 // @match        https://www.chess.com/*
 // @match        https://chess.com/*
@@ -1732,7 +1732,7 @@
             (document.body || document.documentElement).appendChild(bx);
         } catch (e) {}
     }
-    window.__gloryVer = "8.8";
+    window.__gloryVer = "8.9";
     window.__bootWarn = bootWarn;
     if (window.__covnAuto) {
         if (document.getElementById("covnAp")) {
@@ -3270,8 +3270,13 @@
         if (!sqIconEl) {
             sqIconEl = document.createElement("div");
             sqIconEl.id = "covnSqIcon";
-            sqIconEl.setAttribute("style", "position:fixed;z-index:2147483002;display:none;align-items:center;justify-content:center;width:20px;height:20px;border-radius:4px;background:#26c2a3;color:#141311;font:900 11px/1 system-ui,Segoe UI,Arial,sans-serif;border:2px solid rgba(255,255,255,.95);box-shadow:0 2px 6px rgba(0,0,0,.55);pointer-events:none");
+            sqIconEl.setAttribute("style", "position:fixed;z-index:2147483002;display:none;align-items:center;justify-content:center;width:20px;height:20px;border-radius:4px;background:#26c2a3;color:#141311;font:900 11px/1 system-ui,Segoe UI,Arial,sans-serif;border:2px solid rgba(255,255,255,.95);box-shadow:0 2px 6px rgba(0,0,0,.55);pointer-events:none;transform-origin:center");
             (document.body || document.documentElement).appendChild(sqIconEl);
+            try {
+                var st = document.createElement("style");
+                st.textContent = "@keyframes covnEvIn{from{opacity:0;transform:scale(.4)}to{opacity:1;transform:scale(1)}}@keyframes covnEvOut{from{opacity:1;transform:scale(1)}to{opacity:0;transform:scale(.5)}}";
+                (document.head || document.documentElement).appendChild(st);
+            } catch (e) {}
         }
         return sqIconEl;
     }
@@ -3282,7 +3287,7 @@
             if (!el) return;
             var r = el.getBoundingClientRect();
             var ic = sqIcon();
-            ic.style.left = Math.round(r.right - 25) + "px";
+            ic.style.left = Math.round(r.right - 19) + "px";
             ic.style.top = Math.round(r.top + 1) + "px";
             ic.style.display = "flex";
         } catch (e) {}
@@ -3320,12 +3325,19 @@
         ic.style.background = d.bg;
         sqIconSq = sq;
         placeSqIcon();
+        try { ic.style.animation = "none"; void ic.offsetWidth; ic.style.animation = "covnEvIn .17s ease-out"; } catch (e) {}
         if (!sqRaf) sqRaf = requestAnimationFrame(sqIconLoop);
     }
     function hideSqIcon() {
         sqIconSq = null;
-        if (sqIconEl) sqIconEl.style.display = "none";
         if (sqRaf) { cancelAnimationFrame(sqRaf); sqRaf = 0; }
+        if (!sqIconEl) return;
+        try {
+            if (sqIconEl.style.display === "none") return;
+            sqIconEl.style.animation = "covnEvOut .13s ease-in forwards";
+            var el = sqIconEl;
+            setTimeout(function() { if (!sqIconSq && el) { el.style.display = "none"; el.style.animation = ""; } }, 140);
+        } catch (e) { sqIconEl.style.display = "none"; }
     }
     function expPts(cp) {
         var c = Math.max(-4000, Math.min(4000, cp == null ? 0 : cp));
