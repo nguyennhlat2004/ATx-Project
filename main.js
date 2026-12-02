@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Glory Bot chess.com autopilot
 // @namespace    glory-bot
-// @version      8.7
-// @description  Glory Bot v8.7
+// @version      8.8
+// @description  Glory Bot v8.8
 // @author       Glory Bot
 // @match        https://www.chess.com/*
 // @match        https://chess.com/*
@@ -1732,7 +1732,7 @@
             (document.body || document.documentElement).appendChild(bx);
         } catch (e) {}
     }
-    window.__gloryVer = "8.7";
+    window.__gloryVer = "8.8";
     window.__bootWarn = bootWarn;
     if (window.__covnAuto) {
         if (document.getElementById("covnAp")) {
@@ -3270,7 +3270,7 @@
         if (!sqIconEl) {
             sqIconEl = document.createElement("div");
             sqIconEl.id = "covnSqIcon";
-            sqIconEl.setAttribute("style", "position:fixed;z-index:2147483002;display:none;align-items:center;justify-content:center;width:20px;height:20px;border-radius:4px;background:#26c2a3;color:#141311;font:800 11px/1 system-ui,Segoe UI,Arial,sans-serif;border:2px solid rgba(255,255,255,.95);box-shadow:0 2px 6px rgba(0,0,0,.55);pointer-events:none");
+            sqIconEl.setAttribute("style", "position:fixed;z-index:2147483002;display:none;align-items:center;justify-content:center;width:20px;height:20px;border-radius:4px;background:#26c2a3;color:#141311;font:900 11px/1 system-ui,Segoe UI,Arial,sans-serif;border:2px solid rgba(255,255,255,.95);box-shadow:0 2px 6px rgba(0,0,0,.55);pointer-events:none");
             (document.body || document.documentElement).appendChild(sqIconEl);
         }
         return sqIconEl;
@@ -3292,10 +3292,32 @@
         if (sqIconSq) sqRaf = requestAnimationFrame(sqIconLoop);
         else sqRaf = 0;
     }
-    function showSqIcon(sq, sym, col) {
+    var EVAL_IC = {
+        brilliant: { bg: "#26c2a3", txt: "!!" },
+        great: { bg: "#5c8bb6", txt: "!" },
+        best: { bg: "#81b64c", svg: '<svg width="14" height="14" viewBox="0 0 16 16"><path fill="#fff" d="M8 1.4l1.9 4 4.3.6-3.1 3 .7 4.3L8 11.3 4.2 13.3l.7-4.3-3.1-3 4.3-.6z"/></svg>' },
+        excellent: { bg: "#93b74a", svg: '<svg width="14" height="14" viewBox="0 0 16 16"><path fill="#fff" d="M2.5 6.8h2.3v6.7H2.5z"/><path fill="#fff" d="M6.3 13.5h5.4c.9 0 1.6-.6 1.8-1.4l.8-3.4c.2-.9-.5-1.7-1.4-1.7H9.6l.6-2.6c.2-.8-.4-1.6-1.2-1.6-.5 0-.9.2-1.1.6L6.3 6.6z"/></svg>' },
+        good: { bg: "#a3c65c", svg: '<svg width="14" height="14" viewBox="0 0 16 16"><path fill="none" stroke="#fff" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" d="M2.6 8.6l3.4 3.4 7-7.6"/></svg>' },
+        book: { bg: "#a8905f", svg: '<svg width="14" height="14" viewBox="0 0 16 16"><path fill="#fff" d="M2 3.4c1.9-.9 3.8-.9 5.5.1v9.2c-1.7-1-3.6-1-5.5-.1z"/><path fill="#fff" d="M14 3.4c-1.9-.9-3.8-.9-5.5.1v9.2c1.7-1 3.6-1 5.5-.1z"/></svg>' },
+        inaccuracy: { bg: "#d9a521", txt: "?!" },
+        mistake: { bg: "#d97742", txt: "?" },
+        miss: { bg: "#c65d6e", svg: '<svg width="14" height="14" viewBox="0 0 16 16"><path fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" d="M3.4 3.4l9.2 9.2M12.6 3.4l-9.2 9.2"/></svg>' },
+        blunder: { bg: "#d34c4c", txt: "??" },
+        forced: { bg: "#8a8177", svg: '<svg width="14" height="14" viewBox="0 0 16 16"><path fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" d="M2.6 8h9.6M8.8 4.6L12.2 8 8.8 11.4"/></svg>' }
+    };
+    function showSqIcon(sq, cls) {
         var ic = sqIcon();
-        ic.textContent = sym;
-        ic.style.background = col;
+        var d = EVAL_IC[cls] || EVAL_IC.good;
+        try { ic.setAttribute("data-cls", cls); } catch (e) {}
+        if (d.txt) {
+            ic.textContent = d.txt;
+            ic.style.fontSize = d.txt.length > 1 ? "9px" : "11px";
+        } else {
+            ic.textContent = "";
+            ic.insertAdjacentHTML("afterbegin", d.svg);
+            ic.style.fontSize = "11px";
+        }
+        ic.style.background = d.bg;
         sqIconSq = sq;
         placeSqIcon();
         if (!sqRaf) sqRaf = requestAnimationFrame(sqIconLoop);
@@ -3382,20 +3404,20 @@
                             book = !!(bk && C.uciOf(bk) === played);
                         }
                     } catch (e) {}
-                    var sym, name, col;
-                    if (forced) { sym = "→"; name = "Bắt buộc"; col = "#8a8177"; }
-                    else if (book) { sym = "B"; name = "Sách"; col = "#8a8177"; }
-                    else if ((isBest || (second && played === second.uci && epLost <= 0.02)) && played && isSacOffer(prevFen, played) && epA >= 0.40 && epB <= 0.85) { sym = "!!"; name = "Xuất sắc"; col = "#26c2a3"; }
-                    else if (isBest && second && (epB - expPts(evalVal(second))) >= 0.10) { sym = "!"; name = "Nước duy nhất tốt"; col = "#6f9fd8"; }
-                    else if (isBest && epLost <= 0.01 && epB <= 0.42 && epA >= 0.55) { sym = "!"; name = "Nước xoay chuyển"; col = "#6f9fd8"; }
-                    else if (epLost > 0.20 && !(epB >= 0.75 && epA >= 0.40 && !isBest)) { sym = "??"; name = "Sai lầm nặng"; col = "#e05656"; }
-                    else if (epB >= 0.75 && epA <= 0.55 && !isBest) { sym = "×"; name = "Lỡ thắng"; col = "#c65d6e"; }
-                    else if (epLost > 0.10) { sym = "?"; name = "Sai lầm"; col = "#d97742"; }
-                    else if (epLost > 0.05) { sym = "?!"; name = "Hơi sai"; col = "#d9a521"; }
-                    else if (epLost <= 0.005 || isBest) { sym = "✓"; name = "Tốt nhất"; col = "#81b64c"; }
-                    else if (epLost <= 0.02) { sym = "✓"; name = "Đỉnh"; col = "#a0c47a"; }
-                    else { sym = "✓"; name = "Tốt"; col = "#b6cf9c"; }
-                    if (lm) showSqIcon(lm.sq, sym, col);
+                    var cls;
+                    if (forced) cls = "forced";
+                    else if (book) cls = "book";
+                    else if ((isBest || (second && played === second.uci && epLost <= 0.02)) && played && isSacOffer(prevFen, played) && epA >= 0.40 && epB <= 0.85) cls = "brilliant";
+                    else if (isBest && second && (epB - expPts(evalVal(second))) >= 0.10) cls = "great";
+                    else if (isBest && epLost <= 0.01 && epB <= 0.42 && epA >= 0.55) cls = "great";
+                    else if (epLost > 0.20 && !(epB >= 0.75 && epA >= 0.40 && !isBest)) cls = "blunder";
+                    else if (epB >= 0.75 && epA <= 0.55 && !isBest) cls = "miss";
+                    else if (epLost > 0.10) cls = "mistake";
+                    else if (epLost > 0.05) cls = "inaccuracy";
+                    else if (isBest || epLost <= 0.005) cls = "best";
+                    else if (epLost <= 0.02) cls = "excellent";
+                    else cls = "good";
+                    if (lm) showSqIcon(lm.sq, cls);
                 } catch (e) {}
                 evalBusy = false;
                 if (evalPending) evalRunNext();
@@ -3495,7 +3517,7 @@
     '<div id="apNnStat" style="margin:-3px 0 8px;font-size:11px;color:#8a8177;min-height:14px"></div>' +
     '<button id="apHuman" title="Suy nghĩ + chọn nước + rê chuột như người thật" style="width:100%;padding:7px;margin-bottom:8px;border:1px solid #332f29;border-radius:8px;background:transparent;color:#b7afa2;cursor:pointer;font-size:12.5px;pointer-events:auto;display:flex;align-items:center;gap:7px">' + ic('user', 14) + '<b style="color:#f2efe9;font-size:12px">Human Move</b><span style="flex:1"></span><span id="apHumanLv" style="font-size:10.5px;color:#8a8177"></span><span id="apHumanState" style="font-weight:700;font-size:11px;color:#8a8177;letter-spacing:.5px">TẮT</span></button>' +
     '<button id="apTal" title="Lối đánh Mikhail Tal: khai cuộc Sicilian / King Indian / Benoni, thí quân trừng phạt sự tham lam và mọi sai lầm (engine kiểm chứng vẫn thắng mới thí)" style="width:100%;padding:7px;margin-bottom:8px;border:1px solid #332f29;border-radius:8px;background:transparent;color:#b7afa2;cursor:pointer;font-size:12.5px;pointer-events:auto;display:flex;align-items:center;gap:7px">' + ic('swords', 14) + '<b style="color:#f2efe9;font-size:12px">Tal Mode</b><span style="flex:1"></span><span id="apTalState" style="font-weight:700;font-size:11px;color:#8a8177;letter-spacing:.5px">TẮT</span></button>' +
-    '<button id="apEval" title="Tự đánh giá nước đi của BẠN và ĐỐI THỦ sau mỗi nước bằng SF19 NNUE (chính xác như analysis web): icon vuông kiểu chess.com gắn ngay quân vừa đi ở góc phải trên ô — chuẩn Game Review (Expected Points), cập nhật liên tục mỗi nước" style="width:100%;padding:7px;margin-bottom:8px;border:1px solid #332f29;border-radius:8px;background:transparent;color:#b7afa2;cursor:pointer;font-size:12.5px;pointer-events:auto;display:flex;align-items:center;gap:7px">' + ic('bulb', 14) + '<b style="color:#f2efe9;font-size:12px">Đánh giá nước đi</b><span style="flex:1"></span><span id="apEvalState" style="font-weight:700;font-size:11px;color:#8a8177;letter-spacing:.5px">TẮT</span></button>' +
+    '<button id="apEval" title="Tự đánh giá nước đi của BẠN và ĐỐI THỦ sau mỗi nước bằng SF19 NNUE (chính xác như analysis web): icon đúng bộ Game Review chess.com (!! ⭐ 👍 ✓ sách ?! ? X ??) gắn góc phải trên quân vừa đi — chuẩn Expected Points, sync liên tục mỗi frame" style="width:100%;padding:7px;margin-bottom:8px;border:1px solid #332f29;border-radius:8px;background:transparent;color:#b7afa2;cursor:pointer;font-size:12.5px;pointer-events:auto;display:flex;align-items:center;gap:7px">' + ic('bulb', 14) + '<b style="color:#f2efe9;font-size:12px">Đánh giá nước đi</b><span style="flex:1"></span><span id="apEvalState" style="font-weight:700;font-size:11px;color:#8a8177;letter-spacing:.5px">TẮT</span></button>' +
     '<div style="display:flex;gap:6px">' +
     '<button id="apGo" style="flex:1.4;padding:9px;border:0;border-radius:8px;cursor:pointer;background:linear-gradient(180deg,#f0c55a,#d9a32e);color:#221a06;font-weight:700;font-size:12.5px;pointer-events:auto;display:flex;align-items:center;justify-content:center;gap:7px">' + ic('play', 13) + 'Đi ngay</button>' +
     '<button id="apDbg" title="Copy TOÀN BỘ dữ liệu ván cờ từ đầu đến cuối: danh sách nước (SAN + tọa độ), FEN từng nước, mọi nước bot đi kèm điểm/sâu/động cơ, lịch sử trạng thái, cấu hình, chẩn đoán engine" style="flex:1;padding:9px;border:1px solid #332f29;border-radius:8px;background:transparent;color:#b7afa2;cursor:pointer;font-size:12.5px;pointer-events:auto;display:flex;align-items:center;justify-content:center;gap:7px">' + ic('clipboard', 13) + 'Báo lỗi</button></div></div>';
