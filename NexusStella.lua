@@ -65,6 +65,16 @@ do
 	shouldTween = false
 	SelectedIsland = _G["SelectedIsland"] or nil -- optional Instance filter for chest farm (nil = all)
 	BerryArray = _G["BerryArray"] or nil -- optional berry name allowlist (nil = all berries)
+	_B = true
+	_G["BringRange"] = tonumber(_G["BringRange"]) or 350
+	_G["SpeedB"] = tonumber(_G["SpeedB"]) or 300
+	_G["MobM"] = tonumber(_G["MobM"]) or 6
+	_G["ChooseWP"] = _G["ChooseWP"] or "Melee"
+	SetSpeedBoat = tonumber(SetSpeedBoat) or 300
+	(getgenv())["FarmFlySpeed"] = tonumber((getgenv())["FarmFlySpeed"]) or 320
+	(getgenv())["ManualFlySpeed"] = tonumber((getgenv())["ManualFlySpeed"]) or 150
+	L_1_["LockedMobs"] = setmetatable({}, { __mode = "k" })
+	L_1_["AnimatorStripped"] = setmetatable({}, { __mode = "k" })
 	SoulGuitar = false
 	KenTest = true
 	L_1_["DojoDebug"] = false -- was 'debug = false' which destroyed Lua's debug library!
@@ -362,24 +372,34 @@ L_1_[4]["DistH"] = function(L_18_arg0, L_19_arg1)
 end
 L_1_[4]["Kill"] = function(L_21_arg0, L_22_arg1)
 	local L_23_ = {}
+	if L_1_["Move"] then L_1_["Move"].ArriveDist = 2.5 end
 	L_23_[1], L_23_[3] = L_21_arg0, L_22_arg1
 	if L_23_[1] and L_23_[3] then
 		local L_24_ = {}
-		if not L_23_[1]:GetAttribute("Locked") then
-			L_23_[1]:SetAttribute("Locked", L_23_[1]["HumanoidRootPart"]["CFrame"])
+		local eRoot = L_23_[1]:FindFirstChild("HumanoidRootPart")
+		local eHum = L_23_[1]:FindFirstChild("Humanoid")
+		if not eRoot or not eHum or eHum["Health"] <= 0 then return end
+		if not L_1_["LockedMobs"][L_23_[1]] then
+			L_1_["LockedMobs"][L_23_[1]] = eRoot["CFrame"]
 		end
-		PosMon = (L_23_[1]:GetAttribute("Locked"))["Position"]
+		PosMon = (L_1_["LockedMobs"][L_23_[1]])["Position"]
+		PosMonName = L_23_[1]["Name"]
 		BringEnemy()
 		EquipWeapon(_G["SelectWeapon"])
 		local char_L_24_ = plr["Character"]
 		L_24_[2] = char_L_24_ and char_L_24_:FindFirstChildOfClass("Tool")
 		if not L_24_[2] then return end
 		L_24_[1] = L_24_[2]["ToolTip"]
-		if L_24_[1] == "Blox Fruit" then
-			_tp((L_23_[1]["HumanoidRootPart"]["CFrame"] * CFrame["new"](0, 10, 0)) * CFrame["Angles"](0, math["rad"](90), 0))
-		else
-			_tp((L_23_[1]["HumanoidRootPart"]["CFrame"] * CFrame["new"](0, 30, 0)) * CFrame["Angles"](0, math["rad"](180), 0))
-		end
+	local targetCF_K
+	if L_24_[1] == "Blox Fruit" then
+		targetCF_K = (eRoot["CFrame"] * CFrame["new"](0, 10, 0)) * CFrame["Angles"](0, math["rad"](90), 0)
+	else
+		targetCF_K = (eRoot["CFrame"] * CFrame["new"](0, 30, 0)) * CFrame["Angles"](0, math["rad"](180), 0)
+	end
+	if World3 and (L_23_[1]["Name"] == "Shark" or L_23_[1]["Name"] == "Piranha") and targetCF_K["Y"] < 25 then
+		targetCF_K = CFrame["new"](targetCF_K["X"], 25, targetCF_K["Z"]) * targetCF_K["Rotation"]
+	end
+	_tp(targetCF_K)
 		if RandomCFrame then
 			wait(.5)
 			_tp(L_23_[1]["HumanoidRootPart"]["CFrame"] * CFrame["new"](0, 30, 25))
@@ -396,13 +416,18 @@ L_1_[4]["Kill"] = function(L_21_arg0, L_22_arg1)
 end
 L_1_[4]["Kill2"] = function(L_25_arg0, L_26_arg1)
 	local L_27_ = {}
+	if L_1_["Move"] then L_1_["Move"].ArriveDist = 2.5 end
 	L_27_[1], L_27_[2] = L_25_arg0, L_26_arg1
 	if L_27_[1] and L_27_[2] then
 		local L_28_ = {}
-		if not L_27_[1]:GetAttribute("Locked") then
-			L_27_[1]:SetAttribute("Locked", L_27_[1]["HumanoidRootPart"]["CFrame"])
+		local eRoot = L_27_[1]:FindFirstChild("HumanoidRootPart")
+		local eHum = L_27_[1]:FindFirstChild("Humanoid")
+		if not eRoot or not eHum or eHum["Health"] <= 0 then return end
+		if not L_1_["LockedMobs"][L_27_[1]] then
+			L_1_["LockedMobs"][L_27_[1]] = eRoot["CFrame"]
 		end
-		PosMon = (L_27_[1]:GetAttribute("Locked"))["Position"]
+		PosMon = (L_1_["LockedMobs"][L_27_[1]])["Position"]
+		PosMonName = L_27_[1]["Name"]
 		BringEnemy()
 		EquipWeapon(_G["SelectWeapon"])
 		local char_L_28_ = plr["Character"]
@@ -433,10 +458,14 @@ L_1_[4]["KillSea"] = function(L_29_arg0, L_30_arg1)
 	L_31_[2], L_31_[1] = L_29_arg0, L_30_arg1
 	if L_31_[2] and L_31_[1] then
 		local L_32_ = {}
-		if not L_31_[2]:GetAttribute("Locked") then
-			L_31_[2]:SetAttribute("Locked", L_31_[2]["HumanoidRootPart"]["CFrame"])
+		local eRoot = L_31_[2]:FindFirstChild("HumanoidRootPart")
+		local eHum = L_31_[2]:FindFirstChild("Humanoid")
+		if not eRoot or not eHum or eHum["Health"] <= 0 then return end
+		if not L_1_["LockedMobs"][L_31_[2]] then
+			L_1_["LockedMobs"][L_31_[2]] = eRoot["CFrame"]
 		end
-		PosMon = (L_31_[2]:GetAttribute("Locked"))["Position"]
+		PosMon = (L_1_["LockedMobs"][L_31_[2]])["Position"]
+		PosMonName = L_31_[2]["Name"]
 		BringEnemy()
 		EquipWeapon(_G["SelectWeapon"])
 		local char_L_32_ = plr["Character"]
@@ -446,10 +475,18 @@ L_1_[4]["KillSea"] = function(L_29_arg0, L_30_arg1)
 		if L_32_[2] == "Blox Fruit" then
 			_tp((L_31_[2]["HumanoidRootPart"]["CFrame"] * CFrame["new"](0, 10, 0)) * CFrame["Angles"](0, math["rad"](90), 0))
 		else
-			notween(L_31_[2]["HumanoidRootPart"]["CFrame"] * CFrame["new"](0, 50, 8))
-			wait(.85)
-			notween(L_31_[2]["HumanoidRootPart"]["CFrame"] * CFrame["new"](0, 400, 0))
-			wait(1)
+			local mv = L_1_["Move"]
+			local ePos = eRoot["Position"]
+			if L_31_[2]["Name"] == "Terrorshark" then
+				if ePos["Y"] < -1 then mv.IsDodgingTerror = true
+				elseif ePos["Y"] > -3 then mv.IsDodgingTerror = false end
+			else
+				mv.IsDodgingTerror = false
+			end
+			local hoverY = mv.IsDodgingTerror and (ePos["Y"] + 90) or (ePos["Y"] + 40)
+			if hoverY < 25 then hoverY = 25 end
+			mv.ArriveDist = 10
+			_tp(CFrame["new"](ePos["X"], hoverY, ePos["Z"]))
 		end
 	end
 end
@@ -457,10 +494,14 @@ L_1_[4]["Sword"] = function(L_33_arg0, L_34_arg1)
 	local L_35_ = {}
 	L_35_[2], L_35_[3] = L_33_arg0, L_34_arg1
 	if L_35_[2] and L_35_[3] then
-		if not L_35_[2]:GetAttribute("Locked") then
-			L_35_[2]:SetAttribute("Locked", L_35_[2]["HumanoidRootPart"]["CFrame"])
+		local eRoot = L_35_[2]:FindFirstChild("HumanoidRootPart")
+		local eHum = L_35_[2]:FindFirstChild("Humanoid")
+		if not eRoot or not eHum or eHum["Health"] <= 0 then return end
+		if not L_1_["LockedMobs"][L_35_[2]] then
+			L_1_["LockedMobs"][L_35_[2]] = eRoot["CFrame"]
 		end
-		PosMon = (L_35_[2]:GetAttribute("Locked"))["Position"]
+		PosMon = (L_1_["LockedMobs"][L_35_[2]])["Position"]
+		PosMonName = L_35_[2]["Name"]
 		BringEnemy()
 		weaponSc("Sword")
 		_tp(L_35_[2]["HumanoidRootPart"]["CFrame"] * CFrame["new"](0, 30, 0))
@@ -482,10 +523,14 @@ L_1_[4]["Mas"] = function(L_36_arg0, L_37_arg1)
 	local L_38_ = {}
 	L_38_[2], L_38_[3] = L_36_arg0, L_37_arg1
 	if L_38_[2] and L_38_[3] then
-		if not L_38_[2]:GetAttribute("Locked") then
-			L_38_[2]:SetAttribute("Locked", L_38_[2]["HumanoidRootPart"]["CFrame"])
+		local eRoot = L_38_[2]:FindFirstChild("HumanoidRootPart")
+		local eHum = L_38_[2]:FindFirstChild("Humanoid")
+		if not eRoot or not eHum or eHum["Health"] <= 0 then return end
+		if not L_1_["LockedMobs"][L_38_[2]] then
+			L_1_["LockedMobs"][L_38_[2]] = eRoot["CFrame"]
 		end
-		PosMon = (L_38_[2]:GetAttribute("Locked"))["Position"]
+		PosMon = (L_1_["LockedMobs"][L_38_[2]])["Position"]
+		PosMonName = L_38_[2]["Name"]
 		BringEnemy()
 		if L_38_[2]["Humanoid"]["Health"] <= HealthM then
 			_tp(L_38_[2]["HumanoidRootPart"]["CFrame"] * CFrame["new"](0, 20, 0))
@@ -502,10 +547,14 @@ L_1_[4]["Masgun"] = function(L_39_arg0, L_40_arg1)
 	local L_41_ = {}
 	L_41_[3], L_41_[1] = L_39_arg0, L_40_arg1
 	if L_41_[3] and L_41_[1] then
-		if not L_41_[3]:GetAttribute("Locked") then
-			L_41_[3]:SetAttribute("Locked", L_41_[3]["HumanoidRootPart"]["CFrame"])
+		local eRoot = L_41_[3]:FindFirstChild("HumanoidRootPart")
+		local eHum = L_41_[3]:FindFirstChild("Humanoid")
+		if not eRoot or not eHum or eHum["Health"] <= 0 then return end
+		if not L_1_["LockedMobs"][L_41_[3]] then
+			L_1_["LockedMobs"][L_41_[3]] = eRoot["CFrame"]
 		end
-		PosMon = (L_41_[3]:GetAttribute("Locked"))["Position"]
+		PosMon = (L_1_["LockedMobs"][L_41_[3]])["Position"]
+		PosMonName = L_41_[3]["Name"]
 		BringEnemy()
 		if L_41_[3]["Humanoid"]["Health"] <= HealthM then
 			_tp(L_41_[3]["HumanoidRootPart"]["CFrame"] * CFrame["new"](0, 35, 8))
@@ -543,96 +592,72 @@ statsSetings = function(L_42_arg0, L_43_arg1)
 	end
 end
 BringEnemy = function()
-	local L_45_ = {}
 	if not _B then
+		table["clear"](L_1_["MagnetTargets"])
 		return
 	end
-	if not PosMon then
-		return
+	local char = plr["Character"]
+	local myHrp = char and char:FindFirstChild("HumanoidRootPart")
+	if not myHrp then return end
+
+	local range = tonumber(_G["BringRange"]) or 350
+	local maxMobs = tonumber(_G["MobM"]) or 6
+	local targetNames = {}
+	if type(PosMonName) == "string" and PosMonName ~= "" then
+		targetNames[PosMonName] = true
+	else
+		if type(Mon) == "string" and Mon ~= "" then targetNames[Mon] = true end
+		if type(MMon) == "table" then
+			for _, nm in ipairs(MMon) do targetNames[nm] = true end
+		elseif type(MMon) == "string" then
+			targetNames[MMon] = true
+		end
 	end
-	L_45_[4] = game["Players"]["LocalPlayer"]
-	L_45_[5] = L_45_[4]["Character"] and L_45_[4]["Character"]:FindFirstChild("HumanoidRootPart")
-	if not L_45_[5] then
-		return
-	end
-	L_45_[9] = game:GetService("TweenService")
-	L_45_[8] = _G["BringRange"]
-	L_45_[7] = _G["SpeedB"]
-	L_45_[6] = _G["MobM"]
-	L_45_[1] = 0
-	L_45_[2] = {}
-	for L_46_forvar0, L_47_forvar1 in pairs(workspace["Enemies"]:GetChildren()) do
-		local L_48_ = {}
-		L_48_[4], L_48_[1] = L_46_forvar0, L_47_forvar1
-		if L_45_[1] >= L_45_[6] then
-			break
-		end
-		L_48_[6] = false
-		for L_49_forvar0, L_50_forvar1 in ipairs(BossList or {}) do
-			local L_51_ = {}
-			L_51_[2], L_51_[1] = L_49_forvar0, L_50_forvar1
-			if L_48_[1]["Name"] == L_51_[1] then
-				L_48_[6] = true
-				break
-			end
-		end
-		if L_48_[6] then
-			continue
-		end
-		L_48_[2] = L_48_[1]:FindFirstChild("Humanoid")
-		L_48_[3] = L_48_[1]:FindFirstChild("HumanoidRootPart")
-		if not(L_48_[2] and (L_48_[3] and L_48_[2]["Health"] > 0)) then
-			continue
-		end
-		if (L_48_[3]["Position"] - L_45_[5]["Position"])["Magnitude"] <= L_45_[8] then
-			local L_52_ = {}
-			R_[1] += 1
-			L_52_[2] = Vector3["zero"]
-			L_52_[3] = 0
-			for L_53_forvar0, L_54_forvar1 in pairs(workspace["Enemies"]:GetChildren()) do
-				local L_55_ = {}
-				L_55_[2], L_55_[5] = L_53_forvar0, L_54_forvar1
-				L_55_[4] = L_55_[5]:FindFirstChild("Humanoid")
-				L_55_[1] = L_55_[5]:FindFirstChild("HumanoidRootPart")
-				if L_55_[4] and (L_55_[1] and (L_55_[4]["Health"] > 0 and L_55_[5]["Name"] == L_48_[1]["Name"])) then
-					D_[2] += L_55_[1]["Position"]
-					D_[3] += 1
+	if next(targetNames) == nil then return end
+
+	local bossSet = {}
+	for _, b in ipairs(BossList or {}) do bossSet[b] = true end
+
+	local anchor = PosMon or myHrp["Position"]
+	local gatherCF = CFrame["new"](anchor)
+	local sum, cnt = Vector3["zero"], 0
+	local candidates = {}
+	local enemies = workspace:FindFirstChild("Enemies")
+	if not enemies then return end
+	for _, mob in ipairs(enemies:GetChildren()) do
+		local mName = mob["Name"]
+		if targetNames[mName] and not (bossSet[mName] and mName ~= PosMonName) then
+			local eroot = mob:FindFirstChild("HumanoidRootPart")
+			local ehum = mob:FindFirstChild("Humanoid")
+			if eroot and ehum and ehum["Health"] > 0 then
+				local distPlayer = (eroot["Position"] - myHrp["Position"])["Magnitude"]
+				local distAnchor = (eroot["Position"] - anchor)["Magnitude"]
+				if distPlayer <= range or distAnchor <= range then
+					table["insert"](candidates, { mob = mob, d = distAnchor })
+					sum += eroot["Position"]
+					cnt += 1
 				end
 			end
-			L_52_[1] = L_52_[3] > 0 and L_52_[2] / L_52_[3] or L_48_[3]["Position"]
-			L_52_[4] = CFrame["new"](L_52_[1])
-			L_52_[5] = (L_48_[3]["Position"] - L_52_[4]["Position"])["Magnitude"]
-			if L_52_[5] > 3 then
-				local L_56_ = {}
-				L_56_[2] = TweenInfo["new"](L_52_[5] / L_45_[7], Enum["EasingStyle"]["Linear"]);
-				(L_45_[9]:Create(L_48_[3], L_56_[2], {
-					["CFrame"] = L_52_[4]
-				})):Play()
-			end
-			L_48_[3]["CanCollide"] = false
-			L_48_[3][L_1_[2]({
-				"AssemblyLinearVeloci";
-				"ty"
-			})] = Vector3["zero"]
-			L_48_[3][L_1_[2]({
-				"AssemblyAngularVeloc";
-				"ity"
-			})] = Vector3["zero"]
-			if L_48_[2]:FindFirstChild("Animator") then
-				L_48_[2]["Animator"]:Destroy()
-			end
-			if not L_48_[3]:FindFirstChild("BodyVelocity") then
-				local L_57_ = {}
-				L_57_[1] = Instance["new"]("BodyVelocity")
-				L_57_[1]["Name"] = "BodyVelocity"
-				L_57_[1]["MaxForce"] = Vector3["new"](1000000000, 1000000000, 1000000000)
-				L_57_[1]["Velocity"] = Vector3["zero"]
-				L_57_[1]["Parent"] = L_48_[3]
-			end
-			pcall(function()
-				sethiddenproperty(L_45_[4], "SimulationRadius", math["huge"])
-			end)
 		end
+	end
+	if cnt == 0 then return end
+	local avg = sum / cnt
+	if (avg - anchor)["Magnitude"] <= 80 then
+		gatherCF = CFrame["new"](avg)
+	end
+	table["sort"](candidates, function(a, b) return a.d < b.d end)
+	local mv = L_1_["Move"]
+	if mv and os.clock() - mv.LastSimRadius > 2 then
+		mv.LastSimRadius = os.clock()
+		pcall(function()
+			if sethiddenproperty then sethiddenproperty(plr, "SimulationRadius", math["huge"]) end
+		end)
+	end
+	local taken = 0
+	for _, item in ipairs(candidates) do
+		if taken >= maxMobs then break end
+		taken += 1
+		L_1_["MagnetTargets"][item.mob] = gatherCF
 	end
 end
 Useskills = function(L_58_arg0, L_59_arg1)
@@ -641,52 +666,52 @@ Useskills = function(L_58_arg0, L_59_arg1)
 	if L_60_[3] == "Melee" then
 		weaponSc("Melee")
 		if L_60_[2] == "Z" then
-			vim1:SendKeyEvent(true, "Z", false, game)
-			vim1:SendKeyEvent(false, "Z", false, game)
+			vim1:SendKeyEvent(true, Enum.KeyCode.Z, false, game)
+			vim1:SendKeyEvent(false, Enum.KeyCode.Z, false, game)
 		elseif L_60_[2] == "X" then
-			vim1:SendKeyEvent(true, "X", false, game)
-			vim1:SendKeyEvent(false, "X", false, game)
+			vim1:SendKeyEvent(true, Enum.KeyCode.X, false, game)
+			vim1:SendKeyEvent(false, Enum.KeyCode.X, false, game)
 		elseif L_60_[2] == "C" then
-			vim1:SendKeyEvent(true, "C", false, game)
-			vim1:SendKeyEvent(false, "C", false, game)
+			vim1:SendKeyEvent(true, Enum.KeyCode.C, false, game)
+			vim1:SendKeyEvent(false, Enum.KeyCode.C, false, game)
 		end
 	elseif L_60_[3] == "Sword" then
 		weaponSc("Sword")
 		if L_60_[2] == "Z" then
-			vim1:SendKeyEvent(true, "Z", false, game)
-			vim1:SendKeyEvent(false, "Z", false, game)
+			vim1:SendKeyEvent(true, Enum.KeyCode.Z, false, game)
+			vim1:SendKeyEvent(false, Enum.KeyCode.Z, false, game)
 		elseif L_60_[2] == "X" then
-			vim1:SendKeyEvent(true, "X", false, game)
-			vim1:SendKeyEvent(false, "X", false, game)
+			vim1:SendKeyEvent(true, Enum.KeyCode.X, false, game)
+			vim1:SendKeyEvent(false, Enum.KeyCode.X, false, game)
 		end
 	elseif L_60_[3] == "Blox Fruit" then
 		weaponSc("Blox Fruit")
 		if L_60_[2] == "Z" then
-			vim1:SendKeyEvent(true, "Z", false, game)
-			vim1:SendKeyEvent(false, "Z", false, game)
+			vim1:SendKeyEvent(true, Enum.KeyCode.Z, false, game)
+			vim1:SendKeyEvent(false, Enum.KeyCode.Z, false, game)
 		elseif L_60_[2] == "X" then
-			vim1:SendKeyEvent(true, "X", false, game)
-			vim1:SendKeyEvent(false, "X", false, game)
+			vim1:SendKeyEvent(true, Enum.KeyCode.X, false, game)
+			vim1:SendKeyEvent(false, Enum.KeyCode.X, false, game)
 		elseif L_60_[2] == "C" then
-			vim1:SendKeyEvent(true, "C", false, game)
-			vim1:SendKeyEvent(false, "C", false, game)
+			vim1:SendKeyEvent(true, Enum.KeyCode.C, false, game)
+			vim1:SendKeyEvent(false, Enum.KeyCode.C, false, game)
 		elseif L_60_[2] == "V" then
-			vim1:SendKeyEvent(true, "V", false, game)
-			vim1:SendKeyEvent(false, "V", false, game)
+			vim1:SendKeyEvent(true, Enum.KeyCode.V, false, game)
+			vim1:SendKeyEvent(false, Enum.KeyCode.V, false, game)
 		end
 	elseif L_60_[3] == "Gun" then
 		weaponSc("Gun")
 		if L_60_[2] == "Z" then
-			vim1:SendKeyEvent(true, "Z", false, game)
-			vim1:SendKeyEvent(false, "Z", false, game)
+			vim1:SendKeyEvent(true, Enum.KeyCode.Z, false, game)
+			vim1:SendKeyEvent(false, Enum.KeyCode.Z, false, game)
 		elseif L_60_[2] == "X" then
-			vim1:SendKeyEvent(true, "X", false, game)
-			vim1:SendKeyEvent(false, "X", false, game)
+			vim1:SendKeyEvent(true, Enum.KeyCode.X, false, game)
+			vim1:SendKeyEvent(false, Enum.KeyCode.X, false, game)
 		end
 	end
 	if L_60_[3] == "nil" and L_60_[2] == "Y" then
-		vim1:SendKeyEvent(true, "Y", false, game)
-		vim1:SendKeyEvent(false, "Y", false, game)
+		vim1:SendKeyEvent(true, Enum.KeyCode.Y, false, game)
+		vim1:SendKeyEvent(false, Enum.KeyCode.Y, false, game)
 	end
 end
 L_1_[96] = getrawmetatable(game)
@@ -972,7 +997,7 @@ end
 GetWP = function(L_128_arg0)
 	local L_129_ = {}
 	L_129_[1] = L_128_arg0
-	for L_130_forvar0, L_131_forvar1 in pairs(replicated["Remotes"]["CommF_"]:InvokeServer("getInventory")) do
+	for L_130_forvar0, L_131_forvar1 in pairs(replicated["Remotes"]["CommF_"]:InvokeServer("getInventory") or {}) do
 		local L_132_ = {}
 		L_132_[2], L_132_[1] = L_130_forvar0, L_131_forvar1
 		if type(L_132_[1]) == "table" then
@@ -1038,199 +1063,574 @@ Hop = function()
 		end
 	end)
 end
-L_1_[34] = workspace:FindFirstChild("Rip_Indra")
-if L_1_[34] then
-	L_1_[34]:Destroy()
-end
-L_1_[36] = Instance["new"]("Part")
-L_1_[36]["Size"] = Vector3["new"](1, 1, 1)
-L_1_[36]["Name"] = "Rip_Indra"
-L_1_[36]["Anchored"] = true
-L_1_[36]["CanCollide"] = false
-L_1_[36]["CanTouch"] = false
-L_1_[36]["CanQuery"] = false
-L_1_[36]["Transparency"] = 1
-L_1_[36]["Parent"] = workspace
-task["spawn"](function()
-	while task["wait"]() do
-		if L_1_[36] and L_1_[36]["Parent"] == workspace then
-			local activeTw = (getgenv())["NexusActiveTween"]
-			if shouldTween or (activeTw and activeTw["PlaybackState"] == Enum["PlaybackState"]["Playing"]) then
-				(getgenv())["OnFarm"] = true
-			else
-				(getgenv())["OnFarm"] = false
-			end
-		else
-			(getgenv())["OnFarm"] = false
+-- ===================== NEXUS MOVE ENGINE (ported from Pvp-And-Sea) =====================
+-- Replaces Rip_Indra Tween part + BodyClip + red/orange character Highlight with
+-- direct Heartbeat(dt) CFrame flight, Stepped noclip, CFrame mob magnet, sea/boat logic.
+L_1_[36] = nil
+pcall(function()
+	local oldPart = workspace:FindFirstChild("Rip_Indra")
+	if oldPart then oldPart:Destroy() end
+	local oldWater = workspace:FindFirstChild("NexusSeaWalkPart")
+	if oldWater then oldWater:Destroy() end
+	pcall(function() RunSer:UnbindFromRenderStep("NexusCFrameWalk") end)
+	local map = workspace:FindFirstChild("Map")
+	local water = map and map:FindFirstChild("WaterBase-Plane")
+	if water and water:IsA("BasePart") and water["Size"]["Y"] ~= 80 then
+		water["Size"] = Vector3["new"](1000, 80, 1000)
+	end
+	local char0 = plr["Character"]
+	if char0 then
+		local hl = char0:FindFirstChild("highlight")
+		if hl and hl:IsA("Highlight") then hl:Destroy() end
+		local hrp0 = char0:FindFirstChild("HumanoidRootPart")
+		local bc = hrp0 and hrp0:FindFirstChild("BodyClip")
+		if bc then bc:Destroy() end
+		for _, nm in ipairs({"BodyGyro", "BodyVelocity"}) do
+			local t = char0:FindFirstChild("Torso") or char0:FindFirstChild("UpperTorso")
+			local bg = t and t:FindFirstChildOfClass(nm)
+			if bg then bg:Destroy() end
 		end
 	end
 end)
-task["spawn"](function()
-	local L_148_ = {}
-	L_148_[1] = game["Players"]["LocalPlayer"]
-	repeat
-		task["wait"]()
-	until L_148_[1]["Character"] and L_148_[1]["Character"]["PrimaryPart"]
-	L_1_[36]["CFrame"] = L_148_[1]["Character"]["PrimaryPart"]["CFrame"]
-	while task["wait"]() do
-		pcall(function()
-			if (getgenv())["OnFarm"] then
-				local L_149_ = {}
-				if L_1_[36] and L_1_[36]["Parent"] == workspace then
-					local L_150_ = {}
-					L_150_[2] = L_148_[1]["Character"] and (L_148_[1]["Character"]["PrimaryPart"] or L_148_[1]["Character"]:FindFirstChild("HumanoidRootPart"))
-					if L_150_[2] then
-						if (L_150_[2]["Position"] - L_1_[36]["Position"])["Magnitude"] <= 200 then
-							L_150_[2]["CFrame"] = L_1_[36]["CFrame"]
-						else
-							L_1_[36]["CFrame"] = L_150_[2]["CFrame"]
-						end
-					end
-				end
-				L_149_[2] = L_148_[1]["Character"]
-				if L_149_[2] then
-					for L_151_forvar0, L_152_forvar1 in pairs(L_149_[2]:GetChildren()) do
-						local L_153_ = {}
-						L_153_[2], L_153_[1] = L_151_forvar0, L_152_forvar1
-						if L_153_[1]:IsA("BasePart") then
-							L_153_[1]["CanCollide"] = false
-						end
-					end
-				end
-			else
-				local L_154_ = {}
-				L_154_[2] = L_148_[1]["Character"]
-				if L_154_[2] then
-					for L_155_forvar0, L_156_forvar1 in pairs(L_154_[2]:GetChildren()) do
-						local L_157_ = {}
-						L_157_[1], L_157_[3] = L_155_forvar0, L_156_forvar1
-					if L_157_[3]:IsA("BasePart") and L_157_[3]["Name"] ~= "HumanoidRootPart" and L_157_[3]["Name"] ~= "Head" then
-						L_157_[3]["CanCollide"] = false
-					end
-					end
-				end
-			end
-		end)
+
+L_1_["LockedMobs"] = L_1_["LockedMobs"] or setmetatable({}, { __mode = "k" })
+L_1_["AnimatorStripped"] = L_1_["AnimatorStripped"] or setmetatable({}, { __mode = "k" })
+L_1_["MagnetTargets"] = setmetatable({}, { __mode = "k" })
+
+local NexusMove = {
+	ActiveTarget = nil,
+	LastUpdate = 0,
+	OneShot = false,
+	ArriveDist = 2.5,
+	ManualFly = false,
+	AutoFlyToSea = false,
+	FlyToBoat = false,
+	AutoBoatHeight = false,
+	SafeBoat = false,
+	SeaFlySpeed = 500,
+	SeaDirection = Vector3["new"](-0.993, -0.002, 0.116),
+	BoatTargetHeight = 200,
+	SeaLevel = -3,
+	WaitingPosition = Vector3["new"](-16928.926, 30, 434.615),
+	SeaPart = nil,
+	WalkOnSea = false,
+	CFrameWalk = false,
+	CFrameSpeed = 25,
+	InfiniteJump = false,
+	LastSafeBoatUpdate = 0,
+	LastSimRadius = 0,
+	Closed = false,
+	_wasFlying = false,
+	_noclipBoat = nil,
+}
+L_1_["Move"] = NexusMove
+getgenv()["NexusMove"] = NexusMove
+
+local MoveUIS = game:GetService("UserInputService")
+
+local function MoveGetChar()
+	local char = plr["Character"]
+	if not char then return nil, nil, nil end
+	local hrp = char:FindFirstChild("HumanoidRootPart")
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	return char, hrp, hum
+end
+
+local function BoatAssemblyRoot(part)
+	if not part then return nil end
+	local ok, root = pcall(function() return part["AssemblyRootPart"] end)
+	if ok and root then return root end
+	return part
+end
+
+local function ZeroVel(part)
+	if part and part:IsA("BasePart") then
+		part["AssemblyLinearVelocity"] = Vector3["zero"]
+		part["AssemblyAngularVelocity"] = Vector3["zero"]
 	end
-end)
-_tp = function(L_158_arg0)
-	local L_159_ = {}
-	L_159_[4] = L_158_arg0
-	if typeof(L_159_[4]) ~= "CFrame" then return end
-	L_159_[3] = plr["Character"]
-	if not L_159_[3] or not L_159_[3]:FindFirstChild("HumanoidRootPart") then
+end
+
+local function IsAnyFarmFlagOn()
+	return (_G["SailBoat_Hydra"] or _G["WardenBoss"] or _G["AutoFactory"] or _G["HighestMirage"] or _G["HCM"] or _G["PGB"] or _G["Leviathan1"] or _G["UPGDrago"] or _G["Complete_Trials"] or _G["TpDrago_Prehis"] or _G["BuyDrago"] or _G["AutoFireFlowers"] or _G["DT_Uzoth"] or _G["AutoBerry"] or _G["Prefully"] or _G["Prehis_Find"] or _G["Prehis_Skills"] or _G["Prehis_DB"] or _G["Prehis_DE"] or _G["FarmBlazeEM"] or _G["Dojoo"] or _G["CollectPresent"] or _G["AutoLawKak"] or _G["TpLab"] or _G["AutoPhoenixF"] or _G["AutoFarmChest"] or _G["AutoHytHallow"] or _G["LongsWord"] or _G["BlackSpikey"] or _G["AutoHolyTorch"] or _G["TrainDrago"] or _G["AutoSaber"] or _G["FarmMastery_Dev"] or _G["CitizenQuest"] or _G["AutoEctoplasm"] or _G["KeysRen"] or _G["Auto_Rainbow_Haki"] or _G["obsFarm"] or _G["AutoBigmom"] or _G["Doughv2"] or _G["AuraBoss"] or _G["Raiding"] or _G["Auto_Cavender"] or _G["TpPly"] or _G["Bartilo_Quest"] or _G["Level"] or _G["FarmEliteHunt"] or _G["AutoZou"] or _G["AutoFarm_Bone"] or (getgenv())["AutoMaterial"] or _G["CraftVM"] or _G["FrozenTP"] or _G["TPDoor"] or _G["AcientOne"] or _G["AutoFarmNear"] or _G["AutoRaidCastle"] or _G["DarkBladev3"] or _G["AutoFarmRaid"] or _G["Auto_Cake_Prince"] or _G["Addealer"] or _G["TPNpc"] or _G["TwinHook"] or _G["FindMirage"] or _G["FarmChestM"] or _G["Shark"] or _G["TerrorShark"] or _G["Piranha"] or _G["MobCrew"] or _G["SeaBeast1"] or _G["FishBoat"] or _G["AutoPole"] or _G["AutoPoleV2"] or _G["Auto_SuperHuman"] or _G["AutoDeathStep"] or _G["Auto_SharkMan_Karate"] or _G["Auto_Electric_Claw"] or _G["AutoDragonTalon"] or _G["Auto_Def_DarkCoat"] or _G["Auto_God_Human"] or _G["Auto_Tushita"] or _G["AutoMatSoul"] or _G["AutoKenVTWO"] or _G["AutoSerpentBow"] or _G["AutoFMon"] or _G["Auto_Soul_Guitar"] or _G["TPGEAR"] or _G["AutoSaw"] or _G["AutoTridentW2"] or _G["AutoEvoRace"] or _G["AutoGetQuestBounty"] or _G["MarinesCoat"] or _G["TravelDres"] or _G["Defeating"] or _G["DummyMan"] or _G["Auto_Yama"] or _G["Auto_SwanGG"] or _G["SwanCoat"] or _G["AutoEcBoss"] or _G["Auto_Mink"] or _G["Auto_Human"] or _G["Auto_Skypiea"] or _G["Auto_Fish"] or _G["CDK_TS"] or _G["CDK_YM"] or _G["CDK"] or _G["AutoFarmGodChalice"] or _G["AutoFistDarkness"] or _G["AutoMiror"] or _G["Teleport"] or _G["AutoKilo"] or _G["AutoGetUsoap"] or _G["Praying"] or _G["TryLucky"] or _G["AutoColShad"] or _G["AutoUnHaki"] or _G["Auto_DonAcces"] or _G["AutoRipIngay"] or _G["DragoV3"] or _G["DragoV1"] or _G["SailBoats"] or _G["NextIs"] or _G["TpLab"] or _G["FarmGodChalice"] or _G["IceBossRen"] or _G["senth"] or _G["senth2"] or _G["Lvthan"] or _G["beasthunter"] or _G["DangerLV"] or _G["Relic123"] or _G["tweenKitsune"] or _G["Collect_Ember"] or _G["AutofindKitIs"] or _G["snaguine"] or _G["TwFruits"] or _G["tweenKitShrine"] or _G["Tp_LgS"] or _G["Tp_MasterA"] or _G["tweenShrine"] or _G["FarmMastery_G"] or _G["FarmMastery_S"] or _G["FarmBoss"] or _G["AutoFarmAllBoss"] or _G["AutoFishSlap"] or _G["FarmTyrant"] or _G["FarmPhaBinh"] or _G["AutoSpawnCP"] or _G["AutoBerryH"] or _G["AutoChestBP"] or _G["FarmEliteHop"] or _G["AutoHop_Dough"] or _G["AutoDoughKing"] or _G["AutoAttackDoughKing"] or _G["AutoChipFruit"] or _G["AutoChipBeli"] or _G["StartEvent"] or _G["AutoMysticIsland"] or _G["AutoPlayerHunter"] or _G["SafeMode"] or _G["AutoKillMob"] or _G["AutoStartPrehistoric"] or _G["AutoUnHaki"] or _G["AutoAttackRipIndra"] or _G["AutoFarmIsland"] or _G["AutoFarmDungeon"] or _G["AutoFarmCandy"] or _G["AutoTP_Gift"] or _G["AutoTPGift"] or _G["AutoTPAndCollect"] or _G["MasterAutoLevel"] or _G["MasterAutoCandy"] or _G["TPFloor1"] or _G["TPFloor2"] or _G["TPFloor3"] or _G["TPFloor4"]) and true or false
+end
+NexusMove.IsAnyFarmFlagOn = IsAnyFarmFlagOn
+
+function NexusMove:FindMyBoat()
+	local boats = workspace:FindFirstChild("Boats")
+	if not boats then return nil, nil end
+	local char, _, hum = MoveGetChar()
+	local seatPart = hum and hum["SeatPart"]
+	if seatPart and seatPart:IsDescendantOf(boats) then
+		local boatModel = seatPart:FindFirstAncestorOfClass("Model")
+		if boatModel then
+			return boatModel, BoatAssemblyRoot(boatModel["PrimaryPart"] or boatModel:FindFirstChildWhichIsA("VehicleSeat", true) or boatModel:FindFirstChildWhichIsA("BasePart", true))
+		end
+	end
+	for _, boat in ipairs(boats:GetChildren()) do
+		local owner = boat:FindFirstChild("Owner")
+		if owner and tostring(owner["Value"]) == plr["Name"] then
+			return boat, BoatAssemblyRoot(boat["PrimaryPart"] or boat:FindFirstChildWhichIsA("VehicleSeat", true) or boat:FindFirstChildWhichIsA("BasePart", true))
+		end
+	end
+	return nil, nil
+end
+
+function NexusMove:IsFlying()
+	return (not self.Closed) and (self.ActiveTarget ~= nil or self.AutoFlyToSea or self.FlyToBoat or self.ManualFly or self.CFrameWalk)
+end
+
+-- Pvp-And-Sea flyToPosition: snap Y then step XZ at constant speed (used for boat / sea util)
+function NexusMove:FlyYFirst(targetPosition, dt, speed)
+	local char, hrp = MoveGetChar()
+	if not hrp then return end
+	local currentCFrame = hrp["CFrame"]
+	local currentPos = currentCFrame["Position"]
+	local rotation = currentCFrame["Rotation"]
+	local newYPos = Vector3["new"](currentPos["X"], targetPosition["Y"], currentPos["Z"])
+	hrp["CFrame"] = CFrame["new"](newYPos) * rotation
+	currentPos = hrp["CFrame"]["Position"]
+	local xzTargetPos = Vector3["new"](targetPosition["X"], currentPos["Y"], targetPosition["Z"])
+	local direction = xzTargetPos - currentPos
+	local distance = direction["Magnitude"]
+	if distance > 0 then
+		direction = direction / distance
+		local moveAmount = math["min"](speed * dt, distance)
+		hrp["CFrame"] = CFrame["new"](currentPos + direction * moveAmount) * rotation
+	end
+	hrp["AssemblyLinearVelocity"] = Vector3["zero"]
+end
+
+-- Smooth full-3D step toward a CFrame (constant speed, zero velocity, snap on arrival)
+function NexusMove:StepToCFrame(targetCF, dt, speed, arriveDist)
+	local char, hrp, hum = MoveGetChar()
+	if not hrp then return true end
+	if hum and hum["Sit"] then
+		hum["Sit"] = false
+		pcall(function() hum:ChangeState(Enum["HumanoidStateType"]["Jumping"]) end)
+	end
+	local currentCF = hrp["CFrame"]
+	local currentPos = currentCF["Position"]
+	local delta = targetCF["Position"] - currentPos
+	local dist = delta["Magnitude"]
+	local step = speed * dt
+	if dist <= math["max"](arriveDist or 2.5, step) then
+		hrp["CFrame"] = targetCF
+		hrp["AssemblyLinearVelocity"] = Vector3["zero"]
+		hrp["AssemblyAngularVelocity"] = Vector3["zero"]
+		return true
+	end
+	local newPos = currentPos + (delta / dist) * step
+	local rot = currentCF["Rotation"]
+	if dist < 20 then
+		local okLerp, lerped = pcall(function()
+			return rot:Lerp(targetCF["Rotation"], math["clamp"](dt * 10, 0, 1))
+		end)
+		if okLerp and lerped then rot = lerped end
+	end
+	hrp["CFrame"] = CFrame["new"](newPos) * rot
+	hrp["AssemblyLinearVelocity"] = Vector3["zero"]
+	return false
+end
+
+-- Manual CFrame Fly (mobile joystick friendly: no PlatformStand, camera pitch = up/down on touch)
+function NexusMove:ManualFlyStep(dt)
+	local char, hrp, hum = MoveGetChar()
+	if not hrp or not hum or hum["Health"] <= 0 then return end
+	if hum["Sit"] then
+		hum["Sit"] = false
+		pcall(function() hum:ChangeState(Enum["HumanoidStateType"]["Jumping"]) end)
+	end
+	local moveDir = hum["MoveDirection"]
+	local vertical = 0
+	if not MoveUIS:GetFocusedTextBox() then
+		if MoveUIS:IsKeyDown(Enum["KeyCode"]["Space"]) or MoveUIS:IsKeyDown(Enum["KeyCode"]["E"]) then
+			vertical += 1
+		end
+		if MoveUIS:IsKeyDown(Enum["KeyCode"]["LeftControl"]) or MoveUIS:IsKeyDown(Enum["KeyCode"]["Q"]) then
+			vertical -= 1
+		end
+	end
+	local cam = workspace["CurrentCamera"]
+	if vertical == 0 and moveDir["Magnitude"] > 0.1 and cam then
+		local look = cam["CFrame"]["LookVector"]
+		local flat = Vector3["new"](look["X"], 0, look["Z"])
+		if flat["Magnitude"] > 0.05 then
+			local forwardDot = (moveDir["Unit"]):Dot(flat["Unit"])
+			if forwardDot > 0.35 then
+				vertical = look["Y"] * forwardDot
+			elseif forwardDot < -0.35 then
+				vertical = -look["Y"] * (-forwardDot)
+			end
+		end
+	end
+	local dir = moveDir + Vector3["new"](0, vertical, 0)
+	if dir["Magnitude"] > 1 then dir = dir["Unit"] end
+	if dir["Magnitude"] > 0.01 then
+		local speed = tonumber(getgenv()["ManualFlySpeed"]) or 150
+		hrp["CFrame"] = CFrame["new"](hrp["Position"] + dir * speed * dt) * hrp["CFrame"]["Rotation"]
+	end
+	hrp["AssemblyLinearVelocity"] = Vector3["zero"]
+	hrp["AssemblyAngularVelocity"] = Vector3["zero"]
+end
+
+-- Pvp-And-Sea boat step: AutoBoatHeight + SafeBoat (max 90 X/Z jitter) on own boat only
+function NexusMove:UpdateBoatStep()
+	if not (self.AutoBoatHeight or self.SafeBoat) then return end
+	local boat, part = self:FindMyBoat()
+	part = BoatAssemblyRoot(part)
+	if not part then return end
+	local cf = part["CFrame"]
+	local nextX, nextZ = cf["X"], cf["Z"]
+	local jumped = false
+	if self.SafeBoat and (os.clock() - self.LastSafeBoatUpdate >= 0.5) then
+		local dirX = (math["random"](1, 2) == 1) and 1 or -1
+		local dirZ = (math["random"](1, 2) == 1) and 1 or -1
+		nextX += 90 * dirX
+		nextZ += 90 * dirZ
+		self.LastSafeBoatUpdate = os.clock()
+		jumped = true
+	end
+	if jumped then
+		part["CFrame"] = CFrame["new"](nextX, self.BoatTargetHeight, nextZ) * cf["Rotation"]
+	else
+		part["CFrame"] = CFrame["new"](cf["X"], self.BoatTargetHeight, cf["Z"]) * cf["Rotation"]
+	end
+	ZeroVel(part)
+end
+
+-- Drive own boat smoothly toward target CFrame while seated (SailBoats)
+function NexusMove:StepBoat(part, targetCF, dt)
+	part = BoatAssemblyRoot(part)
+	if not part then return end
+	local speed = math["max"](tonumber(SetSpeedBoat) or 300, 50)
+	local cf = part["CFrame"]
+	local delta = targetCF["Position"] - cf["Position"]
+	local dist = delta["Magnitude"]
+	local step = speed * dt
+	local y = targetCF["Position"]["Y"]
+	if self.AutoBoatHeight then y = math["max"](y, self.BoatTargetHeight) end
+	local goal = Vector3["new"](targetCF["Position"]["X"], y, targetCF["Position"]["Z"])
+	if dist <= math["max"](3, step) then
+		part["CFrame"] = CFrame["new"](goal) * cf["Rotation"]
+	else
+		local dir = goal - cf["Position"]
+		local d = dir["Magnitude"]
+		if d > 0 then
+			local newPos = cf["Position"] + (dir / d) * math["min"](step, d)
+			part["CFrame"] = CFrame["new"](newPos) * cf["Rotation"]
+		end
+	end
+	ZeroVel(part)
+end
+
+-- CFrame mob magnet pin (Pvp-And-Sea style: direct CFrame + zero velocities, no tween spam)
+function NexusMove:PinMagnetMobs()
+	if not _B then return end
+	for mob, gatherCF in pairs(L_1_["MagnetTargets"]) do
+		if not mob["Parent"] then
+			L_1_["MagnetTargets"][mob] = nil
+		else
+			local eroot = mob:FindFirstChild("HumanoidRootPart")
+			local ehum = mob:FindFirstChild("Humanoid")
+			if not eroot or not ehum or ehum["Health"] <= 0 then
+				L_1_["MagnetTargets"][mob] = nil
+			else
+				pcall(function()
+					eroot["CFrame"] = gatherCF
+					eroot["CanCollide"] = false
+					eroot["AssemblyLinearVelocity"] = Vector3["zero"]
+					eroot["AssemblyAngularVelocity"] = Vector3["zero"]
+					ehum["Sit"] = false
+					if not L_1_["AnimatorStripped"][mob] then
+						L_1_["AnimatorStripped"][mob] = true
+						local anim = ehum:FindFirstChildOfClass("Animator")
+						if anim then anim:Destroy() end
+					end
+				end)
+			end
+		end
+	end
+end
+
+-- Main Heartbeat driver
+L_1_["MoveHeartbeat"] = RunSer["Heartbeat"]:Connect(function(rawDt)
+	if NexusMove.Closed then return end
+	local dt = math["min"](tonumber(rawDt) or 0.016, 0.1)
+	local char, hrp, hum = MoveGetChar()
+	if not hrp then
+		getgenv()["OnFarm"] = false
 		return
 	end
-	local prevTw = (getgenv())["NexusActiveTween"]
-	if prevTw and prevTw["PlaybackState"] == Enum["PlaybackState"]["Playing"] then
-		pcall(function() prevTw:Cancel() end)
-	end
-	L_159_[6] = L_159_[3]["HumanoidRootPart"]
-	L_159_[2] = (L_159_[4]["Position"] - L_159_[6]["Position"])["Magnitude"]
-	L_159_[7] = TweenInfo["new"](L_159_[2] / 300, Enum["EasingStyle"]["Linear"])
-	L_159_[1] = (game:GetService("TweenService")):Create(L_1_[36], L_159_[7], {
-		["CFrame"] = L_159_[4]
-	})
-	local hum = L_159_[3]:FindFirstChild("Humanoid")
-	if hum and hum["Sit"] == true then
-		L_1_[36]["CFrame"] = CFrame["new"](L_1_[36]["Position"]["X"], L_159_[4]["Y"], L_1_[36]["Position"]["Z"])
-	end
-	(getgenv())["NexusActiveTween"] = L_159_[1]
-	L_159_[1]:Play()
-	task["spawn"](function()
-		-- Give the farm-flag watcher a moment: farm loops keep shouldTween true; one-shot buttons don't.
-		task["wait"](.15)
-		local farmDriven = shouldTween
-		while L_159_[1]["PlaybackState"] == Enum["PlaybackState"]["Playing"] do
-			if (getgenv())["NexusActiveTween"] ~= L_159_[1] or (farmDriven and not shouldTween) then
-				L_159_[1]:Cancel()
-				break
+
+	NexusMove:UpdateBoatStep()
+	NexusMove:PinMagnetMobs()
+
+	if NexusMove.ActiveTarget then
+		getgenv()["OnFarm"] = true
+		if not NexusMove.OneShot and not shouldTween and (os.clock() - NexusMove.LastUpdate > 0.4) then
+			NexusMove.ActiveTarget = nil
+			getgenv()["OnFarm"] = false
+		else
+			local boat, boatPart = NexusMove:FindMyBoat()
+			local seatedInBoat = hum and hum["Sit"] and hum["SeatPart"] and boat and hum["SeatPart"]:IsDescendantOf(boat)
+			if seatedInBoat and boatPart then
+				NexusMove:StepBoat(boatPart, NexusMove.ActiveTarget, dt)
+			else
+				local speed = tonumber(getgenv()["FarmFlySpeed"]) or 320
+				local arrived = NexusMove:StepToCFrame(NexusMove.ActiveTarget, dt, speed, NexusMove.ArriveDist)
+				if arrived and NexusMove.OneShot then
+					NexusMove.ActiveTarget = nil
+					NexusMove.OneShot = false
+					getgenv()["OnFarm"] = false
+				end
 			end
-			task["wait"](.1)
+		end
+	elseif NexusMove.AutoFlyToSea then
+		getgenv()["OnFarm"] = true
+		if hum and hum["Sit"] then hum["Sit"] = false end
+		local rotation = hrp["CFrame"]["Rotation"]
+		local useY = NexusMove.BoatTargetHeight
+		local pos = hrp["Position"]
+		local dir = NexusMove.SeaDirection["Unit"]
+		local nextPos = pos + dir * (NexusMove.SeaFlySpeed * dt)
+		hrp["CFrame"] = CFrame["new"](nextPos["X"], useY, nextPos["Z"]) * rotation
+		hrp["AssemblyLinearVelocity"] = Vector3["zero"]
+	elseif NexusMove.FlyToBoat then
+		getgenv()["OnFarm"] = true
+		local _, boatPart = NexusMove:FindMyBoat()
+		local targetPos = boatPart and (boatPart["Position"] + Vector3["new"](0, 10, 0)) or NexusMove.WaitingPosition
+		if boatPart and (hrp["Position"] - targetPos)["Magnitude"] < 5 then
+			NexusMove.FlyToBoat = false
+			hrp["AssemblyLinearVelocity"] = Vector3["zero"]
+		else
+			NexusMove:StepToCFrame(CFrame["new"](targetPos), dt, tonumber(getgenv()["FarmFlySpeed"]) or 320, 4)
+		end
+	elseif NexusMove.ManualFly then
+		NexusMove:ManualFlyStep(dt)
+		getgenv()["OnFarm"] = false
+	else
+		getgenv()["OnFarm"] = false
+	end
+end)
+
+-- Stepped noclip (Pvp-And-Sea enableNoclip): only while flying/sea/boat/walk-on-sea; never force all parts CanCollide=true
+L_1_["MoveStepped"] = RunSer["Stepped"]:Connect(function()
+	if NexusMove.Closed then return end
+	local char, hrp, hum = MoveGetChar()
+	if not char or not hrp then return end
+	local active = NexusMove:IsFlying()
+	if active then
+		for _, part in ipairs(char:GetDescendants()) do
+			if part:IsA("BasePart") and part["CanCollide"] then
+				part["CanCollide"] = false
+			end
+		end
+		NexusMove._wasFlying = true
+	elseif NexusMove._wasFlying then
+		NexusMove._wasFlying = false
+		if hum and hum["Health"] > 0 then
+			hrp["CanCollide"] = true
+		end
+	end
+
+	if NexusMove.WalkOnSea then
+		if not NexusMove.SeaPart or not NexusMove.SeaPart["Parent"] then
+			local p = Instance["new"]("Part")
+			p["Name"] = "NexusSeaWalkPart"
+			p["Size"] = Vector3["new"](60, 1, 60)
+			p["Transparency"] = 1
+			p["Anchored"] = true
+			p["CanCollide"] = true
+			p["CanQuery"] = false
+			p["Parent"] = workspace
+			NexusMove.SeaPart = p
+		end
+		if hum then
+			NexusMove.SeaPart["CanCollide"] = not (hum["Sit"] or NexusMove:IsFlying())
+			NexusMove.SeaPart["CFrame"] = CFrame["new"](hrp["Position"]["X"], NexusMove.SeaLevel, hrp["Position"]["Z"])
+			if not hum["Sit"] and not NexusMove:IsFlying() and hrp["Position"]["Y"] < (NexusMove.SeaLevel - 5) then
+				hrp["CFrame"] = CFrame["new"](hrp["Position"]["X"], NexusMove.SeaLevel + 5, hrp["Position"]["Z"]) * hrp["CFrame"]["Rotation"]
+				hrp["AssemblyLinearVelocity"] = Vector3["zero"]
+			end
+		end
+	end
+end)
+
+-- Farm flag watcher: no BodyClip, NO red/orange Highlight; cleans any leftover highlight/BodyClip
+task["spawn"](function()
+	local wasFarm = false
+	while not NexusMove.Closed do
+		local farm = IsAnyFarmFlagOn()
+		shouldTween = farm
+		if not farm then
+			if wasFarm then
+				if not NexusMove.OneShot then NexusMove.ActiveTarget = nil end
+				table["clear"](L_1_["MagnetTargets"])
+				local char, hrp = MoveGetChar()
+				if char then
+					local hl = char:FindFirstChild("highlight")
+					if hl and hl:IsA("Highlight") then hl:Destroy() end
+					local bc = hrp and hrp:FindFirstChild("BodyClip")
+					if bc then bc:Destroy() end
+				end
+			end
+		end
+		wasFarm = farm
+		task["wait"](0.1)
+	end
+end)
+
+-- Public movement API used across the whole hub
+_tp = function(cf)
+	if typeof(cf) ~= "CFrame" or NexusMove.Closed then return end
+	local char, hrp = MoveGetChar()
+	if not hrp then return end
+	local farm = IsAnyFarmFlagOn()
+	shouldTween = farm
+	NexusMove.ActiveTarget = cf
+	NexusMove.LastUpdate = os.clock()
+	NexusMove.OneShot = not farm
+end
+topos = function(cf) return _tp(cf) end
+tween = function(cf) return _tp(cf) end
+TeleportToTarget = function(cf) return _tp(cf) end
+notween = function(cf)
+	if typeof(cf) ~= "CFrame" then return end
+	local char, hrp = MoveGetChar()
+	if hrp then
+		hrp["CFrame"] = cf
+		hrp["AssemblyLinearVelocity"] = Vector3["zero"]
+	end
+end
+StopTween = function(state)
+	shouldTween = not not state
+	if not state then
+		NexusMove.ActiveTarget = nil
+		NexusMove.OneShot = false
+	end
+end
+
+-- Blocking fly helper for quest NPCs / fixed waypoints (replaces broken _tp + fixed wait(2))
+FlyToAndWait = function(cf, stopDist, maxTime)
+	if typeof(cf) ~= "CFrame" then return false end
+	stopDist = tonumber(stopDist) or 8
+	local start = os.clock()
+	local _, hrp = MoveGetChar()
+	if not hrp then return false end
+	local dist = (hrp["Position"] - cf["Position"])["Magnitude"]
+	local limit = tonumber(maxTime) or math["clamp"](dist / 250 + 3, 4, 45)
+	while os.clock() - start < limit do
+		if NexusMove.Closed or not IsAnyFarmFlagOn() then return false end
+		local c, root = MoveGetChar()
+		if not root then return false end
+		if (root["Position"] - cf["Position"])["Magnitude"] <= stopDist then
+			if NexusMove.ActiveTarget == cf then NexusMove.ActiveTarget = nil end
+			root["AssemblyLinearVelocity"] = Vector3["zero"]
+			return true
+		end
+		_tp(cf)
+		task["wait"](0.1)
+	end
+	return false
+end
+
+ToggleWalkOnSea = function(state)
+	NexusMove.WalkOnSea = not not state
+	if not NexusMove.WalkOnSea and NexusMove.SeaPart then
+		pcall(function() NexusMove.SeaPart:Destroy() end)
+		NexusMove.SeaPart = nil
+	end
+end
+
+ToggleCFrameWalk = function(state)
+	NexusMove.CFrameWalk = not not state
+	if not state then
+		pcall(function() RunSer:UnbindFromRenderStep("NexusCFrameWalk") end)
+		return
+	end
+	pcall(function() RunSer:UnbindFromRenderStep("NexusCFrameWalk") end)
+	RunSer:BindToRenderStep("NexusCFrameWalk", Enum["RenderPriority"]["Camera"]["Value"] - 1, function(rawDt)
+		if not NexusMove.CFrameWalk or NexusMove:IsFlying() then return end
+		local dt = math["min"](tonumber(rawDt) or 0.016, 0.1)
+		local char, hrp, hum = MoveGetChar()
+		if hrp and hum and not hum["Sit"] and hum["MoveDirection"]["Magnitude"] > 0 then
+			local moveDir = hum["MoveDirection"]
+			local flatDir = Vector3["new"](moveDir["X"], 0, moveDir["Z"])
+			if flatDir["Magnitude"] > 0 then
+				hrp["CFrame"] = CFrame["new"](hrp["Position"] + flatDir["Unit"] * NexusMove.CFrameSpeed * dt) * hrp["CFrame"]["Rotation"]
+				local vel = hrp["AssemblyLinearVelocity"]
+				hrp["AssemblyLinearVelocity"] = Vector3["new"](0, vel["Y"], 0)
+			end
 		end
 	end)
 end
--- Aliases used by decompiled buttons/toggles that referenced global names
-topos = function(cf) return _tp(cf) end
-tween = function(cf) return _tp(cf) end
-StopTween = function(state) shouldTween = not not state end
-TeleportToTarget = function(L_160_arg0)
-	local L_161_ = {}
-	L_161_[1] = L_160_arg0
-	if (L_161_[1]["Position"] - plr["Character"]["HumanoidRootPart"]["Position"])["Magnitude"] > 1000 then
-		_tp(L_161_[1])
-	else
-		_tp(L_161_[1])
+
+L_1_["InfJumpConn"] = MoveUIS["JumpRequest"]:Connect(function()
+	if NexusMove.InfiniteJump and not NexusMove.Closed then
+		local _, _, hum = MoveGetChar()
+		if hum then
+			hum["UseJumpPower"] = true
+			pcall(function() hum:ChangeState(Enum["HumanoidStateType"]["Jumping"]) end)
+		end
 	end
-end
-notween = function(L_162_arg0)
-	local L_163_ = {}
-	L_163_[2] = L_162_arg0
-	plr["Character"]["HumanoidRootPart"]["CFrame"] = L_163_[2]
-end
+end)
+
 function BTP(L_164_arg0)
 	local L_165_ = {}
 	L_165_[5] = L_164_arg0
+	if typeof(L_165_[5]) ~= "CFrame" then return end
 	L_165_[8] = game["Players"]["LocalPlayer"]
-	L_165_[2] = L_165_[8]["Character"]["HumanoidRootPart"]
-	L_165_[1] = L_165_[8]["Character"]["Humanoid"]
-	L_165_[7] = L_165_[8]["PlayerGui"]["Main"]
-	L_165_[6] = L_165_[5]["Position"]
+	local char = L_165_[8]["Character"]
+	L_165_[2] = char and char:FindFirstChild("HumanoidRootPart")
+	L_165_[1] = char and char:FindFirstChildOfClass("Humanoid")
+	L_165_[7] = L_165_[8]["PlayerGui"] and L_165_[8]["PlayerGui"]:FindFirstChild("Main")
+	if not L_165_[2] or not L_165_[1] then return end
 	L_165_[4] = L_165_[2]["Position"]
+	local guard = 0
 	repeat
+		guard += 1
 		L_165_[1]["Health"] = 0
 		L_165_[2]["CFrame"] = L_165_[5]
-		L_165_[7]["Quest"]["Visible"] = false
+		local quest = L_165_[7] and L_165_[7]:FindFirstChild("Quest")
+		if quest then quest["Visible"] = false end
 		if (L_165_[2]["Position"] - L_165_[4])["Magnitude"] > 1 then
 			L_165_[4] = L_165_[2]["Position"]
 			L_165_[2]["CFrame"] = L_165_[5]
 		end
 		task["wait"](.5)
-	until (L_165_[5]["Position"] - L_165_[2]["Position"])["Magnitude"] <= 2000
+	until (L_165_[5]["Position"] - L_165_[2]["Position"])["Magnitude"] <= 2000 or guard > 20
 end
-spawn(function()
-	while task["wait"]() do
-		pcall(function()
-			if _G["SailBoat_Hydra"] or _G["WardenBoss"] or _G["AutoFactory"] or _G["HighestMirage"] or _G["HCM"] or _G["PGB"] or _G["Leviathan1"] or _G["UPGDrago"] or _G["Complete_Trials"] or _G["TpDrago_Prehis"] or _G["BuyDrago"] or _G["AutoFireFlowers"] or _G["DT_Uzoth"] or _G["AutoBerry"] or _G["Prefully"] or _G["Prehis_Find"] or _G["Prehis_Skills"] or _G["Prehis_DB"] or _G["Prehis_DE"] or _G["FarmBlazeEM"] or _G["Dojoo"] or _G["CollectPresent"] or _G["AutoLawKak"] or _G["TpLab"] or _G["AutoPhoenixF"] or _G["AutoFarmChest"] or _G["AutoHytHallow"] or _G["LongsWord"] or _G["BlackSpikey"] or _G["AutoHolyTorch"] or _G["TrainDrago"] or _G["AutoSaber"] or _G["FarmMastery_Dev"] or _G["CitizenQuest"] or _G["AutoEctoplasm"] or _G["KeysRen"] or _G["Auto_Rainbow_Haki"] or _G["obsFarm"] or _G["AutoBigmom"] or _G["Doughv2"] or _G["AuraBoss"] or _G["Raiding"] or _G["Auto_Cavender"] or _G["TpPly"] or _G["Bartilo_Quest"] or _G["Level"] or _G["FarmEliteHunt"] or _G["AutoZou"] or _G["AutoFarm_Bone"] or (getgenv())["AutoMaterial"] or _G["CraftVM"] or _G["FrozenTP"] or _G["TPDoor"] or _G["AcientOne"] or _G["AutoFarmNear"] or _G["AutoRaidCastle"] or _G["DarkBladev3"] or _G["AutoFarmRaid"] or _G["Auto_Cake_Prince"] or _G["Addealer"] or _G["TPNpc"] or _G["TwinHook"] or _G["FindMirage"] or _G["FarmChestM"] or _G["Shark"] or _G["TerrorShark"] or _G["Piranha"] or _G["MobCrew"] or _G["SeaBeast1"] or _G["FishBoat"] or _G["AutoPole"] or _G["AutoPoleV2"] or _G["Auto_SuperHuman"] or _G["AutoDeathStep"] or _G["Auto_SharkMan_Karate"] or _G["Auto_Electric_Claw"] or _G["AutoDragonTalon"] or _G["Auto_Def_DarkCoat"] or _G["Auto_God_Human"] or _G["Auto_Tushita"] or _G["AutoMatSoul"] or _G["AutoKenVTWO"] or _G["AutoSerpentBow"] or _G["AutoFMon"] or _G["Auto_Soul_Guitar"] or _G["TPGEAR"] or _G["AutoSaw"] or _G["AutoTridentW2"] or _G["AutoEvoRace"] or _G["AutoGetQuestBounty"] or _G["MarinesCoat"] or _G["TravelDres"] or _G["Defeating"] or _G["DummyMan"] or _G["Auto_Yama"] or _G["Auto_SwanGG"] or _G["SwanCoat"] or _G["AutoEcBoss"] or _G["Auto_Mink"] or _G["Auto_Human"] or _G["Auto_Skypiea"] or _G["Auto_Fish"] or _G["CDK_TS"] or _G["CDK_YM"] or _G["CDK"] or _G["AutoFarmGodChalice"] or _G["AutoFistDarkness"] or _G["AutoMiror"] or _G["Teleport"] or _G["AutoKilo"] or _G["AutoGetUsoap"] or _G["Praying"] or _G["TryLucky"] or _G["AutoColShad"] or _G["AutoUnHaki"] or _G["Auto_DonAcces"] or _G["AutoRipIngay"] or _G["DragoV3"] or _G["DragoV1"] or _G["SailBoats"] or _G["NextIs"] or _G["TpLab"] or _G["FarmGodChalice"] or _G["IceBossRen"] or _G["senth"] or _G["senth2"] or _G["Lvthan"] or _G["beasthunter"] or _G["DangerLV"] or _G["Relic123"] or _G["tweenKitsune"] or _G["Collect_Ember"] or _G["AutofindKitIs"] or _G["snaguine"] or _G["TwFruits"] or _G["tweenKitShrine"] or _G["Tp_LgS"] or _G["Tp_MasterA"] or _G["tweenShrine"] or _G["FarmMastery_G"] or _G["FarmMastery_S"] or _G["FarmBoss"] or _G["AutoFarmAllBoss"] or _G["AutoFishSlap"] or _G["FarmTyrant"] or _G["FarmPhaBinh"] or _G["AutoSpawnCP"] or _G["AutoBerryH"] or _G["AutoChestBP"] or _G["FarmEliteHop"] or _G["AutoHop_Dough"] or _G["AutoDoughKing"] or _G["AutoAttackDoughKing"] or _G["AutoChipFruit"] or _G["AutoChipBeli"] or _G["StartEvent"] or _G["AutoMysticIsland"] or _G["AutoPlayerHunter"] or _G["SafeMode"] or _G["AutoKillMob"] or _G["AutoStartPrehistoric"] or _G["AutoUnHaki"] or _G["AutoAttackRipIndra"] or _G["AutoFarmIsland"] or _G["AutoFarmDungeon"] or _G["AutoFarmCandy"] or _G["AutoTP_Gift"] or _G["AutoTPGift"] or _G["AutoTPAndCollect"] or _G["MasterAutoLevel"] or _G["MasterAutoCandy"] or _G["TPFloor1"] or _G["TPFloor2"] or _G["TPFloor3"] or _G["TPFloor4"] then
-				shouldTween = true
-				if not plr["Character"]["HumanoidRootPart"]:FindFirstChild("BodyClip") then
-					local L_166_ = {}
-					L_166_[1] = Instance["new"]("BodyVelocity")
-					L_166_[1]["Name"] = "BodyClip"
-					L_166_[1]["Parent"] = plr["Character"]["HumanoidRootPart"]
-					L_166_[1]["MaxForce"] = Vector3["new"](100000, 100000, 100000)
-					L_166_[1]["Velocity"] = Vector3["new"](0, 0, 0)
-				end
-				if not plr["Character"]:FindFirstChild("highlight") then
-					local L_167_ = {}
-					L_167_[1] = Instance["new"]("Highlight")
-					L_167_[1]["Name"] = "highlight"
-					L_167_[1]["Enabled"] = true
-					L_167_[1]["FillColor"] = Color3["fromRGB"](255, 165, 0)
-					L_167_[1]["OutlineColor"] = Color3["fromRGB"](255, 0, 0)
-					L_167_[1]["FillTransparency"] = .5
-					L_167_[1]["OutlineTransparency"] = .2
-					L_167_[1]["Parent"] = plr["Character"]
-				end
-				for L_168_forvar0, L_169_forvar1 in pairs(plr["Character"]:GetDescendants()) do
-					local L_170_ = {}
-					L_170_[2], L_170_[1] = L_168_forvar0, L_169_forvar1
-					if L_170_[1]:IsA("BasePart") then
-						L_170_[1]["CanCollide"] = false
-					end
-				end
-			else
-				shouldTween = false
-				if plr["Character"]["HumanoidRootPart"]:FindFirstChild("BodyClip") then
-					(plr["Character"]["HumanoidRootPart"]:FindFirstChild("BodyClip")):Destroy()
-				end
-				if plr["Character"]:FindFirstChild("highlight") then
-					(plr["Character"]:FindFirstChild("highlight")):Destroy()
-				end
-			end
-		end)
-	end
-end)
+
+function ShutdownMovement()
+	NexusMove.Closed = true
+	NexusMove.ActiveTarget = nil
+	NexusMove.ManualFly = false
+	NexusMove.AutoFlyToSea = false
+	NexusMove.FlyToBoat = false
+	shouldTween = false
+	getgenv()["OnFarm"] = false
+	table["clear"](L_1_["MagnetTargets"])
+	ToggleWalkOnSea(false)
+	ToggleCFrameWalk(false)
+	pcall(function() if L_1_["MoveHeartbeat"] then L_1_["MoveHeartbeat"]:Disconnect() end end)
+	pcall(function() if L_1_["MoveStepped"] then L_1_["MoveStepped"]:Disconnect() end end)
+	pcall(function() if L_1_["InfJumpConn"] then L_1_["InfJumpConn"]:Disconnect() end end)
+	pcall(function() if L_1_["ShipSpeedConn"] then L_1_["ShipSpeedConn"]:Disconnect() end end)
+	pcall(function()
+		local oldPart = workspace:FindFirstChild("Rip_Indra")
+		if oldPart then oldPart:Destroy() end
+		local char, hrp, hum = MoveGetChar()
+		if char then
+			local hl = char:FindFirstChild("highlight")
+			if hl and hl:IsA("Highlight") then hl:Destroy() end
+			local bc = hrp and hrp:FindFirstChild("BodyClip")
+			if bc then bc:Destroy() end
+			if hum then hum["PlatformStand"] = false end
+		end
+	end)
+end
+-- =================== END NEXUS MOVE ENGINE ===================
+
 QuestB = function()
 	if World1 then
 		if _G["FindBoss"] == "The Gorilla King" then
@@ -2546,15 +2946,7 @@ RedzLib.OnClose = function()
 	shouldTween = false
 	(getgenv())["OnFarm"] = false
 	if L_1_["LogoGui"] then pcall(function() L_1_["LogoGui"]:Destroy() end) end
-	if L_1_[36] then pcall(function() L_1_[36]:Destroy() end) end
-	local char = plr["Character"]
-	if char then
-		for _, p in ipairs(char:GetChildren()) do
-			if p:IsA("BasePart") and p.Name ~= "HumanoidRootPart" and p.Name ~= "Head" then
-				p.CanCollide = false
-			end
-		end
-	end
+	pcall(ShutdownMovement)
 end
 
 pcall(function()
@@ -2566,6 +2958,8 @@ pcall(function()
 		ToggleUI = ToggleUI,
 		SetVisible = SetWindowVisible,
 		SaveSettings = SaveSettings,
+		Move = L_1_["Move"],
+		FlyToAndWait = FlyToAndWait,
 	}
 end)
 -- =================== END REDZ UI & NEXUS STELLA LOGO ===================
@@ -2801,7 +3195,7 @@ spawn(function()
 		local L_199_ = {}
 		L_199_[2] = (game:GetService("ReplicatedStorage"))["Remotes"]["CommF_"]:InvokeServer("CakePrinceSpawner")
 		L_199_[3] = "Cake Prince: ✅️"
-		if string["len"](L_199_[2]) >= 86 then
+		if string["len"](tostring(L_199_[2] or "")) >= 86 then
 			local L_200_ = {}
 			L_200_[1] = string["sub"](L_199_[2], 39, 41)
 			L_199_[3] = "Kill: " .. L_200_[1]
@@ -2955,32 +3349,35 @@ WeaponDropdown = L_1_[93]["Main"]:AddDropdown({
 spawn(function()
 	while task["wait"](.5) do
 		pcall(function()
-			if _G["ChooseWP"] == "Melee" then
-				for L_212_forvar0, L_213_forvar1 in pairs(plr["Backpack"]:GetChildren()) do
+		local invList = {}
+		if plr["Character"] then for _, t in ipairs(plr["Character"]:GetChildren()) do table.insert(invList, t) end end
+		if plr["Backpack"] then for _, t in ipairs(plr["Backpack"]:GetChildren()) do table.insert(invList, t) end end
+		if _G["ChooseWP"] == "Melee" then
+			for L_212_forvar0, L_213_forvar1 in pairs(invList) do
 					local L_214_ = {}
 					L_214_[3], L_214_[2] = L_212_forvar0, L_213_forvar1
 					if L_214_[2]["ToolTip"] == "Melee" then
 						_G["SelectWeapon"] = L_214_[2]["Name"]
 					end
 				end
-			elseif _G["ChooseWP"] == "Sword" then
-				for L_215_forvar0, L_216_forvar1 in pairs(plr["Backpack"]:GetChildren()) do
+elseif _G["ChooseWP"] == "Sword" then
+			for L_215_forvar0, L_216_forvar1 in pairs(invList) do
 					local L_217_ = {}
 					L_217_[3], L_217_[2] = L_215_forvar0, L_216_forvar1
 					if L_217_[2]["ToolTip"] == "Sword" then
 						_G["SelectWeapon"] = L_217_[2]["Name"]
 					end
 				end
-			elseif _G["ChooseWP"] == "Gun" then
-				for L_218_forvar0, L_219_forvar1 in pairs(plr["Backpack"]:GetChildren()) do
+elseif _G["ChooseWP"] == "Gun" then
+			for L_218_forvar0, L_219_forvar1 in pairs(invList) do
 					local L_220_ = {}
 					L_220_[2], L_220_[1] = L_218_forvar0, L_219_forvar1
 					if L_220_[1]["ToolTip"] == "Gun" then
 						_G["SelectWeapon"] = L_220_[1]["Name"]
 					end
 				end
-			elseif _G["ChooseWP"] == "Blox Fruit" then
-				for L_221_forvar0, L_222_forvar1 in pairs(plr["Backpack"]:GetChildren()) do
+elseif _G["ChooseWP"] == "Blox Fruit" then
+			for L_221_forvar0, L_222_forvar1 in pairs(invList) do
 					local L_223_ = {}
 					L_223_[1], L_223_[2] = L_221_forvar0, L_222_forvar1
 					if L_223_[2]["ToolTip"] == "Blox Fruit" then
@@ -2997,14 +3394,14 @@ AttackDropdown = L_1_[93]["Main"]:AddDropdown({
 		"Normal Attack",
 		"Fast Attack",
 		"Super Fast Attack";
-		"KuKi Attack"
+		"Ragebait Attack"
 	};
 	["Default"] = "Fast Attack",
 	["Callback"] = function(L_224_arg0)
 		local L_225_ = {}
-		L_225_[2] = L_224_arg0
+		L_225_[2] = (L_224_arg0 == "KuKi Attack") and "Ragebait Attack" or L_224_arg0
 		_G[L_1_[2]({
-			"FastAttackKuKi_Mo",
+			"RagebaitAttack_Mo",
 			"de"
 		})] = L_225_[2]
 	end
@@ -3013,20 +3410,21 @@ L_1_[54] = {
 	["Normal Attack"] = .25,
 	["Fast Attack"] = .15;
 	["Super Fast Attack"] = .05,
-	["KuKi Attack"] = .1
+	["Ragebait Attack"] = .1
 }
+_G["Fast_Delay"] = L_1_[54][_G["RagebaitAttack_Mode"]] or .15
 spawn(function()
 	while task["wait"](.1) do
 		pcall(function()
 			if _G[L_1_[2]({
-				"FastAttackKuKi_Mo";
+				"RagebaitAttack_Mo";
 				"de"
 			})] and L_1_[54][_G[L_1_[2]({
-				"FastAttackKuKi_Mo",
+				"RagebaitAttack_Mo",
 				"de"
 			})]] then
 				_G["Fast_Delay"] = L_1_[54][_G[L_1_[2]({
-					"FastAttackKuKi_Mo";
+					"RagebaitAttack_Mo";
 					"de"
 				})]]
 			end
@@ -3081,13 +3479,7 @@ task["spawn"](function()
 					local L_230_ = {}
 					L_1_[133] = true
 					L_230_[1] = CFrame["new"](-16269.7041, 25.2288494, 1373.65955, .997390985, 1.47309942e-09, -0.0721890926, -4.00651912e-09, .99999994, -2.51183763e-09, .0721890852, 5.75363091e-10, .997390926)
-					L_230_[3] = 0
-					repeat
-						task["wait"](Sec)
-						_tp(L_230_[1])
-						L_230_[3] = L_230_[3] + 1
-					until not _G["Level"] or (L_229_[6]["Position"] - L_230_[1]["Position"])["Magnitude"] <= 8 or L_230_[3] > 20
-					if not _G["Level"] then
+					if not FlyToAndWait(L_230_[1], 8, 45) or not _G["Level"] then
 						L_1_[133] = false
 						return
 					end
@@ -3121,38 +3513,42 @@ task["spawn"](function()
 				elseif L_229_[2] or L_229_[7] < 2600 then
 					L_1_[44] = true
 					L_1_[133] = false
-					if L_229_[1]["Visible"] and not string["find"](L_229_[3], (QuestNeta())[5]) then
+					if L_229_[1]["Visible"] and (QuestNeta())[5] and not string["find"](tostring(L_229_[3]), tostring((QuestNeta())[5]), 1, true) then
 						replicated["Remotes"]["CommF_"]:InvokeServer("AbandonQuest")
 						task["wait"](.2)
 					end
 					if not L_229_[1]["Visible"] then
 						local L_233_ = {}
 						L_233_[2] = (QuestNeta())[6]
-						_tp(L_233_[2])
-						task["wait"](2)
-						if (L_229_[6]["Position"] - L_233_[2]["Position"])["Magnitude"] <= 10 then
+					if FlyToAndWait(L_233_[2], 8, 35) and _G["Level"] then
 							pcall(function()
 								replicated["Remotes"]["CommF_"]:InvokeServer("StartQuest", (QuestNeta())[3], (QuestNeta())[2])
 							end)
 							task["wait"](1)
 						end
 					else
-						local L_234_ = {}
-						L_234_[3] = (QuestNeta())[1]
-						L_234_[2] = false
-						for L_235_forvar0, L_236_forvar1 in pairs(workspace["Enemies"]:GetChildren()) do
-							local L_237_ = {}
-							L_237_[3], L_237_[1] = L_235_forvar0, L_236_forvar1
-							if L_1_[4]["Alive"](L_237_[1]) and L_237_[1]["Name"] == L_234_[3] then
-								L_234_[2] = true
-								repeat
-									task["wait"](Sec)
-									_tp(L_237_[1]["HumanoidRootPart"]["CFrame"] * CFrame["new"](0, 10, 0))
-									L_1_[4]["Kill"](L_237_[1], _G["Level"])
-								until not _G["Level"] or not L_237_[1]["Parent"] or L_237_[1]["Humanoid"]["Health"] <= 0 or not L_229_[1]["Visible"]
-								break
-							end
+					local L_234_ = {}
+					local qData = QuestNeta()
+					L_234_[3] = qData[1]
+					local posM_CF = qData[4]
+					L_234_[2] = false
+					local bestMob, bestDist = nil, math.huge
+					for _, cand in pairs(workspace["Enemies"]:GetChildren()) do
+						local cRoot = cand:FindFirstChild("HumanoidRootPart")
+						if cRoot and L_1_[4]["Alive"](cand) and cand["Name"] == L_234_[3] then
+							local refPos = posM_CF and posM_CF["Position"] or L_229_[6]["Position"]
+							local d = (cRoot["Position"] - refPos)["Magnitude"]
+							if d < bestDist then bestDist, bestMob = d, cand end
 						end
+					end
+					if bestMob then
+						local L_237_ = { [1] = bestMob }
+						L_234_[2] = true
+						repeat
+							task["wait"](Sec)
+							L_1_[4]["Kill"](L_237_[1], _G["Level"])
+						until not _G["Level"] or not L_237_[1]["Parent"] or L_237_[1]["Humanoid"]["Health"] <= 0 or not L_229_[1]["Visible"]
+					end
 						if not L_234_[2] then
 							_tp((QuestNeta())[4])
 						end
@@ -6056,7 +6452,7 @@ function Check_Eye()
 		local L_533_ = {}
 		L_533_[2], L_533_[3] = L_531_forvar0, L_532_forvar1
 		if L_533_[3] and L_533_[3]["Transparency"] ~= 1 then
-			R_[3] += 1
+			L_530_[3] += 1
 		end
 	end
 	L_530_[2] = L_530_[3] == 4
@@ -6176,9 +6572,12 @@ L_1_[100] = function(L_548_arg0)
 	local L_549_ = {}
 	L_549_[2] = L_548_arg0
 	L_549_[1] = game:GetService("VirtualInputManager")
-	L_549_[1]:SendKeyEvent(true, L_549_[2], false, game)
-	wait(.05)
-	L_549_[1]:SendKeyEvent(false, L_549_[2], false, game)
+	local kc_549 = (typeof(L_549_[2]) == "EnumItem") and L_549_[2] or Enum.KeyCode[tostring(L_549_[2])]
+	if kc_549 then
+		L_549_[1]:SendKeyEvent(true, kc_549, false, game)
+		wait(.05)
+		L_549_[1]:SendKeyEvent(false, kc_549, false, game)
+	end
 end
 L_1_[3] = function(L_550_arg0)
 	local L_551_ = {}
@@ -6374,8 +6773,7 @@ FarmBoss = L_1_[93]["Main"]:AddToggle({
 								L_1_[18]["Remotes"]["CommF_"]:InvokeServer("AbandonQuest")
 							end
 							if L_1_[136]["PlayerGui"]["Main"]["Quest"]["Visible"] == false then
-								_tp((QuestBeta())[5])
-								if (Root["Position"] - (QuestBeta())[5]["Position"])["Magnitude"] <= 5 then
+							if (Root["Position"] - (QuestBeta())[5]["Position"])["Magnitude"] <= 5 or FlyToAndWait((QuestBeta())[5], 5, 35) then
 									L_1_[18]["Remotes"]["CommF_"]:InvokeServer("StartQuest", (QuestBeta())[3], (QuestBeta())[2])
 								end
 							elseif L_1_[136]["PlayerGui"]["Main"]["Quest"]["Visible"] == true then
@@ -6782,6 +7180,25 @@ Initialize = L_1_[93]["Settings"]:AddToggle({
 		L_630_[2] = L_629_arg0
 		_G["Seriality"] = L_630_[2]
 	end
+})
+L_1_[93]["Settings"]:AddSection({ "Movement (Pvp-And-Sea)" })
+L_1_[93]["Settings"]:AddSlider({
+	["Name"] = "Farm Fly Speed",
+	["Min"] = 100, ["Max"] = 600, ["Default"] = 320,
+	["Callback"] = function(v) (getgenv())["FarmFlySpeed"] = tonumber(v) or 320 end
+})
+L_1_[93]["Settings"]:AddToggle({
+	["Name"] = "CFrame Walk", ["Default"] = false,
+	["Callback"] = function(v) ToggleCFrameWalk(v) end
+})
+L_1_[93]["Settings"]:AddSlider({
+	["Name"] = "CFrame Walk Speed",
+	["Min"] = 16, ["Max"] = 350, ["Default"] = 25,
+	["Callback"] = function(v) L_1_["Move"].CFrameSpeed = tonumber(v) or 25 end
+})
+L_1_[93]["Settings"]:AddToggle({
+	["Name"] = "Infinite Jump", ["Default"] = false,
+	["Callback"] = function(v) L_1_["Move"].InfiniteJump = v end
 })
 Bringmob = L_1_[93]["Settings"]:AddToggle({
 	["Name"] = "Bring Mobs";
@@ -11414,7 +11831,7 @@ spawn(function()
 				}
 				for L_1070_forvar0 = 1, #L_1069_[2], 1 do
 					if (L_1_[45]["Character"]:FindFirstChild("RaceEnergy"))["Value"] == 1 then
-						vim1:SendKeyEvent(true, "Y", false, game)
+						vim1:SendKeyEvent(true, Enum.KeyCode.Y, false, game)
 						L_1_[18]["Remotes"]["CommF_"]:InvokeServer("UpgradeRace", "Buy")
 						_tp(CFrame["new"](-8987.041015625, 215.86206054688, 5886.7104492188))
 					elseif (L_1_[45]["Character"]:FindFirstChild("RaceTransformed"))["Value"] == false then
@@ -12109,9 +12526,9 @@ spawn(function()
 						L_1130_[4] = game["Players"]["LocalPlayer"]["Character"]["HumanoidRootPart"]["Position"]
 						L_1130_[2] = (L_1130_[3] - L_1130_[4])["Magnitude"]
 						if L_1130_[2] <= 100 then
-							vim1:SendKeyEvent(true, "E", false, game)
+							vim1:SendKeyEvent(true, Enum.KeyCode.E, false, game)
 							wait(1.5)
-							vim1:SendKeyEvent(false, "E", false, game)
+							vim1:SendKeyEvent(false, Enum.KeyCode.E, false, game)
 						else
 							_tp(CFrame["new"](L_1130_[3]))
 						end
@@ -12226,7 +12643,7 @@ spawn(function()
 				}
 				for L_1139_forvar0 = 1, #L_1138_[2], 1 do
 					if (L_1_[45]["Character"]:FindFirstChild("RaceEnergy"))["Value"] == 1 then
-						vim1:SendKeyEvent(true, "Y", false, game)
+						vim1:SendKeyEvent(true, Enum.KeyCode.Y, false, game)
 						L_1_[18]["Remotes"]["CommF_"]:InvokeServer("UpgradeRace", "Buy", 2)
 						_tp(CFrame["new"](4620.6157226562, 1002.2954711914, 399.08688354492))
 					elseif (L_1_[45]["Character"]:FindFirstChild("RaceTransformed"))["Value"] == false then
@@ -12552,9 +12969,9 @@ spawn(function()
 						if L_1171_[1] and L_1171_[1]:FindFirstChild("ProximityPrompt") then
 							if L_1_[45]:DistanceFromCharacter(L_1171_[1]["CFrame"]["Position"]) <= 150 then
 								fireproximityprompt(L_1171_[1]["ProximityPrompt"], math["huge"])
-								vim1:SendKeyEvent(true, "E", false, game)
+								vim1:SendKeyEvent(true, Enum.KeyCode.E, false, game)
 								wait(1.5)
-								vim1:SendKeyEvent(false, "E", false, game)
+								vim1:SendKeyEvent(false, Enum.KeyCode.E, false, game)
 							end
 							_tp(L_1171_[1]["CFrame"])
 						end
@@ -12853,23 +13270,32 @@ L_1_[93]["SeaEvent"]:AddToggle({
 		(getgenv())["SpeedBoat"] = L_1208_[1]
 	end
 });
-(game:GetService("RunService"))["RenderStepped"]:Connect(function()
-	if (getgenv())["SpeedBoat"] then
-		local L_1209_ = {}
-		L_1209_[1] = (game:GetService("Players"))["LocalPlayer"]
-		if L_1209_[1]["Character"] and L_1209_[1]["Character"]:FindFirstChild("Humanoid") then
-			if L_1209_[1]["Character"]["Humanoid"]["Sit"] then
-				for L_1210_forvar0, L_1211_forvar1 in pairs((game:GetService("Workspace"))["Boats"]:GetChildren()) do
-					local L_1212_ = {}
-					L_1212_[3], L_1212_[4] = L_1210_forvar0, L_1211_forvar1
-					L_1212_[1] = L_1212_[4]:FindFirstChildWhichIsA("VehicleSeat")
-					if L_1212_[1] then
-						L_1212_[1]["MaxSpeed"] = SetSpeedBoat
-					end
-				end
-			end
+L_1_["ShipSpeedConn"] = RunSer["Heartbeat"]:Connect(function(rawDt)
+	if not (getgenv())["SpeedBoat"] or L_1_["Move"].Closed then return end
+	local mv = L_1_["Move"]
+	if mv.ActiveTarget or mv.AutoBoatHeight or mv.SafeBoat then return end
+	local char = plr["Character"]
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not hum or not hum["Sit"] then return end
+	local boat, part = mv:FindMyBoat()
+	local seat = hum["SeatPart"]
+	if not boat or not part or not seat then return end
+	local spd = math.max(tonumber(SetSpeedBoat) or 300, 50)
+	for _, s in ipairs(boat:GetDescendants()) do
+		if s:IsA("VehicleSeat") then pcall(function() s["MaxSpeed"] = spd end) end
+	end
+	local throttle = seat:IsA("VehicleSeat") and seat["Throttle"] or 0
+	if (getgenv())["AutoPressW"] and throttle == 0 then throttle = 1 end
+	if throttle ~= 0 then
+		local dt = math.min(tonumber(rawDt) or 0.016, 0.1)
+		local look = seat["CFrame"]["LookVector"]
+		local flat = Vector3.new(look["X"], 0, look["Z"])
+		if flat["Magnitude"] > 0.01 then
+			part["CFrame"] = part["CFrame"] + (flat["Unit"] * (spd * dt * (throttle > 0 and 1 or -1)))
 		end
 	end
+	part["AssemblyLinearVelocity"] = Vector3["zero"]
+	part["AssemblyAngularVelocity"] = Vector3["zero"]
 end)
 L_1_[93]["SeaEvent"]:AddSlider({
 	["Name"] = "Ship Speed",
@@ -12882,6 +13308,38 @@ L_1_[93]["SeaEvent"]:AddSlider({
 		L_1214_[1] = L_1213_arg0
 		SetSpeedBoat = L_1214_[1]
 	end
+})
+L_1_[93]["SeaEvent"]:AddSection({ "Sea & Boat Fly (Pvp-And-Sea)" })
+L_1_[93]["SeaEvent"]:AddToggle({
+	["Name"] = "Auto Fly To Sea", ["Default"] = false,
+	["Callback"] = function(v) L_1_["Move"].AutoFlyToSea = v end
+})
+L_1_[93]["SeaEvent"]:AddSlider({
+	["Name"] = "Sea Fly Speed",
+	["Min"] = 100, ["Max"] = 800, ["Default"] = 500,
+	["Callback"] = function(v) L_1_["Move"].SeaFlySpeed = tonumber(v) or 500 end
+})
+L_1_[93]["SeaEvent"]:AddToggle({
+	["Name"] = "Fly To My Boat", ["Default"] = false,
+	["Callback"] = function(v) L_1_["Move"].FlyToBoat = v end
+})
+L_1_[93]["SeaEvent"]:AddToggle({
+	["Name"] = "Auto Boat Height", ["Default"] = false,
+	["Callback"] = function(v) L_1_["Move"].AutoBoatHeight = v end
+})
+L_1_[93]["SeaEvent"]:AddToggle({
+	["Name"] = "Safe Boat (Max 90 X/Z)", ["Default"] = false,
+	["Callback"] = function(v) L_1_["Move"].SafeBoat = v end
+})
+L_1_[93]["SeaEvent"]:AddSlider({
+	["Name"] = "Boat/Sea Height",
+	["Min"] = 50, ["Max"] = 500, ["Default"] = 200,
+	["Callback"] = function(v) L_1_["Move"].BoatTargetHeight = tonumber(v) or 200 end
+})
+L_1_[93]["SeaEvent"]:AddSlider({
+	["Name"] = "Sea Walk Level",
+	["Min"] = -10, ["Max"] = 50, ["Default"] = -3,
+	["Callback"] = function(v) L_1_["Move"].SeaLevel = tonumber(v) or -3 end
 })
 L_1_[93]["SeaEvent"]:AddToggle({
 	["Name"] = "Auto Press W",
@@ -13120,11 +13578,12 @@ spawn(function()
 						elseif _G["DangerSc"] == "Lv 6" then
 							CFrameSelectedZone = CFrame["new"](-44541.7617, 30.0003204, -1244.8584)
 						elseif _G["DangerSc"] == "Lv Infinite" then
-							CFrameSelectedZone = CFrame["new"](-10000000, 31, 37016.25)
+							local bpInf = L_1240_[2]["VehicleSeat"]["Position"]
+							CFrameSelectedZone = CFrame["new"](bpInf["X"] - 100000, 30, bpInf["Z"])
 						end
 						repeat
 							wait()
-							if not _G["FishBoat"] and CheckEnemiesBoat() or not _G["PGB"] and CheckPirateGrandBrigade() or not _G["TerrorShark"] and CheckTerrorShark() then
+							if (CheckEnemiesBoat() and not _G["FishBoat"]) or (CheckPirateGrandBrigade() and not _G["PGB"]) or (CheckTerrorShark() and not _G["TerrorShark"]) then
 								_tp(CFrameSelectedZone * CFrame["new"](0, 150, 0))
 							else
 								_tp(CFrameSelectedZone)
@@ -13140,18 +13599,19 @@ end)
 spawn(function()
 	while wait(Sec) do
 		pcall(function()
-			for L_1243_forvar0, L_1244_forvar1 in pairs(workspace["Boats"]:GetChildren()) do
-				local L_1245_ = {}
-				L_1245_[3], L_1245_[2] = L_1243_forvar0, L_1244_forvar1
-				for L_1246_forvar0, L_1247_forvar1 in pairs(workspace["Boats"][L_1245_[2]["Name"]]:GetDescendants()) do
-					local L_1248_ = {}
-					L_1248_[1], L_1248_[2] = L_1246_forvar0, L_1247_forvar1
-					if L_1248_[2]:IsA("BasePart") then
-						if _G["SailBoats"] or _G["Prehis_Find"] or _G["FindMirage"] or _G["SailBoat_Hydra"] or _G["AutofindKitIs"] then
-							L_1248_[2]["CanCollide"] = false
-						else
-							L_1248_[2]["CanCollide"] = true
-						end
+			local mv = L_1_["Move"]
+			local myBoat = mv:FindMyBoat()
+			local sailing = _G["SailBoats"] or _G["Prehis_Find"] or _G["FindMirage"] or _G["SailBoat_Hydra"] or _G["AutofindKitIs"]
+			if myBoat then
+				if sailing then
+					mv._noclipBoat = myBoat
+					for _, bp in ipairs(myBoat:GetDescendants()) do
+						if bp:IsA("BasePart") then bp["CanCollide"] = false end
+					end
+				elseif mv._noclipBoat == myBoat then
+					mv._noclipBoat = nil
+					for _, bp in ipairs(myBoat:GetDescendants()) do
+						if bp:IsA("BasePart") then bp["CanCollide"] = true end
 					end
 				end
 			end
@@ -13367,9 +13827,9 @@ spawn(function()
 						if L_1287_[3]:FindFirstChild("HumanoidRootPart") and (L_1287_[3]:FindFirstChild("Health") and L_1287_[3]["Health"]["Value"] > 0) then
 							repeat
 								task["wait"]()
-								spawn(function()
-									_tp(CFrame["new"](L_1287_[3]["HumanoidRootPart"]["Position"]["X"], (game:GetService("Workspace"))["Map"]["WaterBase-Plane"]["Position"]["Y"] + 200, L_1287_[3]["HumanoidRootPart"]["Position"]["Z"]))
-								end)
+							local sbPos = L_1287_[3]["HumanoidRootPart"]["Position"]
+							L_1_["Move"].ArriveDist = 10
+							_tp(CFrame["new"](sbPos["X"], 200, sbPos["Z"]))
 								if L_1_[45]:DistanceFromCharacter(L_1287_[3]["HumanoidRootPart"]["CFrame"]["Position"]) <= 500 then
 									AitSeaSkill_Custom = L_1287_[3]["HumanoidRootPart"]["CFrame"]
 									MousePos = AitSeaSkill_Custom["Position"]
@@ -16092,158 +16552,38 @@ L_1_[119] = game:GetService("RunService")
 L_1_[52] = L_1_[30]["LocalPlayer"]
 L_1_[69] = false
 L_1_[129] = 50
+-- ===================== MANUAL FLY (CFrame Heartbeat, mobile-safe) =====================
+-- Replaces BodyGyro/BodyVelocity + PlatformStand fly (which broke mobile joystick & flung on disable).
 L_1_[115] = {
 	["f"] = 0,
 	["b"] = 0,
 	["l"] = 0,
 	["r"] = 0
 }
-L_1_[75] = function()
-	local L_1598_ = {}
-	L_1598_[1] = function()
-		local L_1599_ = {}
-		L_1599_[2] = L_1_[52]["Character"]
-		if not L_1599_[2] then
-			return
-		end
-		L_1599_[4] = L_1599_[2]:FindFirstChildOfClass("Humanoid")
-		if not L_1599_[4] then
-			return
-		end
-		L_1599_[1] = L_1599_[4]["MoveDirection"]
-		L_1_[115]["f"] = 0
-		L_1_[115]["b"] = 0
-		L_1_[115]["l"] = 0
-		L_1_[115]["r"] = 0
-		if L_1599_[1]["Z"] < -0.1 then
-			L_1_[115]["f"] = 1
-		elseif L_1599_[1]["Z"] > .1 then
-			L_1_[115]["b"] = 1
-		end
-		if L_1599_[1]["X"] < -0.1 then
-			L_1_[115]["l"] = 1
-		elseif L_1599_[1]["X"] > .1 then
-			L_1_[115]["r"] = 1
+L_1_[75] = function() end -- movement direction is read directly in NexusMove:ManualFlyStep
+L_1_[102] = function(state)
+	L_1_[69] = not not state
+	local mv = L_1_["Move"]
+	if mv then
+		mv.ManualFly = L_1_[69]
+		if not L_1_[69] then
+			local char = plr["Character"]
+			local hum = char and char:FindFirstChildOfClass("Humanoid")
+			local hrp = char and char:FindFirstChild("HumanoidRootPart")
+			if hum then hum["PlatformStand"] = false end
+			if hrp and not mv:IsFlying() then hrp["CanCollide"] = true end
 		end
 	end
-	L_1598_[3] = L_1_[119]["Heartbeat"]:Connect(function()
-		if L_1_[69] then
-			L_1598_[1]()
-		else
-			if L_1598_[3] then
-				L_1598_[3]:Disconnect()
-			end
-		end
-	end)
 end
-L_1_[102] = function(L_1600_arg0)
-	local L_1601_ = {}
-	L_1601_[2] = L_1600_arg0
-	L_1_[69] = L_1601_[2]
-	if L_1_[69] then
-		local L_1602_ = {}
-		if not L_1_[52]["Character"] then
-			return
-		end
-		L_1602_[1] = L_1_[52]["Character"]:FindFirstChildOfClass("Humanoid")
-		if L_1_[52]["Character"]:FindFirstChild("Torso") then
-			L_1602_[4] = L_1_[52]["Character"]["Torso"]
-		else
-			L_1602_[4] = L_1_[52]["Character"]["UpperTorso"]
-		end
-		if not L_1602_[1] or not L_1602_[4] then
-			return
-		end
-		for L_1603_forvar0, L_1604_forvar1 in ipairs(L_1_[52]["Character"]:GetDescendants()) do
-			local L_1605_ = {}
-			L_1605_[3], L_1605_[2] = L_1603_forvar0, L_1604_forvar1
-			if L_1605_[2]:IsA("BasePart") then
-				L_1605_[2]["CanCollide"] = false
-				L_1605_[2]["Massless"] = true
-			end
-		end
-		L_1602_[2] = L_1_[52]["Character"]["DescendantAdded"]:Connect(function(L_1606_arg0)
-			local L_1607_ = {}
-			L_1607_[2] = L_1606_arg0
-			if L_1_[69] and L_1607_[2]:IsA("BasePart") then
-				L_1607_[2]["CanCollide"] = false
-				L_1607_[2]["Massless"] = true
-			end
-		end)
-		L_1_[49] = Instance["new"]("BodyGyro", L_1602_[4])
-		L_1_[49]["P"] = 90000
-		L_1_[49]["maxTorque"] = Vector3["new"](9000000000, 9000000000, 9000000000)
-		L_1_[49]["cframe"] = L_1602_[4]["CFrame"]
-		L_1_[117] = Instance["new"]("BodyVelocity", L_1602_[4])
-		L_1_[117]["velocity"] = Vector3["new"](0, 0, 0)
-		L_1_[117]["maxForce"] = Vector3["new"](9000000000, 9000000000, 9000000000)
-		L_1602_[1]["PlatformStand"] = true
-		L_1_[75]()
-		L_1_[47] = L_1_[119]["Heartbeat"]:Connect(function()
-			if not L_1_[69] or not L_1_[52]["Character"] then
-				return
-			end
-			for L_1608_forvar0, L_1609_forvar1 in ipairs(L_1_[52]["Character"]:GetDescendants()) do
-				local L_1610_ = {}
-				L_1610_[1], L_1610_[3] = L_1608_forvar0, L_1609_forvar1
-				if L_1610_[3]:IsA("BasePart") and L_1610_[3]["CanCollide"] then
-					L_1610_[3]["CanCollide"] = false
-				end
-			end
-			if L_1_[115]["l"] + L_1_[115]["r"] ~= 0 or L_1_[115]["f"] + L_1_[115]["b"] ~= 0 then
-				L_1_[117]["velocity"] = (workspace["CurrentCamera"]["CoordinateFrame"]["lookVector"] * (L_1_[115]["f"] + L_1_[115]["b"]) + (workspace["CurrentCamera"]["CoordinateFrame"] * (CFrame["new"](L_1_[115]["l"] + L_1_[115]["r"], (L_1_[115]["f"] + L_1_[115]["b"]) * .2, 0))["p"] - workspace["CurrentCamera"]["CoordinateFrame"]["p"])) * L_1_[129]
-			else
-				L_1_[117]["velocity"] = Vector3["new"](0, 0, 0)
-			end
-			L_1_[49]["cframe"] = workspace["CurrentCamera"]["CoordinateFrame"]
-		end)
-	else
-		if L_1_[47] then
-			L_1_[47]:Disconnect()
-			L_1_[47] = nil
-		end
-		if L_1_[52]["Character"] then
-			local L_1611_ = {}
-			L_1611_[2] = L_1_[52]["Character"]:FindFirstChildOfClass("Humanoid")
-			if L_1611_[2] then
-				L_1611_[2]["PlatformStand"] = false
-			end
-			for L_1612_forvar0, L_1613_forvar1 in ipairs(L_1_[52]["Character"]:GetDescendants()) do
-				local L_1614_ = {}
-				L_1614_[1], L_1614_[3] = L_1612_forvar0, L_1613_forvar1
-				if L_1614_[3]:IsA("BasePart") then
-					L_1614_[3]["CanCollide"] = true
-					L_1614_[3]["Massless"] = false
-				end
-			end
-			if L_1_[49] then
-				L_1_[49]:Destroy()
-			end
-			if L_1_[117] then
-				L_1_[117]:Destroy()
-			end
-		end
-		L_1_[115] = {
-			["f"] = 0;
-			["b"] = 0,
-			["l"] = 0;
-			["r"] = 0
-		}
+L_1_[91] = function(speed)
+	local s = tonumber(speed)
+	if s then
+		L_1_[129] = s
+		getgenv()["ManualFlySpeed"] = s
 	end
 end
-L_1_[91] = function(L_1615_arg0)
-	local L_1616_ = {}
-	L_1616_[2] = L_1615_arg0
-	L_1_[129] = L_1616_[2]
-end
-L_1_[52]["CharacterAdded"]:Connect(function(L_1617_arg0)
-	wait(1)
-	if L_1_[69] then
-		L_1_[102](false)
-		wait(.1)
-		L_1_[102](true)
-	end
-end)
+-- =================== END MANUAL FLY ===================
+
 L_1_[93]["Combat"]:AddToggle({
 	["Name"] = "Enable Fly",
 	["Default"] = false;
@@ -16255,9 +16595,9 @@ L_1_[93]["Combat"]:AddToggle({
 })
 L_1_[93]["Combat"]:AddSlider({
 	["Name"] = "Speed Fly Mode";
-	["Min"] = 10;
-	["Max"] = 200;
-	["Default"] = 50;
+	["Min"] = 50;
+	["Max"] = 500;
+	["Default"] = 150;
 	["Callback"] = function(L_1620_arg0)
 		local L_1621_ = {}
 		L_1621_[2] = L_1620_arg0
@@ -17504,11 +17844,7 @@ walkWater = L_1_[93]["Misc"]:AddToggle({
 		local L_1727_ = {}
 		L_1727_[1] = L_1726_arg0
 		_G["WalkWater_Part"] = L_1727_[1]
-		if _G["WalkWater_Part"] then
-			(game:GetService("Workspace"))["Map"]["WaterBase-Plane"]["Size"] = Vector3["new"](1000, 112, 1000)
-		else
-			(game:GetService("Workspace"))["Map"]["WaterBase-Plane"]["Size"] = Vector3["new"](1000, 80, 1000)
-		end
+		ToggleWalkOnSea(L_1727_[1])
 	end
 })
 iceWalk = L_1_[93]["Misc"]:AddToggle({
@@ -17637,7 +17973,7 @@ function AttackNoCoolDown()
 				"RightHand",
 				"LeftHand"
 			}
-			L_1752_[2] = L_1751_[3]:FindFirstChild(L_1752_[1][math["random"](#L_1752_[1])]) or L_1751_[3]["PrimaryPart"]
+			L_1752_[2] = L_1751_[3]:FindFirstChild(L_1752_[1][math["random"](#L_1752_[1])]) or L_1751_[3]["PrimaryPart"] or L_1751_[3]:FindFirstChild("HumanoidRootPart") or L_1751_[3]:FindFirstChild("Head")
 			if L_1752_[2] then
 				table["insert"](L_1745_[6], {
 					L_1751_[3],

@@ -2278,7 +2278,7 @@ function redzlib:MakeWindow(Configs)
 				CreateTween({DropFrame, "Position", NewPos, 0.1})
 			end
 			
-			local AddNewOptions, GetOptions, AddOption, RemoveOption, Selected do
+			local AddNewOptions, GetOptions, AddOption, RemoveOption, SelectOption, Selected do
 				local Default = type(OpDefault) ~= "table" and {OpDefault} or OpDefault
 				local MultiSelect = DMultiSelect
 				local Options = {}
@@ -2333,7 +2333,7 @@ function redzlib:MakeWindow(Configs)
 					UpdateLabel()
 				end
 				
-				local function Select(Option)
+				SelectOption = function(Option)
 					if MultiSelect then
 						Option.Stats = not Option.Stats
 						Option.LastCB = tick()
@@ -2394,7 +2394,7 @@ function redzlib:MakeWindow(Configs)
 					}), "Text")
 					
 					Button.Activated:Connect(function()
-						Select(Options[Name])
+						SelectOption(Options[Name])
 					end)
 					
 					Options[Name].nodes = {Button, IsSelected, OptioneName}
@@ -2465,16 +2465,19 @@ function redzlib:MakeWindow(Configs)
 				end
 			end
 			function Dropdown:Select(Option)
+				local opts = GetOptions()
 				if type(Option) == "string" then
-					for _,Val in pairs(Options) do
+					for _, Val in pairs(opts) do
 						if Val.Name == Option then
-							Val.Active()
+							SelectOption(Val)
 						end
 					end
 				elseif type(Option) == "number" then
-					for ind,Val in pairs(Options) do
-						if ind == Option then
-							Val.Active()
+					local n = 0
+					for _, Val in pairs(opts) do
+						n += 1
+						if n == Option then
+							SelectOption(Val)
 						end
 					end
 				end
