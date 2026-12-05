@@ -69,6 +69,8 @@ do
 	_G["BringRange"] = tonumber(_G["BringRange"]) or 350
 	_G["SpeedB"] = tonumber(_G["SpeedB"]) or 300
 	_G["MobM"] = tonumber(_G["MobM"]) or 6
+	_G["NearestRange"] = tonumber(_G["NearestRange"]) or 1500
+	if _G["NearestNoBoss"] == nil then _G["NearestNoBoss"] = true end
 	_G["ChooseWP"] = _G["ChooseWP"] or "Melee"
 	SetSpeedBoat = tonumber(SetSpeedBoat) or 300
 	(getgenv())["FarmFlySpeed"] = tonumber((getgenv())["FarmFlySpeed"]) or 320
@@ -388,18 +390,22 @@ L_1_[4]["Kill"] = function(L_21_arg0, L_22_arg1)
 		EquipWeapon(_G["SelectWeapon"])
 		local char_L_24_ = plr["Character"]
 		L_24_[2] = char_L_24_ and char_L_24_:FindFirstChildOfClass("Tool")
-		if not L_24_[2] then return end
-		L_24_[1] = L_24_[2]["ToolTip"]
-	local targetCF_K
-	if L_24_[1] == "Blox Fruit" then
-		targetCF_K = (eRoot["CFrame"] * CFrame["new"](0, 10, 0)) * CFrame["Angles"](0, math["rad"](90), 0)
-	else
-		targetCF_K = (eRoot["CFrame"] * CFrame["new"](0, 30, 0)) * CFrame["Angles"](0, math["rad"](180), 0)
-	end
-	if World3 and (L_23_[1]["Name"] == "Shark" or L_23_[1]["Name"] == "Piranha") and targetCF_K["Y"] < 25 then
-		targetCF_K = CFrame["new"](targetCF_K["X"], 25, targetCF_K["Z"]) * targetCF_K["Rotation"]
-	end
-	_tp(targetCF_K)
+		L_24_[1] = L_24_[2] and L_24_[2]["ToolTip"] or nil
+		local targetCF_K
+		if L_24_[1] == "Blox Fruit" then
+			targetCF_K = (eRoot["CFrame"] * CFrame["new"](0, 10, 0)) * CFrame["Angles"](0, math["rad"](90), 0)
+		else
+			targetCF_K = (eRoot["CFrame"] * CFrame["new"](0, 30, 0)) * CFrame["Angles"](0, math["rad"](180), 0)
+		end
+		if World3 and (L_23_[1]["Name"] == "Shark" or L_23_[1]["Name"] == "Piranha") and targetCF_K["Y"] < 25 then
+			targetCF_K = CFrame["new"](targetCF_K["X"], 25, targetCF_K["Z"]) * targetCF_K["Rotation"]
+		end
+		L_1_["Move"].Status = "Attacking NPC: " .. tostring(L_23_[1]["Name"])
+		_tp(targetCF_K, true)
+		if not L_24_[2] then
+			L_1_["EnsureAnyWeapon"]()
+			return
+		end
 		if RandomCFrame then
 			wait(.5)
 			_tp(L_23_[1]["HumanoidRootPart"]["CFrame"] * CFrame["new"](0, 30, 25))
@@ -432,12 +438,16 @@ L_1_[4]["Kill2"] = function(L_25_arg0, L_26_arg1)
 		EquipWeapon(_G["SelectWeapon"])
 		local char_L_28_ = plr["Character"]
 		L_28_[1] = char_L_28_ and char_L_28_:FindFirstChildOfClass("Tool")
-		if not L_28_[1] then return end
-		L_28_[3] = L_28_[1]["ToolTip"]
+		L_28_[3] = L_28_[1] and L_28_[1]["ToolTip"] or nil
+		L_1_["Move"].Status = "Attacking NPC: " .. tostring(L_27_[1]["Name"])
 		if L_28_[3] == "Blox Fruit" then
-			_tp((L_27_[1]["HumanoidRootPart"]["CFrame"] * CFrame["new"](0, 10, 0)) * CFrame["Angles"](0, math["rad"](90), 0))
+			_tp((eRoot["CFrame"] * CFrame["new"](0, 10, 0)) * CFrame["Angles"](0, math["rad"](90), 0), true)
 		else
-			_tp((L_27_[1]["HumanoidRootPart"]["CFrame"] * CFrame["new"](0, 30, 8)) * CFrame["Angles"](0, math["rad"](180), 0))
+			_tp((eRoot["CFrame"] * CFrame["new"](0, 30, 8)) * CFrame["Angles"](0, math["rad"](180), 0), true)
+		end
+		if not L_28_[1] then
+			L_1_["EnsureAnyWeapon"]()
+			return
 		end
 		if RandomCFrame then
 			wait(.1)
@@ -470,10 +480,11 @@ L_1_[4]["KillSea"] = function(L_29_arg0, L_30_arg1)
 		EquipWeapon(_G["SelectWeapon"])
 		local char_L_32_ = plr["Character"]
 		L_32_[1] = char_L_32_ and char_L_32_:FindFirstChildOfClass("Tool")
-		if not L_32_[1] then return end
-		L_32_[2] = L_32_[1]["ToolTip"]
+		L_32_[2] = L_32_[1] and L_32_[1]["ToolTip"] or nil
+		L_1_["Move"].Status = "Sea target: " .. tostring(L_31_[2]["Name"])
 		if L_32_[2] == "Blox Fruit" then
-			_tp((L_31_[2]["HumanoidRootPart"]["CFrame"] * CFrame["new"](0, 10, 0)) * CFrame["Angles"](0, math["rad"](90), 0))
+			L_1_["Move"].ArriveDist = 10
+			_tp((eRoot["CFrame"] * CFrame["new"](0, 10, 0)) * CFrame["Angles"](0, math["rad"](90), 0), true)
 		else
 			local mv = L_1_["Move"]
 			local ePos = eRoot["Position"]
@@ -486,7 +497,11 @@ L_1_[4]["KillSea"] = function(L_29_arg0, L_30_arg1)
 			local hoverY = mv.IsDodgingTerror and (ePos["Y"] + 90) or (ePos["Y"] + 40)
 			if hoverY < 25 then hoverY = 25 end
 			mv.ArriveDist = 10
-			_tp(CFrame["new"](ePos["X"], hoverY, ePos["Z"]))
+			_tp(CFrame["new"](ePos["X"], hoverY, ePos["Z"]), true)
+		end
+		if not L_32_[1] then
+			L_1_["EnsureAnyWeapon"]()
+			return
 		end
 	end
 end
@@ -1119,8 +1134,18 @@ local NexusMove = {
 	InfiniteJump = false,
 	LastSafeBoatUpdate = 0,
 	LastSimRadius = 0,
+	StreamTimeout = 0.35,
+	BoostLongRange = true,
+	LongRangeSpeed = 600,
+	CancelEpoch = 0,
+	Status = "Idle",
+	StopReason = "Boot",
 	Closed = false,
 	_wasFlying = false,
+	_physicsCapturedChar = nil,
+	_savedCollide = {},
+	_savedAutoRotate = nil,
+	_disabledStates = {},
 	_noclipBoat = nil,
 }
 L_1_["Move"] = NexusMove
@@ -1179,6 +1204,122 @@ function NexusMove:IsFlying()
 	return (not self.Closed) and (self.ActiveTarget ~= nil or self.AutoFlyToSea or self.FlyToBoat or self.ManualFly or self.CFrameWalk)
 end
 
+local FLIGHT_BLOCKED_STATES = {
+	Enum["HumanoidStateType"]["Swimming"],
+	Enum["HumanoidStateType"]["FallingDown"],
+	Enum["HumanoidStateType"]["Ragdoll"],
+	Enum["HumanoidStateType"]["Climbing"],
+}
+
+-- Capture original physics once per character before first flight; restore exactly on stop
+function NexusMove:EnterFlightPhysics(char, hrp, hum, allowSeated)
+	if not char or not hrp then return end
+	if self._physicsCapturedChar ~= char then
+		self:ExitFlightPhysics()
+		self._physicsCapturedChar = char
+		self._savedCollide = {}
+		for _, part in ipairs(char:GetDescendants()) do
+			if part:IsA("BasePart") then
+				self._savedCollide[part] = part["CanCollide"]
+			end
+		end
+		self._savedAutoRotate = hum and hum["AutoRotate"]
+		self._disabledStates = {}
+	end
+	if hum and hum["Health"] > 0 then
+		hum["AutoRotate"] = false
+		hum["PlatformStand"] = false
+		for _, st in ipairs(FLIGHT_BLOCKED_STATES) do
+			if not self._disabledStates[st] then
+				local ok = pcall(function()
+					if hum:GetStateEnabled(st) then hum:SetStateEnabled(st, false) end
+				end)
+				self._disabledStates[st] = true
+			end
+		end
+		local seatedSt = Enum["HumanoidStateType"]["Seated"]
+		if allowSeated then
+			if self._disabledStates[seatedSt] then
+				pcall(function() hum:SetStateEnabled(seatedSt, true) end)
+				self._disabledStates[seatedSt] = nil
+			end
+		elseif not self._disabledStates[seatedSt] then
+			pcall(function() hum:SetStateEnabled(seatedSt, false) end)
+			self._disabledStates[seatedSt] = true
+		end
+	end
+end
+
+function NexusMove:ExitFlightPhysics()
+	local char = self._physicsCapturedChar
+	if not char and next(self._disabledStates) == nil and self._savedAutoRotate == nil then return end
+	self._physicsCapturedChar = nil
+	local saved = self._savedCollide
+	self._savedCollide = {}
+	for part, canC in pairs(saved) do
+		pcall(function() if part and part["Parent"] then part["CanCollide"] = canC end end)
+	end
+	local _, hrp, hum = MoveGetChar()
+	if hum then
+		pcall(function()
+			if self._savedAutoRotate ~= nil then hum["AutoRotate"] = self._savedAutoRotate end
+			hum["PlatformStand"] = false
+			for st in pairs(self._disabledStates) do
+				pcall(function() hum:SetStateEnabled(st, true) end)
+			end
+		end)
+	end
+	self._disabledStates = {}
+	self._savedAutoRotate = nil
+	if hum and hrp and hum["Health"] > 0 and not hum["Sit"] then
+		pcall(function()
+			local st = hum:GetState()
+			if st == Enum["HumanoidStateType"]["Jumping"] or st == Enum["HumanoidStateType"]["Freefall"] or st == Enum["HumanoidStateType"]["Physics"] then
+				hum:ChangeState(Enum["HumanoidStateType"]["GettingUp"])
+			end
+		end)
+	end
+end
+
+function NexusMove:StopFlight(reason)
+	self.ActiveTarget = nil
+	self.OneShot = false
+	self.CancelEpoch += 1
+	self.StopReason = reason or "Stopped"
+	self.Status = "Stopped (" .. tostring(self.StopReason) .. ")"
+	self:ExitFlightPhysics()
+end
+
+function StopMovement()
+	NexusMove.ManualFly = false
+	NexusMove.AutoFlyToSea = false
+	NexusMove.FlyToBoat = false
+	NexusMove.AutoBoatHeight = false
+	NexusMove.SafeBoat = false
+	L_1_[69] = false
+	NexusMove:StopFlight("Manual Stop button")
+end
+
+L_1_["EnsureAnyWeapon"] = function()
+	local char = plr["Character"]
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	local bp = plr:FindFirstChildOfClass("Backpack")
+	if not hum or not bp then return end
+	if _G["SelectWeapon"] and bp:FindFirstChild(_G["SelectWeapon"]) then
+		pcall(function() hum:EquipTool(bp[_G["SelectWeapon"]]) end)
+		return
+	end
+	for _, tip in ipairs({"Melee", "Sword", "Blox Fruit", "Gun"}) do
+		for _, t in ipairs(bp:GetChildren()) do
+			if t:IsA("Tool") and t["ToolTip"] == tip then
+				_G["SelectWeapon"] = t["Name"]
+				pcall(function() hum:EquipTool(t) end)
+				return
+			end
+		end
+	end
+end
+
 -- Pvp-And-Sea flyToPosition: snap Y then step XZ at constant speed (used for boat / sea util)
 function NexusMove:FlyYFirst(targetPosition, dt, speed)
 	local char, hrp = MoveGetChar()
@@ -1204,9 +1345,14 @@ end
 function NexusMove:StepToCFrame(targetCF, dt, speed, arriveDist)
 	local char, hrp, hum = MoveGetChar()
 	if not hrp then return true end
-	if hum and hum["Sit"] then
+	if hum and hum["Health"] <= 0 then return false end
+	self:EnterFlightPhysics(char, hrp, hum, false)
+	-- Pvp-And-Sea: break SeatWeld first and wait 1 frame before moving CFrame,
+	-- otherwise moving HRP in the same frame snaps back to the seat / drags the boat.
+	if hum and (hum["Sit"] or hum["SeatPart"] ~= nil) then
 		hum["Sit"] = false
 		pcall(function() hum:ChangeState(Enum["HumanoidStateType"]["Jumping"]) end)
+		return false
 	end
 	local currentCF = hrp["CFrame"]
 	local currentPos = currentCF["Position"]
@@ -1236,9 +1382,11 @@ end
 function NexusMove:ManualFlyStep(dt)
 	local char, hrp, hum = MoveGetChar()
 	if not hrp or not hum or hum["Health"] <= 0 then return end
-	if hum["Sit"] then
+	self:EnterFlightPhysics(char, hrp, hum, false)
+	if hum["Sit"] or hum["SeatPart"] ~= nil then
 		hum["Sit"] = false
 		pcall(function() hum:ChangeState(Enum["HumanoidStateType"]["Jumping"]) end)
+		return
 	end
 	local moveDir = hum["MoveDirection"]
 	local vertical = 0
@@ -1366,28 +1514,43 @@ L_1_["MoveHeartbeat"] = RunSer["Heartbeat"]:Connect(function(rawDt)
 	NexusMove:PinMagnetMobs()
 
 	if NexusMove.ActiveTarget then
-		getgenv()["OnFarm"] = true
-		if not NexusMove.OneShot and not shouldTween and (os.clock() - NexusMove.LastUpdate > 0.4) then
-			NexusMove.ActiveTarget = nil
+		local now = os.clock()
+		-- Stream targets MUST be refreshed by an active farm loop within StreamTimeout (0.35s).
+		-- Never gated by shouldTween: sticky _G flags from combo loops can no longer keep you flying forever.
+		if (not NexusMove.OneShot) and (now - NexusMove.LastUpdate > (NexusMove.StreamTimeout or 0.35)) then
+			NexusMove:StopFlight("Farm loop stopped refreshing _tp")
 			getgenv()["OnFarm"] = false
 		else
+			getgenv()["OnFarm"] = true
 			local boat, boatPart = NexusMove:FindMyBoat()
 			local seatedInBoat = hum and hum["Sit"] and hum["SeatPart"] and boat and hum["SeatPart"]:IsDescendantOf(boat)
 			if seatedInBoat and boatPart then
+				NexusMove:EnterFlightPhysics(char, hrp, hum, true)
 				NexusMove:StepBoat(boatPart, NexusMove.ActiveTarget, dt)
 			else
 				local speed = tonumber(getgenv()["FarmFlySpeed"]) or 320
+				local distNow = (NexusMove.ActiveTarget["Position"] - hrp["Position"])["Magnitude"]
+				if NexusMove.BoostLongRange and distNow > 2000 then
+					speed = math["max"](speed, tonumber(NexusMove.LongRangeSpeed) or 600)
+				end
+				if NexusMove.OneShot then
+					NexusMove.Status = string.format("One-shot travel (%.0f m left)", distNow)
+				end
 				local arrived = NexusMove:StepToCFrame(NexusMove.ActiveTarget, dt, speed, NexusMove.ArriveDist)
 				if arrived and NexusMove.OneShot then
-					NexusMove.ActiveTarget = nil
-					NexusMove.OneShot = false
-					getgenv()["OnFarm"] = false
+					NexusMove:StopFlight("Arrived at target")
 				end
 			end
 		end
 	elseif NexusMove.AutoFlyToSea then
 		getgenv()["OnFarm"] = true
-		if hum and hum["Sit"] then hum["Sit"] = false end
+		NexusMove:EnterFlightPhysics(char, hrp, hum, false)
+		if hum and (hum["Sit"] or hum["SeatPart"] ~= nil) then
+			hum["Sit"] = false
+			pcall(function() hum:ChangeState(Enum["HumanoidStateType"]["Jumping"]) end)
+			return
+		end
+		NexusMove.Status = "Auto Fly To Sea"
 		local rotation = hrp["CFrame"]["Rotation"]
 		local useY = NexusMove.BoatTargetHeight
 		local pos = hrp["Position"]
@@ -1397,6 +1560,7 @@ L_1_["MoveHeartbeat"] = RunSer["Heartbeat"]:Connect(function(rawDt)
 		hrp["AssemblyLinearVelocity"] = Vector3["zero"]
 	elseif NexusMove.FlyToBoat then
 		getgenv()["OnFarm"] = true
+		NexusMove.Status = "Fly To My Boat"
 		local _, boatPart = NexusMove:FindMyBoat()
 		local targetPos = boatPart and (boatPart["Position"] + Vector3["new"](0, 10, 0)) or NexusMove.WaitingPosition
 		if boatPart and (hrp["Position"] - targetPos)["Magnitude"] < 5 then
@@ -1406,6 +1570,7 @@ L_1_["MoveHeartbeat"] = RunSer["Heartbeat"]:Connect(function(rawDt)
 			NexusMove:StepToCFrame(CFrame["new"](targetPos), dt, tonumber(getgenv()["FarmFlySpeed"]) or 320, 4)
 		end
 	elseif NexusMove.ManualFly then
+		NexusMove.Status = "Manual Fly (joystick)"
 		NexusMove:ManualFlyStep(dt)
 		getgenv()["OnFarm"] = false
 	else
@@ -1420,17 +1585,19 @@ L_1_["MoveStepped"] = RunSer["Stepped"]:Connect(function()
 	if not char or not hrp then return end
 	local active = NexusMove:IsFlying()
 	if active then
+		NexusMove:EnterFlightPhysics(char, hrp, hum, hum ~= nil and hum["Sit"] == true)
 		for _, part in ipairs(char:GetDescendants()) do
 			if part:IsA("BasePart") and part["CanCollide"] then
+				if NexusMove._savedCollide[part] == nil then
+					NexusMove._savedCollide[part] = true
+				end
 				part["CanCollide"] = false
 			end
 		end
 		NexusMove._wasFlying = true
 	elseif NexusMove._wasFlying then
 		NexusMove._wasFlying = false
-		if hum and hum["Health"] > 0 then
-			hrp["CanCollide"] = true
-		end
+		NexusMove:ExitFlightPhysics()
 	end
 
 	if NexusMove.WalkOnSea then
@@ -1464,8 +1631,11 @@ task["spawn"](function()
 		shouldTween = farm
 		if not farm then
 			if wasFarm then
-				if not NexusMove.OneShot then NexusMove.ActiveTarget = nil end
 				table["clear"](L_1_["MagnetTargets"])
+				-- If no farm loop refreshed _tp recently, stop stream flight immediately (even if OneShot was misclassified)
+				if NexusMove.ActiveTarget and (os.clock() - NexusMove.LastUpdate > 0.2) then
+					NexusMove:StopFlight("All farm flags off")
+				end
 				local char, hrp = MoveGetChar()
 				if char then
 					local hl = char:FindFirstChild("highlight")
@@ -1481,21 +1651,31 @@ task["spawn"](function()
 end)
 
 -- Public movement API used across the whole hub
-_tp = function(cf)
+-- _tp(cf, continuous):
+--   continuous == true  -> farm stream (must be refreshed every <0.35s or flight stops)
+--   continuous == false -> one-shot travel (flies until arrival or StopMovement)
+--   continuous == nil   -> auto-detect from call cadence: repeated calls <0.5s apart = stream;
+--                          a single call after >0.8s idle = one-shot (even if a stale _G flag is stuck true)
+_tp = function(cf, continuous)
 	if typeof(cf) ~= "CFrame" or NexusMove.Closed then return end
 	local char, hrp = MoveGetChar()
 	if not hrp then return end
-	local farm = IsAnyFarmFlagOn()
-	shouldTween = farm
+	local now = os.clock()
+	local gap = now - (NexusMove.LastUpdate or 0)
+	local wasActive = NexusMove.ActiveTarget ~= nil
+	if continuous == nil then
+		continuous = (wasActive and gap < 0.5) and true or false
+	end
 	NexusMove.ActiveTarget = cf
-	NexusMove.LastUpdate = os.clock()
-	NexusMove.OneShot = not farm
+	NexusMove.LastUpdate = now
+	NexusMove.OneShot = not continuous
 end
 topos = function(cf) return _tp(cf) end
-tween = function(cf) return _tp(cf) end
+tween = function(cf, continuous) return _tp(cf, continuous) end
 TeleportToTarget = function(cf) return _tp(cf) end
 notween = function(cf)
 	if typeof(cf) ~= "CFrame" then return end
+	NexusMove:StopFlight("Instant notween")
 	local char, hrp = MoveGetChar()
 	if hrp then
 		hrp["CFrame"] = cf
@@ -1503,34 +1683,57 @@ notween = function(cf)
 	end
 end
 StopTween = function(state)
-	shouldTween = not not state
 	if not state then
-		NexusMove.ActiveTarget = nil
-		NexusMove.OneShot = false
+		NexusMove:StopFlight("StopTween(false)")
 	end
 end
 
--- Blocking fly helper for quest NPCs / fixed waypoints (replaces broken _tp + fixed wait(2))
-FlyToAndWait = function(cf, stopDist, maxTime)
-	if typeof(cf) ~= "CFrame" then return false end
+-- Blocking fly helper for quest NPCs / fixed waypoints.
+-- Aborts within 0.05s when shouldContinue() becomes false OR StopMovement/StopTween bumps CancelEpoch.
+FlyToAndWait = function(cf, stopDist, maxTime, shouldContinue)
+	if typeof(cf) ~= "CFrame" then
+		NexusMove.Status = "FlyToAndWait: missing target CFrame"
+		return false
+	end
 	stopDist = tonumber(stopDist) or 8
 	local start = os.clock()
+	local myEpoch = NexusMove.CancelEpoch
 	local _, hrp = MoveGetChar()
 	if not hrp then return false end
 	local dist = (hrp["Position"] - cf["Position"])["Magnitude"]
-	local limit = tonumber(maxTime) or math["clamp"](dist / 250 + 3, 4, 45)
+	local estSpeed = NexusMove.BoostLongRange and math["max"](tonumber(getgenv()["FarmFlySpeed"]) or 320, tonumber(NexusMove.LongRangeSpeed) or 600) or (tonumber(getgenv()["FarmFlySpeed"]) or 320)
+	local limit = tonumber(maxTime) or math["clamp"](dist / estSpeed + 8, 5, 120)
+	-- Never cap long inter-island travel at 35s if distance needs more; allow up to 120s.
+	if tonumber(maxTime) and (dist / estSpeed + 5) > limit then
+		limit = math["min"](dist / estSpeed + 10, 120)
+	end
+	NexusMove.ArriveDist = 2.5
 	while os.clock() - start < limit do
-		if NexusMove.Closed or not IsAnyFarmFlagOn() then return false end
+		if NexusMove.Closed or NexusMove.CancelEpoch ~= myEpoch then return false end
+		if shouldContinue and not shouldContinue() then
+			if NexusMove.ActiveTarget == cf then NexusMove:StopFlight("Toggle turned off during FlyToAndWait") end
+			return false
+		end
+		if not shouldContinue and not IsAnyFarmFlagOn() then
+			if NexusMove.ActiveTarget == cf then NexusMove:StopFlight("No farm flag during FlyToAndWait") end
+			return false
+		end
 		local c, root = MoveGetChar()
 		if not root then return false end
-		if (root["Position"] - cf["Position"])["Magnitude"] <= stopDist then
-			if NexusMove.ActiveTarget == cf then NexusMove.ActiveTarget = nil end
+		local rem = (root["Position"] - cf["Position"])["Magnitude"]
+		NexusMove.Status = string.format("Flying to waypoint (%.0f m left)", rem)
+		if rem <= stopDist then
+			if NexusMove.ActiveTarget == cf then
+				NexusMove.ActiveTarget = nil
+				NexusMove.OneShot = false
+			end
 			root["AssemblyLinearVelocity"] = Vector3["zero"]
 			return true
 		end
-		_tp(cf)
-		task["wait"](0.1)
+		_tp(cf, true)
+		task["wait"](0.05)
 	end
+	NexusMove.Status = "FlyToAndWait timed out"
 	return false
 end
 
@@ -1550,9 +1753,10 @@ ToggleCFrameWalk = function(state)
 	end
 	pcall(function() RunSer:UnbindFromRenderStep("NexusCFrameWalk") end)
 	RunSer:BindToRenderStep("NexusCFrameWalk", Enum["RenderPriority"]["Camera"]["Value"] - 1, function(rawDt)
-		if not NexusMove.CFrameWalk or NexusMove:IsFlying() then return end
+		if not NexusMove.CFrameWalk or NexusMove.ActiveTarget or NexusMove.AutoFlyToSea or NexusMove.FlyToBoat or NexusMove.ManualFly then return end
 		local dt = math["min"](tonumber(rawDt) or 0.016, 0.1)
 		local char, hrp, hum = MoveGetChar()
+		if hrp and hum then NexusMove:EnterFlightPhysics(char, hrp, hum, false) end
 		if hrp and hum and not hum["Sit"] and hum["MoveDirection"]["Magnitude"] > 0 then
 			local moveDir = hum["MoveDirection"]
 			local flatDir = Vector3["new"](moveDir["X"], 0, moveDir["Z"])
@@ -1602,8 +1806,8 @@ function BTP(L_164_arg0)
 end
 
 function ShutdownMovement()
+	NexusMove:StopFlight("ShutdownMovement")
 	NexusMove.Closed = true
-	NexusMove.ActiveTarget = nil
 	NexusMove.ManualFly = false
 	NexusMove.AutoFlyToSea = false
 	NexusMove.FlyToBoat = false
@@ -2526,7 +2730,7 @@ QuestCheck = function()
 			NameMon = "High Disciple"
 			PosQ = CFrame["new"](9636.52441, -1992.19507, 9609.52832)
 			PosM = CFrame["new"](9828.087890625, -1940.9089355469, 9693.0634765625)
-		elseif L_172_[2] >= 2725 and L_172_[2] <= 2800 then
+		elseif L_172_[2] >= 2725 then
 			Mon = "Grand Devotee"
 			Qdata = 2
 			Qname = "SubmergedQuest3"
@@ -2765,6 +2969,38 @@ Window = RedzLib:MakeWindow({
 })
 L_1_[38] = Window
 
+do
+	local _origMakeTab = Window.MakeTab
+	Window.MakeTab = function(self, ...)
+		local tab = _origMakeTab(self, ...)
+		if type(tab) == "table" and type(tab.AddToggle) == "function" and not tab.__nexusStopHook then
+			tab.__nexusStopHook = true
+			local _origAddToggle = tab.AddToggle
+			tab.AddToggle = function(tSelf, cfg)
+				if type(cfg) == "table" then
+					local userCb = cfg.Callback or cfg[6]
+					cfg.Callback = function(val, ...)
+						if userCb then userCb(val, ...) end
+						if val == false then
+							local mv = L_1_["Move"]
+							if mv and not mv.Closed then
+								if not mv.IsAnyFarmFlagOn() then
+									if mv.ActiveTarget then mv:StopFlight("Toggle OFF (no farm active)") end
+									table["clear"](L_1_["MagnetTargets"])
+								elseif mv.ActiveTarget then
+									mv.OneShot = false
+								end
+							end
+						end
+					end
+				end
+				return _origAddToggle(tSelf, cfg)
+			end
+		end
+		return tab
+	end
+end
+
 Settings = {
 	UIHidden = false,
 	LogoX = 0.1,
@@ -2960,6 +3196,7 @@ pcall(function()
 		SaveSettings = SaveSettings,
 		Move = L_1_["Move"],
 		FlyToAndWait = FlyToAndWait,
+		StopMovement = StopMovement,
 	}
 end)
 -- =================== END REDZ UI & NEXUS STELLA LOGO ===================
@@ -3479,7 +3716,8 @@ task["spawn"](function()
 					local L_230_ = {}
 					L_1_[133] = true
 					L_230_[1] = CFrame["new"](-16269.7041, 25.2288494, 1373.65955, .997390985, 1.47309942e-09, -0.0721890926, -4.00651912e-09, .99999994, -2.51183763e-09, .0721890852, 5.75363091e-10, .997390926)
-					if not FlyToAndWait(L_230_[1], 8, 45) or not _G["Level"] then
+					L_1_["Move"].Status = "Farm Level: flying to Submarine NPC"
+					if not FlyToAndWait(L_230_[1], 8, nil, function() return _G["Level"] end) or not _G["Level"] then
 						L_1_[133] = false
 						return
 					end
@@ -3520,7 +3758,8 @@ task["spawn"](function()
 					if not L_229_[1]["Visible"] then
 						local L_233_ = {}
 						L_233_[2] = (QuestNeta())[6]
-					if FlyToAndWait(L_233_[2], 8, 35) and _G["Level"] then
+					L_1_["Move"].Status = "Farm Level: flying to Quest NPC"
+					if FlyToAndWait(L_233_[2], 8, nil, function() return _G["Level"] end) and _G["Level"] then
 							pcall(function()
 								replicated["Remotes"]["CommF_"]:InvokeServer("StartQuest", (QuestNeta())[3], (QuestNeta())[2])
 							end)
@@ -3550,7 +3789,13 @@ task["spawn"](function()
 						until not _G["Level"] or not L_237_[1]["Parent"] or L_237_[1]["Humanoid"]["Health"] <= 0 or not L_229_[1]["Visible"]
 					end
 						if not L_234_[2] then
-							_tp((QuestNeta())[4])
+							local pm = (QuestNeta())[4]
+							if pm then
+								L_1_["Move"].Status = "Farm Level: waiting mob spawn at PosM"
+								_tp(pm, true)
+							else
+								L_1_["Move"].Status = "Farm Level: no quest data for Lv " .. tostring(L_229_[7])
+							end
 						end
 					end
 				end
@@ -3562,33 +3807,73 @@ task["spawn"](function()
 	end
 end)
 ClosetMons = L_1_[93]["Main"]:AddToggle({
-	["Name"] = "Auto Farm Nearest";
-	["Description"] = "",
+	["Name"] = "Auto Farm Nearest",
+	["Description"] = "Attacks the closest alive NPC to your character (sorted by real distance)",
 	["Default"] = false,
-	["Callback"] = function(L_238_arg0)
-		local L_239_ = {}
-		L_239_[2] = L_238_arg0
-		_G["AutoFarmNear"] = L_239_[2]
+	["Callback"] = function(v)
+		_G["AutoFarmNear"] = v
+		if not v then L_1_["NearestTarget"] = nil end
 	end
 })
-spawn(function()
-	while wait() do
-		pcall(function()
-			if _G["AutoFarmNear"] then
-				for L_240_forvar0, L_241_forvar1 in pairs(workspace["Enemies"]:GetChildren()) do
-					local L_242_ = {}
-					L_242_[3], L_242_[1] = L_240_forvar0, L_241_forvar1
-					if L_242_[1]:FindFirstChild("Humanoid") or L_242_[1]:FindFirstChild("HumanoidRootPart") then
-						if L_242_[1]["Humanoid"]["Health"] > 0 then
-							repeat
-								wait()
-								L_1_[4]["Kill"](L_242_[1], _G["AutoFarmNear"])
-							until not _G["AutoFarmNear"] or not L_242_[1]["Parent"] or L_242_[1]["Humanoid"]["Health"] <= 0
-						end
+L_1_[93]["Main"]:AddToggle({
+	["Name"] = "Nearest: Ignore Bosses",
+	["Default"] = true,
+	["Callback"] = function(v) _G["NearestNoBoss"] = v end
+})
+L_1_[93]["Main"]:AddSlider({
+	["Name"] = "Nearest Max Range (studs)",
+	["Min"] = 200, ["Max"] = 10000, ["Default"] = 1500,
+	["Callback"] = function(v) _G["NearestRange"] = tonumber(v) or 1500 end
+})
+task["spawn"](function()
+	local seaNames = {
+		Shark = true, Terrorshark = true, Piranha = true, ["Sea Beast"] = true, Leviathan = true,
+		FishBoat = true, PirateBrigade = true, PirateGrandBrigade = true, GhostShip = true,
+	}
+	local nearestBossSet = { Diablo = true, Deandre = true, Urban = true }
+	for _, bn in ipairs(BossList or {}) do nearestBossSet[bn] = true end
+	local function isValidNearest(m, myPos, maxR)
+		if not m or not m["Parent"] or not m:IsA("Model") then return false end
+		if m:GetAttribute("IsBoat") or seaNames[m["Name"]] then return false end
+		if _G["NearestNoBoss"] and nearestBossSet[m["Name"]] then return false end
+		local h = m:FindFirstChildOfClass("Humanoid") or m:FindFirstChild("Humanoid")
+		local r = m:FindFirstChild("HumanoidRootPart")
+		if not h or not r or h["Health"] <= 0 then return false end
+		return (r["Position"] - myPos)["Magnitude"] <= maxR
+	end
+	while task["wait"](0.15) do
+		if not _G["AutoFarmNear"] then
+			L_1_["NearestTarget"] = nil
+		else
+			pcall(function()
+				local char = plr["Character"]
+				local hrp = char and char:FindFirstChild("HumanoidRootPart")
+				if not hrp then return end
+				local myPos = hrp["Position"]
+				local maxR = tonumber(_G["NearestRange"]) or 1500
+				local best, bestD = nil, math["huge"]
+				for _, m in ipairs(workspace["Enemies"]:GetChildren()) do
+					if isValidNearest(m, myPos, maxR) then
+						local d = (m["HumanoidRootPart"]["Position"] - myPos)["Magnitude"]
+						if d < bestD then bestD, best = d, m end
 					end
 				end
-			end
-		end)
+				local cur = L_1_["NearestTarget"]
+				if cur and isValidNearest(cur, myPos, maxR) then
+					local curD = (cur["HumanoidRootPart"]["Position"] - myPos)["Magnitude"]
+					if best and best ~= cur and (bestD + 75) < curD then cur = best end
+				else
+					cur = best
+				end
+				L_1_["NearestTarget"] = cur
+				if cur then
+					PosMonName = cur["Name"]
+					L_1_[4]["Kill"](cur, _G["AutoFarmNear"])
+				else
+					L_1_["Move"].Status = "Nearest: no valid NPC within " .. tostring(maxR) .. " studs"
+				end
+			end)
+		end
 	end
 end)
 FactoryRaids = L_1_[93]["Main"]:AddToggle({
@@ -6773,7 +7058,7 @@ FarmBoss = L_1_[93]["Main"]:AddToggle({
 								L_1_[18]["Remotes"]["CommF_"]:InvokeServer("AbandonQuest")
 							end
 							if L_1_[136]["PlayerGui"]["Main"]["Quest"]["Visible"] == false then
-							if (Root["Position"] - (QuestBeta())[5]["Position"])["Magnitude"] <= 5 or FlyToAndWait((QuestBeta())[5], 5, 35) then
+							if (Root["Position"] - (QuestBeta())[5]["Position"])["Magnitude"] <= 5 or FlyToAndWait((QuestBeta())[5], 5, nil, function() return _G["FarmBoss"] end) then
 									L_1_[18]["Remotes"]["CommF_"]:InvokeServer("StartQuest", (QuestBeta())[3], (QuestBeta())[2])
 								end
 							elseif L_1_[136]["PlayerGui"]["Main"]["Quest"]["Visible"] == true then
@@ -7182,10 +7467,46 @@ Initialize = L_1_[93]["Settings"]:AddToggle({
 	end
 })
 L_1_[93]["Settings"]:AddSection({ "Movement (Pvp-And-Sea)" })
+MoveStatusPara = L_1_[93]["Settings"]:AddParagraph({
+	["Title"] = "Movement Status",
+	["Content"] = "Idle"
+})
+task["spawn"](function()
+	while not L_1_["Move"].Closed do
+		local mv = L_1_["Move"]
+		local mode = mv:IsFlying() and "FLYING" or "IDLE"
+		local tgt = "none"
+		if mv.ActiveTarget then
+			local p = mv.ActiveTarget["Position"]
+			local _, r = pcall(function()
+				local h = plr["Character"] and plr["Character"]:FindFirstChild("HumanoidRootPart")
+				return h and (h["Position"] - p)["Magnitude"] or 0
+			end)
+			tgt = string.format("(%.0f, %.0f, %.0f) rem=%s m [%s]", p["X"], p["Y"], p["Z"], tostring(type(r) == "number" and math.floor(r) or "?"), mv.OneShot and "one-shot" or "stream")
+		end
+		pcall(function()
+			MoveStatusPara:SetDesc(mode .. " | " .. tostring(mv.Status) .. "\nTarget: " .. tgt .. " | Last stop: " .. tostring(mv.StopReason))
+		end)
+		task["wait"](0.25)
+	end
+end)
+L_1_[93]["Settings"]:AddButton({
+	["Name"] = "Stop All Fly / Tween NOW",
+	["Callback"] = function() StopMovement() end
+})
 L_1_[93]["Settings"]:AddSlider({
 	["Name"] = "Farm Fly Speed",
 	["Min"] = 100, ["Max"] = 600, ["Default"] = 320,
 	["Callback"] = function(v) (getgenv())["FarmFlySpeed"] = tonumber(v) or 320 end
+})
+L_1_[93]["Settings"]:AddToggle({
+	["Name"] = "Boost Long-Range Travel (>2000m)", ["Default"] = true,
+	["Callback"] = function(v) L_1_["Move"].BoostLongRange = v end
+})
+L_1_[93]["Settings"]:AddSlider({
+	["Name"] = "Long-Range Fly Speed",
+	["Min"] = 320, ["Max"] = 1200, ["Default"] = 600,
+	["Callback"] = function(v) L_1_["Move"].LongRangeSpeed = tonumber(v) or 600 end
 })
 L_1_[93]["Settings"]:AddToggle({
 	["Name"] = "CFrame Walk", ["Default"] = false,
@@ -16567,11 +16888,11 @@ L_1_[102] = function(state)
 	if mv then
 		mv.ManualFly = L_1_[69]
 		if not L_1_[69] then
-			local char = plr["Character"]
-			local hum = char and char:FindFirstChildOfClass("Humanoid")
-			local hrp = char and char:FindFirstChild("HumanoidRootPart")
-			if hum then hum["PlatformStand"] = false end
-			if hrp and not mv:IsFlying() then hrp["CanCollide"] = true end
+			if not mv:IsFlying() then
+				mv:StopFlight("Manual Fly toggled off")
+			else
+				mv.Status = "Manual Fly off (auto-flight still active)"
+			end
 		end
 	end
 end

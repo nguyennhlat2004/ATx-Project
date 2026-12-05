@@ -39,6 +39,24 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/nguyennhlat2004/ATx-P
   - Fixed `Check_Eye()` decompiler typo (`R_[3]` → `L_530_[3]`, crashed `EyeStatus` loop every second) and nil-safe `GetWP` / `CakePrinceSpawner`.
   - `RedzLib.OnClose` → `ShutdownMovement()` disconnects `MoveHeartbeat`, `MoveStepped`, `InfJumpConn`, `ShipSpeedConn`, `NexusCFrameWalk`, and destroys `NexusSeaWalkPart`.
 
+
+## v3.1 — Deterministic Stop, True-Nearest Farm & Farm Level Reliability
+
+- **Turning toggles OFF always stops flight:**
+  - Global `Tab:AddToggle` OFF hook: when no farm flag remains active, calls `NexusMove:StopFlight()` **immediately** (0s); otherwise converts any target to stream mode so it must be refreshed within **0.35s**.
+  - Stream targets (`_tp(cf, true)`) expire purely on `_tp` refresh cadence — **never gated by `shouldTween`**, so leaked `_G` flags from combo loops (`SailBoats`, `Raiding`, `Prehis_Find`, ...) can no longer keep the character flying/hovering forever.
+  - One-shot TP (`topos` / single `_tp` from idle) still flies all the way to its destination, and `StopMovement()` / **Settings → Stop All Fly / Tween NOW** cancels it instantly.
+  - `FlyToAndWait(cf, stopDist, maxTime, shouldContinue)` takes the owning toggle's predicate (`_G.Level`, `_G.FarmBoss`, ...) and aborts within **≤0.05s** when toggled off (previously blocked up to 35–45s).
+  - `EnterFlightPhysics` / `ExitFlightPhysics` save & restore exact per-part `CanCollide`, `Humanoid.AutoRotate`, and disabled `HumanoidStateType`s (`Swimming`, `FallingDown`, `Ragdoll`, `Climbing`, `Seated`), returning control to gravity cleanly on stop.
+- **Auto Farm Nearest rewritten:** sorts `workspace.Enemies` by **real 3D distance to your HRP** (old code used unsorted `pairs()` order and crashed on boat models lacking `Humanoid`), skips sea events/boats, adds **Nearest: Ignore Bosses** (default ON, uses `BossList` + Elite bosses) and **Nearest Max Range** (default `1500` studs), and re-evaluates every `0.15s` with `75`-stud hysteresis instead of locking onto the first model until death.
+- **Farm Level fly fixes:**
+  - `Kill` / `Kill2` / `KillSea` now set the hover `_tp` target **before** checking for an equipped `Tool` (previously returned early and never flew when no weapon was equipped), with `EnsureAnyWeapon()` fallback (Melee → Sword → Blox Fruit → Gun).
+  - Seated characters break `SeatWeld` on frame 1 **without** moving CFrame (matching `Pvp-And-Sea`), preventing seat snap-back that blocked takeoff; flight begins on frame 2.
+  - Long inter-island travel (>2000m) boosts to **Long-Range Fly Speed** (default `600`, toggleable) and `FlyToAndWait` auto-sizes its timeout from distance (up to `120s`, no hard 35s cutoff).
+  - `QuestCheck` Lv `>= 2725` has no upper 2800 cap.
+  - Fixed `CFrameWalk` render-step self-blocking (`IsFlying()` included `CFrameWalk`, so it returned immediately every frame).
+  - Live **Settings → Movement Status** paragraph shows `FLYING`/`IDLE`, current action, target CFrame + remaining meters, `[stream]`/`[one-shot]`, and last stop reason.
+
 ## Files
 
 - `../NexusStella.lua` — main hub (58 prior verified source patches + v3 movement/sea/farm patches).
@@ -55,6 +73,6 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/nguyennhlat2004/ATx-P
 - `luau-compile --null`: clean on both `NexusStella.lua` and `NexusStella/RedzUI.lua`.
 - `luau-analyze`: zero analyzer diagnostics referencing any v3 movement/farm/sea symbols.
 - Headless Roblox/executor mock runtime (virtual-clock scheduler where `task.wait()` resumes with elapsed `dt` so all background `while task.wait(...)` loops actually execute, plus synced `BasePart.Position`/`CFrame` and pure-rotation `CFrame.Rotation`):
-  - **86/86** assertions passed on vendored Redz (`EXIT=0`).
-  - **77/77** assertions passed on official Redz fallback (`EXIT=0`).
-  - Covers mobile `Touch` drag (logo + window), Heartbeat flight distance/snap, farm-flag start/stop, zero player `Highlight`, `FlyToAndWait`, Manual Fly, Walk on Sea, `EquipWeapon` → `Kill` → 30-stud hover, `LockedMobs`, `BringEnemy`/`PinMagnetMobs`, Terrorshark dive-dodge, `Enum.KeyCode` coercion, own-boat isolation/seated drive/`AutoBoatHeight`, and full `OnClose` disconnection for clean re-execution.
+  - **102/102** assertions passed on vendored Redz (`EXIT=0`).
+  - **93/93** assertions passed on official Redz fallback (`EXIT=0`).
+  - Covers mobile `Touch` drag (logo + window), Heartbeat flight distance/snap, farm-flag start/stop, zero player `Highlight`, `FlyToAndWait`, Manual Fly, Walk on Sea, `EquipWeapon` → `Kill` → 30-stud hover, `LockedMobs`, `BringEnemy`/`PinMagnetMobs`, Terrorshark dive-dodge, `Enum.KeyCode` coercion, own-boat isolation/seated drive/`AutoBoatHeight`, sticky-flag stream timeout, instant UI toggle-off stop, one-shot continuation + cancel, `FlyToAndWait` predicate abort, weaponless `Kill` flight, seated frame-1 unsit, true-nearest NPC selection over far bosses/sharks, `CFrameWalk` movement, and full `OnClose` disconnection for clean re-execution.
