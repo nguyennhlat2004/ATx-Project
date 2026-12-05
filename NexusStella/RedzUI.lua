@@ -1175,38 +1175,67 @@ local function CreateTween(Configs)
 end
 
 local function MakeDrag(Instance)
-	task.spawn(function()
-		SetProps(Instance, {
-			Active = true,
-			AutoButtonColor = false
-		})
-		
-		local DragStart, StartPos, InputOn
-		
-		local function Update(Input)
-			local delta = Input.Position - DragStart
-			local Position = UDim2.new(StartPos.X.Scale, StartPos.X.Offset + delta.X / UIScale, StartPos.Y.Scale, StartPos.Y.Offset + delta.Y / UIScale)
-			-- Instance.Position = Position
-			CreateTween({Instance, "Position", Position, 0.35})
-		end
-		
-		Instance.MouseButton1Down:Connect(function()
-			InputOn = true
-		end)
-		
-		Instance.InputBegan:Connect(function(Input)
-			if Input.UserInputType == Enum.UserInputType.MouseButton1 or Input.UserInputType == Enum.UserInputType.Touch then
-				StartPos = Instance.Position
-				DragStart = Input.Position
-				
-				while UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) do RunService.Heartbeat:Wait()
-					if InputOn then
-						Update(Input)
-					end
+	SetProps(Instance, {
+		Active = true
+	})
+	if Instance:IsA("GuiButton") then
+		SetProps(Instance, { AutoButtonColor = false })
+	end
+
+	-- [Nexus Stella] Mouse + Touch drag using live InputChanged (upstream used
+	-- Frame.MouseButton1Down + IsMouseButtonPressed, which broke on Frames & mobile).
+	local Dragging, DragInput, DragStart, StartPos = false, nil, nil, nil
+	local Threshold = Instance:IsA("GuiButton") and 6 or 12
+
+	local function Update(Input)
+		local delta = Input.Position - DragStart
+		Instance.Position = UDim2.new(
+			StartPos.X.Scale, StartPos.X.Offset + delta.X / UIScale,
+			StartPos.Y.Scale, StartPos.Y.Offset + delta.Y / UIScale
+		)
+	end
+
+	Instance.InputBegan:Connect(function(Input)
+		if Input.UserInputType == Enum.UserInputType.MouseButton1 or Input.UserInputType == Enum.UserInputType.Touch then
+			StartPos = Instance.Position
+			DragStart = Input.Position
+			Dragging = false
+			DragInput = nil
+			Input.Changed:Connect(function()
+				if Input.UserInputState == Enum.UserInputState.End then
+					Dragging = false
+					DragInput = nil
 				end
-				InputOn = false
+			end)
+		end
+	end)
+
+	Instance.InputChanged:Connect(function(Input)
+		if Input.UserInputType == Enum.UserInputType.MouseMovement or Input.UserInputType == Enum.UserInputType.Touch then
+			DragInput = Input
+		end
+	end)
+
+	local moveConn
+	moveConn = UserInputService.InputChanged:Connect(function(Input)
+		if DragStart and Input == DragInput then
+			local delta = Input.Position - DragStart
+			if not Dragging and (math.abs(delta.X) + math.abs(delta.Y)) >= Threshold then
+				Dragging = true
 			end
-		end)
+			if Dragging then
+				Update(Input)
+			end
+		end
+	end)
+
+	Instance.AncestryChanged:Connect(function(_, parent)
+		if not parent and moveConn then
+			moveConn:Disconnect()
+			moveConn = nil
+			Dragging = false
+			DragStart = nil
+		end
 	end)
 	return Instance
 end
