@@ -993,21 +993,94 @@ GetIn = function(L_118_arg0)
 	end
 	return false
 end
-GetM = function(L_123_arg0)
-	local L_124_ = {}
-	L_124_[1] = L_123_arg0
-	for L_125_forvar0, L_126_forvar1 in pairs(replicated["Remotes"]["CommF_"]:InvokeServer("getInventory")) do
-		local L_127_ = {}
-		L_127_[2], L_127_[3] = L_125_forvar0, L_126_forvar1
-		if type(L_127_[3]) == "table" then
-			if L_127_[3]["Type"] == "Material" then
-				if L_127_[3]["Name"] == L_124_[1] then
-					return L_127_[3]["Count"]
-				end
+GetM = function(itemName)
+	if not itemName then return 0 end
+	local ok, inv = pcall(function()
+		return replicated["Remotes"]["CommF_"]:InvokeServer("getInventory")
+	end)
+	if not ok or type(inv) ~= "table" then return 0 end
+	local want = tostring(itemName)
+	local alias = (want == "Bone") and "Bones" or ((want == "Bones") and "Bone" or nil)
+	local fallback = nil
+	for _, item in pairs(inv) do
+		if type(item) == "table" then
+			local nm = item["Name"]
+			if nm == want or (alias ~= nil and nm == alias) then
+				local cnt = tonumber(item["Count"]) or 0
+				if item["Type"] == "Material" then return cnt end
+				if fallback == nil then fallback = cnt end
 			end
 		end
 	end
-	return 0
+	return fallback or 0
+end
+
+GetBoneCount = function()
+	local okInv, inv = pcall(function()
+		return replicated["Remotes"]["CommF_"]:InvokeServer("getInventory")
+	end)
+	if okInv and type(inv) == "table" then
+		for _, item in pairs(inv) do
+			if type(item) == "table" and (item["Name"] == "Bones" or item["Name"] == "Bone") and item["Count"] ~= nil then
+				local cnt = tonumber(item["Count"]) or 0
+				L_1_["_lastBoneCount"] = cnt
+				return cnt
+			end
+		end
+		L_1_["_lastBoneCount"] = 0
+		return 0
+	end
+	-- getInventory temporarily failed: never confuse Death King ("Bones","Check") roll count (1/0) with Bones.
+	local okChk, res = pcall(function()
+		return replicated["Remotes"]["CommF_"]:InvokeServer("Bones", "Check")
+	end)
+	if okChk and type(res) == "string" and string.find(string.lower(res), "bone", 1, true) then
+		local digits = string.match(res, "(%d+)")
+		if digits then return tonumber(digits) or (L_1_["_lastBoneCount"] or 0) end
+	end
+	return L_1_["_lastBoneCount"] or 0
+end
+
+FindRaidTimer = function()
+	local pg = plr:FindFirstChild("PlayerGui")
+	local main = pg and pg:FindFirstChild("Main")
+	if not main then return nil end
+	local top = main:FindFirstChild("TopHUDList")
+	return (top and top:FindFirstChild("RaidTimer"))
+		or main:FindFirstChild("RaidTimer")
+		or main:FindFirstChild("Timer")
+end
+
+GetRaidIslands = function()
+	local wo = workspace:FindFirstChild("_WorldOrigin")
+	local loc = wo and wo:FindFirstChild("Locations")
+	local out = {}
+	if loc then
+		for i = 1, 5 do
+			local inst = loc:FindFirstChild("Island " .. i)
+			if inst then
+				local pos = (typeof(inst) == "Vector3" and inst) or (inst:IsA("BasePart") and inst["Position"]) or (typeof(inst["CFrame"]) == "CFrame" and inst["CFrame"]["Position"]) or nil
+				table.insert(out, { idx = i, name = "Island " .. i, inst = inst, pos = pos })
+			end
+		end
+	end
+	return out
+end
+
+IsRaidActive = function()
+	local ok, res = pcall(function()
+		local t = FindRaidTimer()
+		if t then return t["Visible"] == true end
+		local char = plr["Character"]
+		local hrp = char and char:FindFirstChild("HumanoidRootPart")
+		if hrp then
+			for _, isl in ipairs(GetRaidIslands()) do
+				if isl.pos and (hrp["Position"] - isl.pos)["Magnitude"] <= 1500 then return true end
+			end
+		end
+		return false
+	end)
+	return (ok and res) and true or false
 end
 GetWP = function(L_128_arg0)
 	local L_129_ = {}
@@ -3197,6 +3270,8 @@ pcall(function()
 		Move = L_1_["Move"],
 		FlyToAndWait = FlyToAndWait,
 		StopMovement = StopMovement,
+		GetBoneCount = GetBoneCount,
+		IsRaidActive = IsRaidActive,
 	}
 end)
 -- =================== END REDZ UI & NEXUS STELLA LOGO ===================
@@ -3559,9 +3634,11 @@ StatusBone = L_1_[93]["Info"]:AddParagraph({
 	["Title"] = "Bone";
 	["Content"] = ""
 })
-spawn(function()
-	while wait(1) do
-		StatusBone:SetDesc("You Have: " .. (tostring((game:GetService("ReplicatedStorage"))["Remotes"]["CommF_"]:InvokeServer("Bones", "Check")) .. " Bones"))
+task["spawn"](function()
+	while task["wait"](1) do
+		pcall(function()
+			StatusBone:SetDesc("You Have: " .. tostring(GetBoneCount()) .. " Bones")
+		end)
 	end
 end)
 L_1_[5] = replicated["Modules"]["Net"][L_1_[2]({
@@ -6497,10 +6574,10 @@ CheckingBone = L_1_[93]["Main"]:AddParagraph({
 	["Title"] = " Bones :",
 	["Content"] = ""
 })
-spawn(function()
-	while wait(.2) do
+task["spawn"](function()
+	while task["wait"](0.5) do
 		pcall(function()
-			CheckingBone:SetDesc(" Bones : " .. GetM("Bones"))
+			CheckingBone:SetDesc(" Bones : " .. tostring(GetBoneCount()))
 		end)
 	end
 end)
@@ -9332,7 +9409,7 @@ spawn(function()
 						elseif L_1_[18]:FindFirstChild("Soul Reaper") and (L_1_[18]:FindFirstChild("Soul Reaper"))["Humanoid"]["Health"] > 0 then
 							_tp((L_1_[18]:FindFirstChild("Soul Reaper"))["HumanoidRootPart"]["CFrame"])
 						else
-							if L_1_[18]["Remotes"]["CommF_"]:InvokeServer("Bones", "Check") < 50 and (not workspace["Enemies"]:FindFirstChild("Soul Reaper") and (not L_1_[18]:FindFirstChild("Soul Reaper") and not workspace["Map"]:FindFirstChild("HellDimension"))) then
+							if GetBoneCount() < 50 and (not workspace["Enemies"]:FindFirstChild("Soul Reaper") and (not L_1_[18]:FindFirstChild("Soul Reaper") and not workspace["Map"]:FindFirstChild("HellDimension"))) then
 								if workspace["Enemies"]:FindFirstChild("Reborn Skeleton") or workspace["Enemies"]:FindFirstChild("Living Zombie") or workspace["Enemies"]:FindFirstChild("Domenic Soul") or workspace["Enemies"]:FindFirstChild("Posessed Mummy") then
 									for L_817_forvar0, L_818_forvar1 in pairs(workspace["Enemies"]:GetChildren()) do
 										local L_819_ = {}
@@ -15795,20 +15872,12 @@ RaidS = L_1_[93]["Raids"]:AddParagraph({
 	["Title"] = " Raiding Status ",
 	["Content"] = ""
 })
-spawn(function()
-	while wait(.2) do
+task["spawn"](function()
+	while task["wait"](0.25) do
 		pcall(function()
-			if L_1_[23]["PlayerGui"]["Main"]["Timer"]["Visible"] == true then
-				RaidS:SetDesc(L_1_[2]({
-					" Raiding Statud : Tr";
-					"ue"
-				}))
-			else
-				RaidS:SetDesc(L_1_[2]({
-					" Raiding Statud : Fa",
-					"lse"
-				}))
-			end
+			local active = IsRaidActive()
+			local detail = tostring(L_1_["RaidStatus"] or "Idle")
+			RaidS:SetDesc("Raiding Status : " .. (active and "True" or "False") .. (_G["Raiding"] and ("\n" .. detail) or ""))
 		end)
 	end
 end)
@@ -16021,9 +16090,7 @@ task["spawn"](function()
 			local L_1490_ = {}
 			L_1490_[2] = game["Players"]["LocalPlayer"]
 			L_1490_[1] = L_1490_[2]:FindFirstChild("PlayerGui")
-			L_1490_[4] = L_1490_[1] and L_1490_[1]:FindFirstChild("Main")
-			L_1490_[5] = L_1490_[4] and L_1490_[4]:FindFirstChild("TopHUDList")
-			if not L_1490_[5] or L_1490_[5]["RaidTimer"]["Visible"] then
+			if IsRaidActive() then
 				return
 			end
 			if not GetBP("Special Microchip") then
@@ -16054,105 +16121,172 @@ task["spawn"](function()
 		end)
 	end
 end)
+-- ===================== NEXUS RAID ENGINE (nearest-enemy + monotonic island progress) =====================
+L_1_["RaidStatus"] = "Idle"
+L_1_["RaidTarget"] = nil
+L_1_["_raidIslandIdx"] = nil
+L_1_["_raidTravelToIdx"] = nil
+L_1_["_raidAnchorSince"] = nil
+
 Raiding = L_1_[93]["Raids"]:AddToggle({
-	["Name"] = L_1_[2]({
-		"Auto Raid + Next Isl";
-		"and"
-	}),
-	["Description"] = "";
+	["Name"] = "Auto Raid + Next Island",
+	["Description"] = "Flies to nearest alive raid NPC; advances Island 1 -> 5 without bouncing back",
 	["Default"] = false,
-	["Callback"] = function(L_1493_arg0)
-		local L_1494_ = {}
-		L_1494_[1] = L_1493_arg0
-		_G["Raiding"] = L_1494_[1]
+	["Callback"] = function(v)
+		_G["Raiding"] = v
+		if not v then
+			L_1_["RaidTarget"] = nil
+			L_1_["_raidIslandIdx"] = nil
+			L_1_["_raidTravelToIdx"] = nil
+			L_1_["RaidStatus"] = "Off"
+		end
 	end
 })
-spawn(function()
-	local L_1495_ = {}
-	L_1495_[2] = workspace["_WorldOrigin"]["Locations"]
-	L_1495_[1] = {
-		"Island 1",
-		"Island 2",
-		"Island 3";
-		"Island 4",
-		"Island 5"
+
+task["spawn"](function()
+	local seaNames = {
+		Shark = true, Terrorshark = true, Piranha = true, ["Sea Beast"] = true, Leviathan = true,
+		FishBoat = true, PirateBrigade = true, PirateGrandBrigade = true, GhostShip = true,
 	}
-	L_1495_[3] = nil
-	while task["wait"](.3) do
-		local L_1496_ = {}
+	while task["wait"](0.15) do
 		if not _G["Raiding"] then
+			if L_1_["RaidTarget"] or L_1_["_raidTravelToIdx"] then
+				L_1_["RaidTarget"] = nil
+				L_1_["_raidIslandIdx"] = nil
+				L_1_["_raidTravelToIdx"] = nil
+			end
 			continue
 		end
-		L_1496_[8] = L_1_[23]["PlayerGui"]["Main"]["TopHUDList"]["RaidTimer"]
-		if not L_1496_[8]["Visible"] then
-			continue
-		end
-		L_1496_[1] = L_1_[23]["Character"]
-		if not L_1496_[1] then
-			continue
-		end
-		L_1496_[7] = L_1496_[1]:FindFirstChild("HumanoidRootPart")
-		L_1496_[5] = L_1496_[1]:FindFirstChildOfClass("Humanoid")
-		if not L_1496_[7] or not L_1496_[5] or L_1496_[5]["Health"] <= 0 then
-			continue
-		end
-		if L_1496_[5]["Sit"] or L_1496_[5]["PlatformStand"] or L_1496_[7]["Anchored"] then
-			continue
-		end
-		L_1496_[2] = 999999
-		for L_1497_forvar0, L_1498_forvar1 in ipairs(L_1495_[1]) do
-			local L_1499_ = {}
-			L_1499_[1], L_1499_[4] = L_1497_forvar0, L_1498_forvar1
-			L_1499_[2] = L_1495_[2]:FindFirstChild(L_1499_[4])
-			if L_1499_[2] then
-				local L_1500_ = {}
-				L_1500_[2] = (L_1496_[7]["Position"] - L_1499_[2]["Position"])["Magnitude"]
-				if L_1500_[2] < L_1496_[2] then
-					L_1496_[2] = L_1500_[2]
-					L_1495_[3] = L_1499_[4]
+		pcall(function()
+			if not IsRaidActive() then
+				L_1_["RaidTarget"] = nil
+				L_1_["_raidIslandIdx"] = nil
+				L_1_["_raidTravelToIdx"] = nil
+				L_1_["RaidStatus"] = "Waiting for raid start..."
+				if L_1_["Move"] then L_1_["Move"].Status = "Raid: waiting for raid start" end
+				return
+			end
+
+			local char = plr["Character"]
+			local hrp = char and char:FindFirstChild("HumanoidRootPart")
+			local hum = char and char:FindFirstChildOfClass("Humanoid")
+			if not hrp or not hum or hum["Health"] <= 0 then return end
+
+			-- Server anchors HRP briefly during inter-island teleport; skip only for up to 3s
+			if hrp["Anchored"] then
+				L_1_["_raidAnchorSince"] = L_1_["_raidAnchorSince"] or os.clock()
+				if os.clock() - L_1_["_raidAnchorSince"] < 3 then
+					L_1_["RaidStatus"] = "Server teleporting..."
+					return
+				end
+				pcall(function() hrp["Anchored"] = false end)
+			else
+				L_1_["_raidAnchorSince"] = nil
+			end
+
+			local islands = GetRaidIslands()
+			local function nearestIslandIdx(pos)
+				local bi, bd = nil, math["huge"]
+				for _, isl in ipairs(islands) do
+					if isl.pos then
+						local d = (pos - isl.pos)["Magnitude"]
+						if d < bd then bd, bi = d, isl.idx end
+					end
+				end
+				return bi, bd
+			end
+
+			local myPos = hrp["Position"]
+			local nearMyIdx = nearestIslandIdx(myPos)
+			local progress = L_1_["_raidIslandIdx"] or nearMyIdx or 1
+			if nearMyIdx and nearMyIdx > progress then progress = nearMyIdx end
+			L_1_["_raidIslandIdx"] = progress
+
+			-- Nearest alive enemy to PLAYER across raid islands (same selection rule as Farm Nearest)
+			local best, bestD = nil, math["huge"]
+			for _, m in ipairs(workspace["Enemies"]:GetChildren()) do
+				if m:IsA("Model") and not m:GetAttribute("IsBoat") and not seaNames[m["Name"]] then
+					local h = m:FindFirstChildOfClass("Humanoid") or m:FindFirstChild("Humanoid")
+					local r = m:FindFirstChild("HumanoidRootPart")
+					if h and r and h["Health"] > 0 then
+						local allowed = true
+						if #islands > 0 then
+							local _, dIsl = nearestIslandIdx(r["Position"])
+							allowed = (dIsl ~= nil and dIsl <= 800)
+						end
+						if allowed then
+							local d = (r["Position"] - myPos)["Magnitude"]
+							if d < bestD then bestD, best = d, m end
+						end
+					end
 				end
 			end
-		end
-		if not L_1495_[3] then
-			continue
-		end
-		L_1496_[3] = L_1495_[2]:FindFirstChild(L_1495_[3])
-		if not L_1496_[3] then
-			continue
-		end
-		L_1496_[6] = false
-		for L_1501_forvar0, L_1502_forvar1 in ipairs(workspace["Enemies"]:GetChildren()) do
-			local L_1503_ = {}
-			L_1503_[4], L_1503_[3] = L_1501_forvar0, L_1502_forvar1
-			L_1503_[2] = L_1503_[3]:FindFirstChild("Humanoid")
-			L_1503_[1] = L_1503_[3]:FindFirstChild("HumanoidRootPart")
-			if L_1503_[2] and (L_1503_[1] and L_1503_[2]["Health"] > 0) then
-				if (L_1503_[1]["Position"] - L_1496_[3]["Position"])["Magnitude"] < 450 then
-					L_1496_[6] = true
-					repeat
-						task["wait"]()
-						L_1_[4]["Kill"](L_1503_[3], _G["Raiding"])
-					until not _G["Raiding"] or not L_1503_[3]["Parent"] or L_1503_[2]["Health"] <= 0
+
+			local function validTarget(m)
+				if not m or not m["Parent"] then return false end
+				local h = m:FindFirstChildOfClass("Humanoid") or m:FindFirstChild("Humanoid")
+				local r = m:FindFirstChild("HumanoidRootPart")
+				return h ~= nil and r ~= nil and h["Health"] > 0
+			end
+
+			local cur = L_1_["RaidTarget"]
+			if best then
+				L_1_["_raidTravelToIdx"] = nil
+				if cur and validTarget(cur) then
+					local curD = (cur["HumanoidRootPart"]["Position"] - myPos)["Magnitude"]
+					if best ~= cur and (bestD + 75) < curD then cur = best end
+				else
+					cur = best
+				end
+			elseif not validTarget(cur) then
+				cur = nil
+			end
+			L_1_["RaidTarget"] = cur
+
+			if cur then
+				local islIdx = nearestIslandIdx(cur["HumanoidRootPart"]["Position"])
+				if islIdx and islIdx > progress then
+					progress = islIdx
+					L_1_["_raidIslandIdx"] = progress
+				end
+				local dist = (cur["HumanoidRootPart"]["Position"] - myPos)["Magnitude"]
+				PosMonName = cur["Name"]
+				L_1_["RaidStatus"] = "Island " .. tostring(islIdx or progress) .. " -> nearest: " .. tostring(cur["Name"]) .. " (" .. tostring(math["floor"](dist)) .. "m)"
+				L_1_[4]["Kill"](cur, _G["Raiding"])
+				if not _G["Seriality"] and type(AttackNoCoolDown) == "function" then
+					-- Fast Attack toggle off: still land hits during Auto Raid so it never just hovers silently
+					pcall(AttackNoCoolDown)
+				end
+			else
+				-- No alive enemies right now: advance ONCE to next island and keep flying there
+				-- continuously until mobs spawn (never recomputes nearest island -> never bounces back).
+				local travelIdx = L_1_["_raidTravelToIdx"]
+				if not travelIdx then
+					travelIdx = math["min"](progress + 1, 5)
+					L_1_["_raidTravelToIdx"] = travelIdx
+				end
+				if travelIdx > progress then L_1_["_raidIslandIdx"] = travelIdx end
+				local targetIsl = nil
+				for _, isl in ipairs(islands) do
+					if isl.idx == travelIdx then targetIsl = isl break end
+				end
+				if targetIsl and targetIsl.inst then
+					local cf = targetIsl.inst["CFrame"] * CFrame["new"](0, 45, 100)
+					L_1_["RaidStatus"] = "Flying to Island " .. tostring(travelIdx) .. " (waiting mobs)"
+					if L_1_["Move"] then
+						L_1_["Move"].ArriveDist = 5
+						L_1_["Move"].Status = "Raid: flying to Island " .. tostring(travelIdx)
+					end
+					_tp(cf, true)
+				else
+					L_1_["RaidStatus"] = "Island " .. tostring(travelIdx) .. " cleared / waiting spawn"
 				end
 			end
-		end
-		if not L_1496_[6] then
-			local L_1504_ = {}
-			L_1504_[1] = table["find"](L_1495_[1], L_1495_[3])
-			if L_1504_[1] and L_1495_[1][L_1504_[1] + 1] then
-				local L_1505_ = {}
-				L_1505_[2] = L_1495_[2]:FindFirstChild(L_1495_[1][L_1504_[1] + 1])
-				if L_1505_[2] then
-					local L_1506_ = {}
-					L_1506_[2] = L_1505_[2]["CFrame"] * CFrame["new"](0, 45, 120)
-					_tp(L_1506_[2])
-				end
-				L_1495_[3] = L_1495_[1][L_1504_[1] + 1]
-				task["wait"](1)
-			end
-		end
+		end)
 	end
 end)
+-- =================== END NEXUS RAID ENGINE ===================
+
 L_1_[93]["Raids"]:AddToggle({
 	["Name"] = "Auto Awakening",
 	["Description"] = "",

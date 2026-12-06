@@ -57,6 +57,20 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/nguyennhlat2004/ATx-P
   - Fixed `CFrameWalk` render-step self-blocking (`IsFlying()` included `CFrameWalk`, so it returned immediately every frame).
   - Live **Settings → Movement Status** paragraph shows `FLYING`/`IDLE`, current action, target CFrame + remaining meters, `[stream]`/`[one-shot]`, and last stop reason.
 
+## v3.2 — Auto Raid Nearest-Enemy + Monotonic Island Travel & Bone Count Fixes
+
+- **Auto Raid + Next Island rewritten (`Raids` tab):**
+  - **Nearest-enemy targeting like Farm Nearest:** scans alive raid NPCs across `Island 1..5` (`workspace._WorldOrigin.Locations`, within 800 studs of any raid island), picks the enemy **closest to your HRP** (75-stud hysteresis so it doesn't flip-flop between two equal-distance mobs), skips boats & sea events, then runs `Kill` (equips `_G.SelectWeapon` or `EnsureAnyWeapon()` fallback, flies to 30-stud melee/sword hover or 10-stud fruit hover) + `AttackNoCoolDown()` fallback even when the Fast Attack toggle is off.
+  - **Monotonic Island 1 → 5 progression (no bounce-back):** old code recomputed *nearest island to HRP* every 0.3s, so flying halfway toward Island 2 snapped the target back to Island 1. Progress now only moves forward (`max(progress, currentIsland)`); when an island is cleared with no mobs yet, it advances **once** to `progress + 1` and keeps streaming `_tp` toward that island while waiting for the wave to spawn (old code fired a single `_tp` then `wait(1)`, breaking stream cadence).
+  - **Removed `Sit` / `PlatformStand` / permanent `Anchored` skip** that froze movement mid-flight; HRP is unanchored if the server leaves it anchored for >3s after inter-island teleport.
+  - **Crash-proof raid detection (`IsRaidActive()`):** `pcall`-wrapped lookup of `Main.TopHUDList.RaidTimer` → `Main.RaidTimer` → `Main.Timer`, with proximity-to-raid-island (≤1500 studs) fallback if the HUD path is missing (old unprotected `TopHUDList.RaidTimer` indexing killed the raid coroutine silently).
+  - Live `Raiding Status` paragraph shows active state plus current island, nearest target + distance, inter-island travel, or waiting state. `Auto Start Raid` no longer hard-aborts when `TopHUDList` is missing.
+- **Bone count check / display fixed everywhere:**
+  - Added `GetBoneCount()` (exported as `NexusStella.GetBoneCount()`): reads `Bones` / `Bone` from `getInventory` with `pcall` + numeric coercion (`"275"` → `275`), tolerates missing `Type` field, caches last known count if the remote temporarily fails, and never confuses Death King's `("Bones","Check")` remaining-roll count (`1`/`0`) with Bones in inventory.
+  - `GetM()` is now `pcall`-wrapped, nil-safe on `getInventory` returning `nil`, and soft-filters `Type` (accepts `"Bone"`/`"Bones"` alias).
+  - Info tab `StatusBone` no longer dies outside Sea 3 / on Death King remote errors (previously unprotected `InvokeServer("Bones","Check")` killed the loop permanently). Main tab `CheckingBone` uses `GetBoneCount()` at 0.5s cadence.
+  - CDK `Bones < 50` check uses numeric `GetBoneCount()` (previously compared raw remote return, erroring on `nil`/string).
+
 ## Files
 
 - `../NexusStella.lua` — main hub (58 prior verified source patches + v3 movement/sea/farm patches).
@@ -71,8 +85,8 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/nguyennhlat2004/ATx-P
 ## Validation
 
 - `luau-compile --null`: clean on both `NexusStella.lua` and `NexusStella/RedzUI.lua`.
-- `luau-analyze`: zero analyzer diagnostics referencing any v3 movement/farm/sea symbols.
+- `luau-analyze`: zero analyzer diagnostics referencing any v3/v3.1/v3.2 movement/farm/raid/bone symbols.
 - Headless Roblox/executor mock runtime (virtual-clock scheduler where `task.wait()` resumes with elapsed `dt` so all background `while task.wait(...)` loops actually execute, plus synced `BasePart.Position`/`CFrame` and pure-rotation `CFrame.Rotation`):
-  - **102/102** assertions passed on vendored Redz (`EXIT=0`).
-  - **93/93** assertions passed on official Redz fallback (`EXIT=0`).
-  - Covers mobile `Touch` drag (logo + window), Heartbeat flight distance/snap, farm-flag start/stop, zero player `Highlight`, `FlyToAndWait`, Manual Fly, Walk on Sea, `EquipWeapon` → `Kill` → 30-stud hover, `LockedMobs`, `BringEnemy`/`PinMagnetMobs`, Terrorshark dive-dodge, `Enum.KeyCode` coercion, own-boat isolation/seated drive/`AutoBoatHeight`, sticky-flag stream timeout, instant UI toggle-off stop, one-shot continuation + cancel, `FlyToAndWait` predicate abort, weaponless `Kill` flight, seated frame-1 unsit, true-nearest NPC selection over far bosses/sharks, `CFrameWalk` movement, and full `OnClose` disconnection for clean re-execution.
+  - **116/116** assertions passed on vendored Redz (`EXIT=0`).
+  - **107/107** assertions passed on official Redz fallback (`EXIT=0`).
+  - Covers mobile `Touch` drag (logo + window), Heartbeat flight distance/snap, farm-flag start/stop, zero player `Highlight`, `FlyToAndWait`, Manual Fly, Walk on Sea, `EquipWeapon` → `Kill` → 30-stud hover, `LockedMobs`, `BringEnemy`/`PinMagnetMobs`, Terrorshark dive-dodge, `Enum.KeyCode` coercion, own-boat isolation/seated drive/`AutoBoatHeight`, sticky-flag stream timeout, instant UI toggle-off stop, one-shot continuation + cancel, `FlyToAndWait` predicate abort, weaponless `Kill` flight, seated frame-1 unsit, true-nearest NPC selection over far bosses/sharks, `CFrameWalk` movement, v3.2 Bone count (string Count, missing Type, empty inventory, remote-error fallback), v3.2 Auto Raid (nearest mob over first-in-list, cross-island pursuit without bounce-back, single-step monotonic next-island stream while waiting spawn, missing-HUD proximity fallback, clean toggle-off stop), and full `OnClose` disconnection for clean re-execution.
