@@ -292,6 +292,320 @@ L_1_[64] = {
 	})];
 	["RFCraft"] = ((replicated:WaitForChild("Modules")):WaitForChild("Net")):WaitForChild("RF/Craft")
 }
+-- ===================== NEXUS COMBAT CORE (v3.3) =====================
+-- Unified root/HP readers (HRP -> PrimaryPart -> Engine; Humanoid or Health ValueBase),
+-- true sea surface (WaterBase-Plane is a 112-stud slab: Position.Y + Size.Y/2),
+-- safe hitbox grow/restore, pure-Lua ReplicatedStorage.Mouse silent-aim shadow,
+-- and a non-blocking mastery-aware sea skill caster (client v4623 mechanics).
+
+L_1_["Num"] = function(v, default)
+	local n = tonumber(v)
+	if n == nil or n ~= n or n == math["huge"] or n == -math["huge"] then return default end
+	return n
+end
+
+L_1_["SEA_CREATURE_NAMES"] = {
+	["Terrorshark"] = true, ["Shark"] = true, ["Piranha"] = true,
+	["Sea Beast"] = true, ["SeaBeast"] = true, ["Leviathan"] = true,
+}
+
+L_1_["GetEnemyRoot"] = function(m)
+	if not m then return nil end
+	if m:IsA("BasePart") then return m end
+	local r = m:FindFirstChild("HumanoidRootPart")
+	if r and r:IsA("BasePart") then return r end
+	local pp = nil
+	pcall(function() pp = m["PrimaryPart"] end)
+	if pp and pp:IsA("BasePart") then return pp end
+	local eng = m:FindFirstChild("Engine")
+	if eng and eng:IsA("BasePart") then return eng end
+	return m:FindFirstChildWhichIsA("BasePart", true)
+end
+
+L_1_["GetEnemyHP"] = function(m)
+	if not m or not m["Parent"] then return 0, 0 end
+	local hum = m:FindFirstChildOfClass("Humanoid") or m:FindFirstChild("Humanoid")
+	if hum then
+		return tonumber(hum["Health"]) or 0, tonumber(hum["MaxHealth"]) or 100
+	end
+	local hpObj = m:FindFirstChild("Health")
+	if hpObj and hpObj:IsA("ValueBase") then
+		local v = tonumber(hpObj["Value"]) or 0
+		local mxObj = m:FindFirstChild("MaxHealth")
+		local mx = (mxObj and mxObj:IsA("ValueBase") and tonumber(mxObj["Value"])) or tonumber(m:GetAttribute("MaxHealth")) or math["max"](v, 1)
+		return v, mx
+	end
+	local attrHp = tonumber(m:GetAttribute("Health"))
+	if attrHp then return attrHp, tonumber(m:GetAttribute("MaxHealth")) or math["max"](attrHp, 1) end
+	return 0, 0
+end
+
+L_1_["IsSeaCreature"] = function(m)
+	if not m then return false end
+	local nm = tostring(m["Name"])
+	if L_1_["SEA_CREATURE_NAMES"][nm] then return true end
+	if string["find"](string["lower"](nm), "terrorshark", 1, true) or string["find"](string["lower"](nm), "leviathan", 1, true) then return true end
+	if m:GetAttribute("IsBoat") or m:FindFirstChild("VehicleSeat") then return true end
+	return m["Parent"] == workspace:FindFirstChild("SeaBeasts")
+end
+
+L_1_["GetSeaSurfaceY"] = function()
+	local map = workspace:FindFirstChild("Map")
+	local p = map and map:FindFirstChild("WaterBase-Plane")
+	if p and p:IsA("BasePart") then
+		local ok, sz = pcall(function() return p["Size"] end)
+		if ok and sz and sz["Y"] > 0 then return p["Position"]["Y"] + sz["Y"] / 2 end
+		return p["Position"]["Y"] + 56
+	end
+	return 0.5
+end
+
+L_1_["AimTargetPos"] = nil
+L_1_["AimTargetPart"] = nil
+L_1_["AimTime"] = 0
+L_1_["SeaUserFlags"] = L_1_["SeaUserFlags"] or {}
+L_1_["_inToggleInit"] = false
+
+L_1_["SetAimTarget"] = function(pos, part)
+	if typeof(pos) == "CFrame" then pos = pos["Position"] end
+	if typeof(pos) ~= "Vector3" then return end
+	L_1_["AimTargetPos"] = pos
+	L_1_["AimTargetPart"] = part
+	L_1_["AimTime"] = os.clock()
+	MousePos = pos
+end
+
+L_1_["AimCFrameAt"] = function(pos)
+	local cam = workspace["CurrentCamera"]
+	local o = (cam and cam["CFrame"]["Position"]) or (pos + Vector3["new"](0, 10, 1))
+	local d = pos - o
+	if d["Magnitude"] > 0.01 then
+		return CFrame["lookAt"](pos, pos + d["Unit"])
+	end
+	return CFrame["new"](pos)
+end
+
+-- Local hitbox grow (60x60x60) so camera-raycast skills land on sharks / sea beasts / boats.
+-- Restores exact original Size / CanCollide / Transparency on target switch, toggle-off, or close.
+local grownHitbox = nil
+L_1_["ShrinkHitbox"] = function()
+	local g = grownHitbox
+	grownHitbox = nil
+	if g and g.part then
+		pcall(function()
+			if g.part["Parent"] then
+				g.part["Size"] = g.size
+				g.part["CanCollide"] = g.collide
+				g.part["Transparency"] = g.transp
+			end
+		end)
+	end
+end
+
+L_1_["GrowHitbox"] = function(part, minSize)
+	if not part or not part:IsA("BasePart") then return end
+	if grownHitbox and grownHitbox.part == part then return end
+	L_1_["ShrinkHitbox"]()
+	local want = minSize or 60
+	local ok = pcall(function()
+		local s = part["Size"]
+		grownHitbox = { part = part, size = s, collide = part["CanCollide"], transp = part["Transparency"] }
+		part["Size"] = Vector3["new"](math["max"](s["X"], want), math["max"](s["Y"], want), math["max"](s["Z"], want))
+		part["CanCollide"] = false
+		part["Transparency"] = 1
+	end)
+	if not ok then grownHitbox = nil end
+end
+
+-- Pure-Lua silent aim on require(ReplicatedStorage.Mouse):
+-- Skills & fruit TAP M1 read Mouse.Hit.Position / Mouse.Target from this plain table (client v4623).
+-- Shadowing its metatable intercepts ZERO game remotecalls (unlike a session-wide __namecall hook).
+local aimModT, aimModMt, aimModOld, aimShadow = nil, nil, nil, nil
+local function getMouseModuleTable()
+	if aimModT then return aimModT end
+	local ok, m = pcall(function()
+		local ms = replicated:FindFirstChild("Mouse")
+		return ms and require(ms)
+	end)
+	if ok and type(m) == "table" then aimModT = m end
+	return aimModT
+end
+
+L_1_["RestoreMouseAim"] = function()
+	if not aimModOld then return end
+	pcall(function()
+		aimModMt["__index"] = aimModOld.index
+		aimModMt["__newindex"] = aimModOld.newindex
+		rawset(aimModT, "Hit", aimShadow.Hit or CFrame["new"]())
+		rawset(aimModT, "Target", aimShadow.Target)
+	end)
+	aimModOld, aimShadow = nil, nil
+end
+
+local function engageMouseAim()
+	if aimModOld then return end
+	if _G["SilentAimFarm"] == false then return end
+	local m = getMouseModuleTable()
+	if not m then return end
+	local ok = pcall(function()
+		local mt = getmetatable(m)
+		if type(mt) ~= "table" then
+			mt = {}
+			setmetatable(m, mt)
+		end
+		aimModMt = mt
+		aimShadow = { Hit = rawget(m, "Hit"), Target = rawget(m, "Target") }
+		aimModOld = { index = rawget(mt, "__index"), newindex = rawget(mt, "__newindex") }
+		local oldIdx = aimModOld.index
+		mt["__newindex"] = function(t, k, v)
+			if k == "Hit" or k == "Target" then
+				aimShadow[k] = v
+				return
+			end
+			rawset(t, k, v)
+		end
+		mt["__index"] = function(t, k)
+			if k == "Hit" or k == "Target" then
+				local pos = L_1_["AimTargetPos"]
+				if pos and (os.clock() - L_1_["AimTime"] < 0.5) and getgenv()["OnFarm"] and _G["SilentAimFarm"] ~= false then
+					if k == "Target" then
+						local p = L_1_["AimTargetPart"]
+						if p and p["Parent"] then return p end
+						return aimShadow.Target
+					end
+					return L_1_["AimCFrameAt"](pos)
+				end
+				return aimShadow[k]
+			end
+			if type(oldIdx) == "function" then return oldIdx(t, k) end
+			if type(oldIdx) == "table" then return oldIdx[k] end
+			return nil
+		end
+		rawset(m, "Hit", nil)
+		rawset(m, "Target", nil)
+	end)
+	if not ok then
+		if aimModOld then L_1_["RestoreMouseAim"]() end
+		aimModOld, aimShadow = nil, nil
+	end
+end
+
+task["spawn"](function()
+	while true do
+		local active = (os.clock() - (L_1_["AimTime"] or 0) < 0.6) and getgenv()["OnFarm"] and _G["SilentAimFarm"] ~= false
+		if active then
+			pcall(engageMouseAim)
+		elseif aimModOld then
+			pcall(L_1_["RestoreMouseAim"])
+		end
+		task["wait"](0.15)
+	end
+end)
+
+-- Mastery check from PlayerGui.Main.Skills[tool][key].Level (public hub standard)
+L_1_["TRANSFORM_FRUITS"] = { "Dragon", "Kitsune", "Yeti", "Gas", "T%-Rex", "Buddha", "Venom", "Mammoth", "Leopard", "Phoenix" }
+L_1_["IsTransformFruit"] = function(name)
+	name = tostring(name or "")
+	for _, pat in ipairs(L_1_["TRANSFORM_FRUITS"]) do
+		if string["find"](name, pat) then return true end
+	end
+	return false
+end
+
+L_1_["SkillUnlocked"] = function(toolName, key)
+	local ok, res = pcall(function()
+		local pg = plr:FindFirstChild("PlayerGui")
+		local main = pg and pg:FindFirstChild("Main")
+		local skills = main and main:FindFirstChild("Skills")
+		local tf = skills and skills:FindFirstChild(toolName)
+		local kf = tf and tf:FindFirstChild(key)
+		local lv = kf and kf:FindFirstChild("Level")
+		if not lv then return true end
+		local txt = (lv["ContentText"] ~= nil and lv["ContentText"] ~= "") and lv["ContentText"] or lv["Text"] or ""
+		local req = tonumber(string["match"](tostring(txt), "(%d+)"))
+		if not req or req <= 1 then return true end
+		local bp = plr:FindFirstChildOfClass("Backpack")
+		local tool = (plr["Character"] and plr["Character"]:FindFirstChild(toolName)) or (bp and bp:FindFirstChild(toolName))
+		local lvlObj = tool and tool:FindFirstChild("Level")
+		local cur = (lvlObj and lvlObj:IsA("ValueBase") and tonumber(lvlObj["Value"])) or (tool and tonumber(tool:GetAttribute("Level")))
+		if not cur then return true end
+		return cur >= req
+	end)
+	return (not ok) or res ~= false
+end
+
+-- Non-blocking sea skill caster: rotates weapon type every 2s (Redz RandomTool style),
+-- fires unlocked Z/X/C (+V on non-transform fruit) at 0.14s cadence, aims via SetAimTarget.
+do
+	local order = { "Blox Fruit", "Melee", "Sword", "Gun" }
+	local caster = { slot = 1, switchAt = 0, nextKeyAt = 0, keyIdx = 1, equippedTip = nil }
+	local keysFor = {
+		["Blox Fruit"] = { "Z", "X", "C", "V" },
+		["Melee"] = { "Z", "X", "C" },
+		["Sword"] = { "Z", "X" },
+		["Gun"] = { "Z", "X" },
+	}
+	local function hasToolOfTip(tip)
+		local bp = plr:FindFirstChildOfClass("Backpack")
+		local char = plr["Character"]
+		if char then
+			for _, t in ipairs(char:GetChildren()) do
+				if t:IsA("Tool") and t["ToolTip"] == tip then return true end
+			end
+		end
+		if bp then
+			for _, t in ipairs(bp:GetChildren()) do
+				if t:IsA("Tool") and t["ToolTip"] == tip then return true end
+			end
+		end
+		return false
+	end
+	L_1_["SeaSkillCaster"] = function(aimPos, allowCast)
+		local now = os.clock()
+		L_1_["SetAimTarget"](aimPos, L_1_["AimTargetPart"])
+		if _G["AutoSeaSkills"] == false then return end
+		if now >= caster.switchAt or not caster.equippedTip or not hasToolOfTip(caster.equippedTip) then
+			for i = 1, #order do
+				local idx = ((caster.slot - 1 + i) % #order) + 1
+				if hasToolOfTip(order[idx]) then
+					caster.slot = idx
+					caster.equippedTip = order[idx]
+					break
+				end
+			end
+			caster.switchAt = now + 2.0
+			caster.keyIdx = 1
+			if caster.equippedTip and type(weaponSc) == "function" then
+				pcall(weaponSc, caster.equippedTip)
+			end
+		end
+		if not allowCast or now < caster.nextKeyAt or not caster.equippedTip then return end
+		local char = plr["Character"]
+		local tool = char and char:FindFirstChildOfClass("Tool")
+		if not tool or tool["ToolTip"] ~= caster.equippedTip then return end
+		local keys = keysFor[caster.equippedTip]
+		local tries = 0
+		while tries <= #keys do
+			local k = keys[((caster.keyIdx - 1) % #keys) + 1]
+			caster.keyIdx += 1
+			tries += 1
+			local isTransformV = (k == "V" and caster.equippedTip == "Blox Fruit" and L_1_["IsTransformFruit"](tool["Name"]))
+			if (not isTransformV) and L_1_["SkillUnlocked"](tool["Name"], k) then
+				local kc = Enum["KeyCode"][k]
+				if kc then
+					caster.nextKeyAt = now + 0.16
+					pcall(function()
+						vim1:SendKeyEvent(true, kc, false, game)
+						vim1:SendKeyEvent(false, kc, false, game)
+					end)
+					return
+				end
+			end
+		end
+	end
+end
+-- =================== END NEXUS COMBAT CORE ===================
+
 EquipWeapon = function(L_3_arg0)
 	local L_4_ = {}
 	L_4_[1] = L_3_arg0
@@ -372,139 +686,113 @@ L_1_[4]["DistH"] = function(L_18_arg0, L_19_arg1)
 	if not myHrp or not targetPos then return false end
 	return (myHrp["Position"] - targetPos)["Magnitude"] > (tonumber(L_20_[3]) or 50)
 end
-L_1_[4]["Kill"] = function(L_21_arg0, L_22_arg1)
-	local L_23_ = {}
+-- ===================== NEXUS KILL CORE (v3.3) =====================
+-- Shared Kill / Kill2 / KillSea: PrimaryPart-safe root & HP, configurable hover Y + n,
+-- downward-facing CFrame so camera-raycast & directional skills point at the mob,
+-- silent-aim target registration, and no mob-magnet on sea creatures / bosses / raids.
+
+L_1_["IsBossMob"] = function(m)
+	if not m then return false end
+	if not L_1_["_bossSet"] then
+		local s = { Diablo = true, Deandre = true, Urban = true }
+		for _, bn in ipairs(BossList or {}) do s[bn] = true end
+		L_1_["_bossSet"] = s
+	end
+	return L_1_["_bossSet"][m["Name"]] == true
+end
+
+L_1_["FarmHoverCF"] = function(eRoot, zOffset)
+	local ePos = eRoot["Position"]
+	local h = L_1_["Num"](_G["FarmDistanceY"], 20)
+	local pos
+	if zOffset and zOffset ~= 0 then
+		pos = (eRoot["CFrame"] * CFrame["new"](0, h, zOffset))["Position"]
+	else
+		pos = Vector3["new"](ePos["X"], ePos["Y"] + h, ePos["Z"])
+	end
+	if World3 then
+		local seaY = L_1_["GetSeaSurfaceY"]()
+		if math["abs"](ePos["Y"] - seaY) < 35 and pos["Y"] < seaY + 12 then
+			pos = Vector3["new"](pos["X"], seaY + 12, pos["Z"])
+		end
+	end
+	if _G["LookDownFarm"] ~= false then
+		local flat = Vector3["new"](pos["X"] - ePos["X"], 0, pos["Z"] - ePos["Z"])["Magnitude"]
+		if flat > 0.5 then
+			return CFrame["lookAt"](pos, ePos)
+		end
+		return CFrame["new"](pos) * CFrame["Angles"](-math["pi"] / 2, 0, 0)
+	end
+	return CFrame["new"](pos) * CFrame["Angles"](0, math["rad"](180), 0)
+end
+
+local function NexusKillImpl(target, flag, zOffset)
 	if L_1_["Move"] then L_1_["Move"].ArriveDist = 2.5 end
-	L_23_[1], L_23_[3] = L_21_arg0, L_22_arg1
-	if L_23_[1] and L_23_[3] then
-		local L_24_ = {}
-		local eRoot = L_23_[1]:FindFirstChild("HumanoidRootPart")
-		local eHum = L_23_[1]:FindFirstChild("Humanoid")
-		if not eRoot or not eHum or eHum["Health"] <= 0 then return end
-		if not L_1_["LockedMobs"][L_23_[1]] then
-			L_1_["LockedMobs"][L_23_[1]] = eRoot["CFrame"]
-		end
-		PosMon = (L_1_["LockedMobs"][L_23_[1]])["Position"]
-		PosMonName = L_23_[1]["Name"]
+	if not target or not flag then return end
+	local eRoot = L_1_["GetEnemyRoot"](target)
+	if not eRoot then return end
+	local hp = L_1_["GetEnemyHP"](target)
+	if hp <= 0 then return end
+	if not L_1_["LockedMobs"][target] then
+		L_1_["LockedMobs"][target] = eRoot["CFrame"]
+	end
+	PosMon = (L_1_["LockedMobs"][target])["Position"]
+	PosMonName = target["Name"]
+	local isSea = L_1_["IsSeaCreature"](target)
+	if not isSea and not L_1_["IsBossMob"](target) then
 		BringEnemy()
-		EquipWeapon(_G["SelectWeapon"])
-		local char_L_24_ = plr["Character"]
-		L_24_[2] = char_L_24_ and char_L_24_:FindFirstChildOfClass("Tool")
-		L_24_[1] = L_24_[2] and L_24_[2]["ToolTip"] or nil
-		local targetCF_K
-		if L_24_[1] == "Blox Fruit" then
-			targetCF_K = (eRoot["CFrame"] * CFrame["new"](0, 10, 0)) * CFrame["Angles"](0, math["rad"](90), 0)
-		else
-			targetCF_K = (eRoot["CFrame"] * CFrame["new"](0, 30, 0)) * CFrame["Angles"](0, math["rad"](180), 0)
-		end
-		if World3 and (L_23_[1]["Name"] == "Shark" or L_23_[1]["Name"] == "Piranha") and targetCF_K["Y"] < 25 then
-			targetCF_K = CFrame["new"](targetCF_K["X"], 25, targetCF_K["Z"]) * targetCF_K["Rotation"]
-		end
-		L_1_["Move"].Status = "Attacking NPC: " .. tostring(L_23_[1]["Name"])
-		_tp(targetCF_K, true)
-		if not L_24_[2] then
-			L_1_["EnsureAnyWeapon"]()
-			return
-		end
-		if RandomCFrame then
-			wait(.5)
-			_tp(L_23_[1]["HumanoidRootPart"]["CFrame"] * CFrame["new"](0, 30, 25))
-			wait(.5)
-			_tp(L_23_[1]["HumanoidRootPart"]["CFrame"] * CFrame["new"](25, 30, 0))
-			wait(.5)
-			_tp(L_23_[1]["HumanoidRootPart"]["CFrame"] * CFrame["new"](-25, 30, 0))
-			wait(.5)
-			_tp(L_23_[1]["HumanoidRootPart"]["CFrame"] * CFrame["new"](0, 30, 25))
-			wait(.5)
-			_tp(L_23_[1]["HumanoidRootPart"]["CFrame"] * CFrame["new"](-25, 30, 0))
-		end
+	end
+	EquipWeapon(_G["SelectWeapon"])
+	local char = plr["Character"]
+	local tool = char and char:FindFirstChildOfClass("Tool")
+	L_1_["SetAimTarget"](eRoot["Position"], eRoot)
+	L_1_["Move"].Status = "Attacking NPC: " .. tostring(target["Name"])
+	_tp(L_1_["FarmHoverCF"](eRoot, zOffset), true)
+	if not tool then
+		L_1_["EnsureAnyWeapon"]()
+		return
+	end
+	if RandomCFrame then
+		wait(.1)
+		_tp(eRoot["CFrame"] * CFrame["new"](0, 30, 25), true)
+		wait(.1)
+		_tp(eRoot["CFrame"] * CFrame["new"](25, 30, 0), true)
+		wait(.1)
+		_tp(eRoot["CFrame"] * CFrame["new"](-25, 30, 0), true)
+		wait(.1)
+		_tp(eRoot["CFrame"] * CFrame["new"](0, 30, 25), true)
+		wait(.1)
+		_tp(eRoot["CFrame"] * CFrame["new"](-25, 30, 0), true)
 	end
 end
-L_1_[4]["Kill2"] = function(L_25_arg0, L_26_arg1)
-	local L_27_ = {}
-	if L_1_["Move"] then L_1_["Move"].ArriveDist = 2.5 end
-	L_27_[1], L_27_[2] = L_25_arg0, L_26_arg1
-	if L_27_[1] and L_27_[2] then
-		local L_28_ = {}
-		local eRoot = L_27_[1]:FindFirstChild("HumanoidRootPart")
-		local eHum = L_27_[1]:FindFirstChild("Humanoid")
-		if not eRoot or not eHum or eHum["Health"] <= 0 then return end
-		if not L_1_["LockedMobs"][L_27_[1]] then
-			L_1_["LockedMobs"][L_27_[1]] = eRoot["CFrame"]
-		end
-		PosMon = (L_1_["LockedMobs"][L_27_[1]])["Position"]
-		PosMonName = L_27_[1]["Name"]
-		BringEnemy()
-		EquipWeapon(_G["SelectWeapon"])
-		local char_L_28_ = plr["Character"]
-		L_28_[1] = char_L_28_ and char_L_28_:FindFirstChildOfClass("Tool")
-		L_28_[3] = L_28_[1] and L_28_[1]["ToolTip"] or nil
-		L_1_["Move"].Status = "Attacking NPC: " .. tostring(L_27_[1]["Name"])
-		if L_28_[3] == "Blox Fruit" then
-			_tp((eRoot["CFrame"] * CFrame["new"](0, 10, 0)) * CFrame["Angles"](0, math["rad"](90), 0), true)
-		else
-			_tp((eRoot["CFrame"] * CFrame["new"](0, 30, 8)) * CFrame["Angles"](0, math["rad"](180), 0), true)
-		end
-		if not L_28_[1] then
-			L_1_["EnsureAnyWeapon"]()
-			return
-		end
-		if RandomCFrame then
-			wait(.1)
-			_tp(L_27_[1]["HumanoidRootPart"]["CFrame"] * CFrame["new"](0, 30, 25))
-			wait(.1)
-			_tp(L_27_[1]["HumanoidRootPart"]["CFrame"] * CFrame["new"](25, 30, 0))
-			wait(.1)
-			_tp(L_27_[1]["HumanoidRootPart"]["CFrame"] * CFrame["new"](-25, 30, 0))
-			wait(.1)
-			_tp(L_27_[1]["HumanoidRootPart"]["CFrame"] * CFrame["new"](0, 30, 25))
-			wait(.1)
-			_tp(L_27_[1]["HumanoidRootPart"]["CFrame"] * CFrame["new"](-25, 30, 0))
-		end
-	end
+
+L_1_[4]["Kill"] = function(target, flag)
+	NexusKillImpl(target, flag, 0)
 end
-L_1_[4]["KillSea"] = function(L_29_arg0, L_30_arg1)
-	local L_31_ = {}
-	L_31_[2], L_31_[1] = L_29_arg0, L_30_arg1
-	if L_31_[2] and L_31_[1] then
-		local L_32_ = {}
-		local eRoot = L_31_[2]:FindFirstChild("HumanoidRootPart")
-		local eHum = L_31_[2]:FindFirstChild("Humanoid")
-		if not eRoot or not eHum or eHum["Health"] <= 0 then return end
-		if not L_1_["LockedMobs"][L_31_[2]] then
-			L_1_["LockedMobs"][L_31_[2]] = eRoot["CFrame"]
-		end
-		PosMon = (L_1_["LockedMobs"][L_31_[2]])["Position"]
-		PosMonName = L_31_[2]["Name"]
-		BringEnemy()
-		EquipWeapon(_G["SelectWeapon"])
-		local char_L_32_ = plr["Character"]
-		L_32_[1] = char_L_32_ and char_L_32_:FindFirstChildOfClass("Tool")
-		L_32_[2] = L_32_[1] and L_32_[1]["ToolTip"] or nil
-		L_1_["Move"].Status = "Sea target: " .. tostring(L_31_[2]["Name"])
-		if L_32_[2] == "Blox Fruit" then
-			L_1_["Move"].ArriveDist = 10
-			_tp((eRoot["CFrame"] * CFrame["new"](0, 10, 0)) * CFrame["Angles"](0, math["rad"](90), 0), true)
-		else
-			local mv = L_1_["Move"]
-			local ePos = eRoot["Position"]
-			if L_31_[2]["Name"] == "Terrorshark" then
-				if ePos["Y"] < -1 then mv.IsDodgingTerror = true
-				elseif ePos["Y"] > -3 then mv.IsDodgingTerror = false end
-			else
-				mv.IsDodgingTerror = false
-			end
-			local hoverY = mv.IsDodgingTerror and (ePos["Y"] + 90) or (ePos["Y"] + 40)
-			if hoverY < 25 then hoverY = 25 end
-			mv.ArriveDist = 10
-			_tp(CFrame["new"](ePos["X"], hoverY, ePos["Z"]), true)
-		end
-		if not L_32_[1] then
-			L_1_["EnsureAnyWeapon"]()
-			return
-		end
-	end
+
+L_1_[4]["Kill2"] = function(target, flag)
+	NexusKillImpl(target, flag, 8)
 end
+
+L_1_[4]["KillSea"] = function(target, flag)
+	if L_1_["Move"] then L_1_["Move"].ArriveDist = 3 end
+	if not target or not flag then return end
+	local eRoot = L_1_["GetEnemyRoot"](target)
+	if not eRoot or L_1_["GetEnemyHP"](target) <= 0 then return end
+	PosMonName = target["Name"]
+	L_1_["SetAimTarget"](eRoot["Position"], eRoot)
+	L_1_["GrowHitbox"](eRoot, 60)
+	local seaY = L_1_["GetSeaSurfaceY"]()
+	local ePos = eRoot["Position"]
+	local h = L_1_["Num"](_G["SeaFarmHeight"], nil) or L_1_["Num"](_G["FarmDistanceY"], 30)
+	local goal = Vector3["new"](ePos["X"], math["max"](seaY + 10, ePos["Y"] + h), ePos["Z"])
+	EquipWeapon(_G["SelectWeapon"])
+	if not (plr["Character"] and plr["Character"]:FindFirstChildOfClass("Tool")) then L_1_["EnsureAnyWeapon"]() end
+	L_1_["Move"].Status = "Attacking Sea NPC: " .. tostring(target["Name"])
+	_tp(CFrame["lookAt"](goal, ePos), true)
+end
+-- =================== END NEXUS KILL CORE ===================
+
 L_1_[4]["Sword"] = function(L_33_arg0, L_34_arg1)
 	local L_35_ = {}
 	L_35_[2], L_35_[3] = L_33_arg0, L_34_arg1
@@ -607,7 +895,7 @@ statsSetings = function(L_42_arg0, L_43_arg1)
 	end
 end
 BringEnemy = function()
-	if not _B then
+	if not _B or (type(IsRaidActive) == "function" and IsRaidActive()) then
 		table["clear"](L_1_["MagnetTargets"])
 		return
 	end
@@ -641,7 +929,7 @@ BringEnemy = function()
 	if not enemies then return end
 	for _, mob in ipairs(enemies:GetChildren()) do
 		local mName = mob["Name"]
-		if targetNames[mName] and not (bossSet[mName] and mName ~= PosMonName) then
+		if targetNames[mName] and not bossSet[mName] and not (L_1_["IsSeaCreature"] and L_1_["IsSeaCreature"](mob)) then
 			local eroot = mob:FindFirstChild("HumanoidRootPart")
 			local ehum = mob:FindFirstChild("Humanoid")
 			if eroot and ehum and ehum["Health"] > 0 then
@@ -730,26 +1018,55 @@ Useskills = function(L_58_arg0, L_59_arg1)
 	end
 end
 L_1_[96] = getrawmetatable(game)
-L_1_[123] = L_1_[96]["__namecall"]
-setreadonly(L_1_[96], false)
-L_1_[96]["__namecall"] = newcclosure(function(...)
-	local L_61_ = {}
-	L_61_[2] = getnamecallmethod()
-	L_61_[1] = {
-		...
-	}
-	if tostring(L_61_[2]) == "FireServer" then
-		if tostring(L_61_[1][1]) == "RemoteEvent" then
-			if tostring(L_61_[1][2]) ~= "true" and tostring(L_61_[1][2]) ~= "false" then
-				if _G["FarmMastery_G"] and not SoulGuitar or _G["FarmMastery_Dev"] or _G["FarmBlazeEM"] or _G["Prehis_Skills"] or _G["SeaBeast1"] or _G["FishBoat"] or _G["PGB"] or _G["Leviathan1"] or _G["Complete_Trials"] or _G["AimMethod"] and ABmethod == "Aim Player" or _G["AimMethod"] and ABmethod == "Nearest Aim" then
-					L_61_[1][2] = MousePos
-					return L_1_[123](unpack(L_61_[1]))
+local _envNc = (type(getgenv) == "function" and getgenv()) or _G
+-- Unwrap any previous NexusStella hook on re-execute so hooks never chain onto dead L_1_ tables
+L_1_[123] = _envNc._NexusOrigNamecall or (L_1_[96] and L_1_[96]["__namecall"])
+if L_1_[96] and type(L_1_[123]) == "function" then
+	_envNc._NexusOrigNamecall = L_1_[123]
+	setreadonly(L_1_[96], false)
+	local function nexusNamecall(...)
+		local method = getnamecallmethod()
+		if method == "FireServer" then
+			local args = { ... }
+			local rname = tostring(args[1])
+			if rname == "RemoteEvent" or rname == "LegacyRemoteEvent" then
+				-- PvP explicit aim overrides keep legacy MousePos behavior
+				if _G["AimMethod"] and (ABmethod == "Aim Player" or ABmethod == "Nearest Aim") then
+					if typeof(args[2]) == "Vector3" or typeof(args[2]) == "CFrame" then
+						args[2] = MousePos
+						return L_1_[123](unpack(args))
+					end
+				end
+				local aimPos = L_1_["AimTargetPos"]
+				if aimPos and (os.clock() - (L_1_["AimTime"] or 0) < 0.6) and getgenv()["OnFarm"] and _G["SilentAimFarm"] ~= false then
+					local changed = false
+					if typeof(args[2]) == "Vector3" then
+						args[2] = aimPos
+						changed = true
+					elseif typeof(args[2]) == "CFrame" then
+						-- New-style moves send CFrame.lookAt, NOT Vector3: preserve the payload type!
+						args[2] = L_1_["AimCFrameAt"](aimPos)
+						changed = true
+					elseif args[2] == "TAP" and typeof(args[3]) == "Vector3" then
+						-- Gun TAP click: keep "TAP" tag intact, rewrite only the Vector3 arg3
+						args[3] = aimPos
+						changed = true
+					end
+					if changed then return L_1_[123](unpack(args)) end
+				elseif MousePos ~= nil and (_G["FarmMastery_G"] and not SoulGuitar or _G["FarmMastery_Dev"] or _G["FarmBlazeEM"] or _G["Prehis_Skills"] or _G["SeaBeast1"] or _G["FishBoat"] or _G["PGB"] or _G["Leviathan1"] or _G["Complete_Trials"]) then
+					if typeof(args[2]) == "Vector3" then
+						args[2] = MousePos
+						return L_1_[123](unpack(args))
+					end
 				end
 			end
 		end
+		return L_1_[123](...)
 	end
-	return L_1_[123](...)
-end)
+	L_1_["_namecallHook"] = newcclosure(nexusNamecall)
+	L_1_[96]["__namecall"] = L_1_["_namecallHook"]
+end
+
 GetConnectionEnemies = function(L_62_arg0)
 	local L_63_ = {}
 	L_63_[1] = L_62_arg0
@@ -821,32 +1138,20 @@ CheckF = function()
 	end
 end
 CheckBoat = function()
-	for L_77_forvar0, L_78_forvar1 in pairs(workspace["Boats"]:GetChildren()) do
-		local L_79_ = {}
-		L_79_[1], L_79_[3] = L_77_forvar0, L_78_forvar1
-		if tostring(L_79_[3]["Owner"]["Value"]) == tostring(plr["Name"]) then
-			return L_79_[3]
-		end
-	end
-	return false
+	local b = L_1_["Move"] and L_1_["Move"]:FindMyBoat()
+	return b or false
 end
 CheckEnemiesBoat = function()
-	for L_80_forvar0, L_81_forvar1 in pairs(workspace["Enemies"]:GetChildren()) do
-		local L_82_ = {}
-		L_82_[1], L_82_[2] = L_80_forvar0, L_81_forvar1
-		if L_82_[2]["Name"] == "FishBoat" and (L_82_[2]:FindFirstChild("Health"))["Value"] > 0 then
-			return true
-		end
+	for _, m in pairs(workspace["Enemies"]:GetChildren()) do
+		local h = m:FindFirstChild("Health")
+		if m["Name"] == "FishBoat" and h and (tonumber(h["Value"]) or 0) > 0 then return true end
 	end
 	return false
 end
 CheckPirateGrandBrigade = function()
-	for L_83_forvar0, L_84_forvar1 in pairs(workspace["Enemies"]:GetChildren()) do
-		local L_85_ = {}
-		L_85_[2], L_85_[1] = L_83_forvar0, L_84_forvar1
-		if (L_85_[1]["Name"] == "PirateGrandBrigade" or L_85_[1]["Name"] == "PirateBrigade") and (L_85_[1]:FindFirstChild("Health"))["Value"] > 0 then
-			return true
-		end
+	for _, m in pairs(workspace["Enemies"]:GetChildren()) do
+		local h = m:FindFirstChild("Health")
+		if (m["Name"] == "PirateGrandBrigade" or m["Name"] == "PirateBrigade") and h and (tonumber(h["Value"]) or 0) > 0 then return true end
 	end
 	return false
 end
@@ -901,14 +1206,18 @@ CheckHauntedCrew = function()
 	return false
 end
 CheckSeaBeast = function()
-	if workspace["SeaBeasts"]:FindFirstChild("SeaBeast1") then
-		return true
+	local sbs = workspace:FindFirstChild("SeaBeasts")
+	if not sbs then return false end
+	for _, m in ipairs(sbs:GetChildren()) do
+		if not string["find"](string["lower"](m["Name"]), "leviathan", 1, true) and L_1_["GetEnemyHP"](m) > 0 then return true end
 	end
 	return false
 end
 CheckLeviathan = function()
-	if workspace["SeaBeasts"]:FindFirstChild("Leviathan") then
-		return true
+	local sbs = workspace:FindFirstChild("SeaBeasts")
+	if not sbs then return false end
+	for _, m in ipairs(sbs:GetChildren()) do
+		if (string["find"](string["lower"](m["Name"]), "leviathan", 1, true) or m:FindFirstChild("Leviathan Segment")) and L_1_["GetEnemyHP"](m) > 0 then return true end
 	end
 	return false
 end
@@ -1059,7 +1368,7 @@ GetRaidIslands = function()
 		for i = 1, 5 do
 			local inst = loc:FindFirstChild("Island " .. i)
 			if inst then
-				local pos = (typeof(inst) == "Vector3" and inst) or (inst:IsA("BasePart") and inst["Position"]) or (typeof(inst["CFrame"]) == "CFrame" and inst["CFrame"]["Position"]) or nil
+				local pos = (typeof(inst) == "Vector3" and inst) or (inst:IsA("BasePart") and inst["Position"]) or (inst:IsA("Model") and inst:GetPivot()["Position"]) or (typeof(inst["CFrame"]) == "CFrame" and inst["CFrame"]["Position"]) or nil
 				table.insert(out, { idx = i, name = "Island " .. i, inst = inst, pos = pos })
 			end
 		end
@@ -1069,13 +1378,38 @@ end
 
 IsRaidActive = function()
 	local ok, res = pcall(function()
-		local t = FindRaidTimer()
-		if t then return t["Visible"] == true end
+		-- 1. Game-owned attribute set by Blox Fruits raid controller (Redz RaidManager)
+		if plr:GetAttribute("IslandRaiding") == true then return true end
+		-- 2. Check ALL known raid timer paths (never stop at a stale invisible TopHUDList.RaidTimer)
+		local pg = plr:FindFirstChild("PlayerGui")
+		local main = pg and pg:FindFirstChild("Main")
+		local foundTimer = false
+		if main then
+			local top = main:FindFirstChild("TopHUDList")
+			local t1 = top and top:FindFirstChild("RaidTimer")
+			local t2 = main:FindFirstChild("RaidTimer")
+			local t3 = main:FindFirstChild("Timer")
+			if t1 then foundTimer = true if t1["Visible"] == true then return true end end
+			if t2 then foundTimer = true if t2["Visible"] == true then return true end end
+			if t3 then foundTimer = true if t3["Visible"] == true then return true end end
+		end
+		-- Stale Island 1..5 markers STAY in _WorldOrigin.Locations after a raid ends:
+		-- when a timer GUI exists and is hidden (or attr is explicitly false), we are NOT raiding.
+		if foundTimer or plr:GetAttribute("IslandRaiding") == false then return false end
+		-- 3. Fallback only when neither attr nor timer GUI exists: near an island AND alive mobs present near it
 		local char = plr["Character"]
 		local hrp = char and char:FindFirstChild("HumanoidRootPart")
-		if hrp then
+		local enemies = workspace:FindFirstChild("Enemies")
+		if hrp and enemies then
 			for _, isl in ipairs(GetRaidIslands()) do
-				if isl.pos and (hrp["Position"] - isl.pos)["Magnitude"] <= 1500 then return true end
+				if isl.pos and (hrp["Position"] - isl.pos)["Magnitude"] <= 1500 then
+					for _, m in ipairs(enemies:GetChildren()) do
+						local r = L_1_["GetEnemyRoot"](m)
+						if r and L_1_["GetEnemyHP"](m) > 0 and (r["Position"] - isl.pos)["Magnitude"] <= 1000 then
+							return true
+						end
+					end
+				end
 			end
 		end
 		return false
@@ -1208,6 +1542,7 @@ local NexusMove = {
 	LastSafeBoatUpdate = 0,
 	LastSimRadius = 0,
 	StreamTimeout = 0.35,
+	AllowSit = false,
 	BoostLongRange = true,
 	LongRangeSpeed = 600,
 	CancelEpoch = 0,
@@ -1253,24 +1588,51 @@ local function IsAnyFarmFlagOn()
 end
 NexusMove.IsAnyFarmFlagOn = IsAnyFarmFlagOn
 
+local function BoatIsAlive(boat)
+	if not boat or not boat["Parent"] then return false end
+	local hp = boat:FindFirstChild("Health")
+	if hp and hp:IsA("ValueBase") and (tonumber(hp["Value"]) or 0) <= 0 then return false end
+	local hum = boat:FindFirstChildOfClass("Humanoid")
+	if hum and hum["Health"] <= 0 then return false end
+	return true
+end
+NexusMove.BoatIsAlive = BoatIsAlive
+
+local function BoatRootOf(boat)
+	if not boat then return nil end
+	return BoatAssemblyRoot(boat["PrimaryPart"] or boat:FindFirstChildWhichIsA("VehicleSeat", true) or boat:FindFirstChild("Engine") or boat:FindFirstChildWhichIsA("BasePart", true))
+end
+NexusMove.BoatRootOf = BoatRootOf
+
 function NexusMove:FindMyBoat()
 	local boats = workspace:FindFirstChild("Boats")
 	if not boats then return nil, nil end
-	local char, _, hum = MoveGetChar()
+	local _, hrp, hum = MoveGetChar()
 	local seatPart = hum and hum["SeatPart"]
 	if seatPart and seatPart:IsDescendantOf(boats) then
 		local boatModel = seatPart:FindFirstAncestorOfClass("Model")
-		if boatModel then
-			return boatModel, BoatAssemblyRoot(boatModel["PrimaryPart"] or boatModel:FindFirstChildWhichIsA("VehicleSeat", true) or boatModel:FindFirstChildWhichIsA("BasePart", true))
+		if boatModel and BoatIsAlive(boatModel) then
+			return boatModel, BoatRootOf(boatModel)
 		end
 	end
+	local best, bestPart, bestD = nil, nil, math["huge"]
 	for _, boat in ipairs(boats:GetChildren()) do
 		local owner = boat:FindFirstChild("Owner")
-		if owner and tostring(owner["Value"]) == plr["Name"] then
-			return boat, BoatAssemblyRoot(boat["PrimaryPart"] or boat:FindFirstChildWhichIsA("VehicleSeat", true) or boat:FindFirstChildWhichIsA("BasePart", true))
+		if owner and BoatIsAlive(boat) then
+			local ok, val = pcall(function() return owner["Value"] end)
+			local mine = false
+			if ok then
+				if typeof(val) == "Instance" then mine = (val == plr or val["Name"] == plr["Name"])
+				else mine = (tostring(val) == plr["Name"]) end
+			end
+			if mine then
+				local part = BoatRootOf(boat)
+				local d = (part and hrp) and (part["Position"] - hrp["Position"])["Magnitude"] or 0
+				if d < bestD then best, bestPart, bestD = boat, part, d end
+			end
 		end
 	end
-	return nil, nil
+	return best, bestPart
 end
 
 function NexusMove:IsFlying()
@@ -1369,6 +1731,7 @@ function StopMovement()
 	NexusMove.FlyToBoat = false
 	NexusMove.AutoBoatHeight = false
 	NexusMove.SafeBoat = false
+	NexusMove.AllowSit = false
 	L_1_[69] = false
 	NexusMove:StopFlight("Manual Stop button")
 end
@@ -1415,14 +1778,16 @@ function NexusMove:FlyYFirst(targetPosition, dt, speed)
 end
 
 -- Smooth full-3D step toward a CFrame (constant speed, zero velocity, snap on arrival)
-function NexusMove:StepToCFrame(targetCF, dt, speed, arriveDist)
+function NexusMove:StepToCFrame(targetCF, dt, speed, arriveDist, allowSeated)
 	local char, hrp, hum = MoveGetChar()
 	if not hrp then return true end
 	if hum and hum["Health"] <= 0 then return false end
-	self:EnterFlightPhysics(char, hrp, hum, false)
+	self:EnterFlightPhysics(char, hrp, hum, allowSeated and true or false)
 	-- Pvp-And-Sea: break SeatWeld first and wait 1 frame before moving CFrame,
 	-- otherwise moving HRP in the same frame snaps back to the seat / drags the boat.
+	-- Exception: boarding a boat (allowSeated) keeps Seated enabled and stops on seat contact.
 	if hum and (hum["Sit"] or hum["SeatPart"] ~= nil) then
+		if allowSeated then return true end
 		hum["Sit"] = false
 		pcall(function() hum:ChangeState(Enum["HumanoidStateType"]["Jumping"]) end)
 		return false
@@ -1519,28 +1884,35 @@ function NexusMove:UpdateBoatStep()
 	ZeroVel(part)
 end
 
--- Drive own boat smoothly toward target CFrame while seated (SailBoats)
-function NexusMove:StepBoat(part, targetCF, dt)
-	part = BoatAssemblyRoot(part)
+-- Drive own boat smoothly toward target CFrame while seated (whole-boat PivotTo + yaw steering)
+function NexusMove:StepBoat(boatOrPart, targetCF, dt)
+	local boat = boatOrPart
+	if boat and boat:IsA("BasePart") then boat = boat:FindFirstAncestorOfClass("Model") or boat end
+	local part = (boat and boat:IsA("Model")) and BoatRootOf(boat) or BoatAssemblyRoot(boat)
 	if not part then return end
 	local speed = math["max"](tonumber(SetSpeedBoat) or 300, 50)
 	local cf = part["CFrame"]
-	local delta = targetCF["Position"] - cf["Position"]
-	local dist = delta["Magnitude"]
-	local step = speed * dt
 	local y = targetCF["Position"]["Y"]
 	if self.AutoBoatHeight then y = math["max"](y, self.BoatTargetHeight) end
 	local goal = Vector3["new"](targetCF["Position"]["X"], y, targetCF["Position"]["Z"])
-	if dist <= math["max"](3, step) then
-		part["CFrame"] = CFrame["new"](goal) * cf["Rotation"]
-	else
-		local dir = goal - cf["Position"]
-		local d = dir["Magnitude"]
-		if d > 0 then
-			local newPos = cf["Position"] + (dir / d) * math["min"](step, d)
-			part["CFrame"] = CFrame["new"](newPos) * cf["Rotation"]
-		end
+	local flatDelta = Vector3["new"](goal["X"] - cf["Position"]["X"], 0, goal["Z"] - cf["Position"]["Z"])
+	local rot = cf["Rotation"]
+	if flatDelta["Magnitude"] > 5 then
+		local wantCF = CFrame["lookAt"](cf["Position"], cf["Position"] + flatDelta["Unit"])
+		local okLerp, lerped = pcall(function()
+			return rot:Lerp(wantCF["Rotation"], math["clamp"](dt * 3, 0, 1))
+		end)
+		if okLerp and lerped then rot = lerped end
 	end
+	local delta = goal - cf["Position"]
+	local dist = delta["Magnitude"]
+	local step = speed * dt
+	local newPos = (dist <= math["max"](3, step)) and goal or (cf["Position"] + (delta / dist) * step)
+	local newCF = CFrame["new"](newPos) * rot
+	if boat and boat:IsA("Model") then
+		pcall(function() boat:PivotTo(newCF * cf:Inverse() * boat:GetPivot()) end)
+	end
+	part["CFrame"] = newCF
 	ZeroVel(part)
 end
 
@@ -1598,8 +1970,17 @@ L_1_["MoveHeartbeat"] = RunSer["Heartbeat"]:Connect(function(rawDt)
 			local boat, boatPart = NexusMove:FindMyBoat()
 			local seatedInBoat = hum and hum["Sit"] and hum["SeatPart"] and boat and hum["SeatPart"]:IsDescendantOf(boat)
 			if seatedInBoat and boatPart then
-				NexusMove:EnterFlightPhysics(char, hrp, hum, true)
-				NexusMove:StepBoat(boatPart, NexusMove.ActiveTarget, dt)
+				if NexusMove.AllowSit then
+					NexusMove.AllowSit = false
+					NexusMove.ActiveTarget = nil
+					NexusMove.OneShot = false
+					NexusMove.Status = "Boarded own boat"
+					NexusMove:ExitFlightPhysics()
+					getgenv()["OnFarm"] = false
+				else
+					NexusMove:EnterFlightPhysics(char, hrp, hum, true)
+					NexusMove:StepBoat(boat or boatPart, NexusMove.ActiveTarget, dt)
+				end
 			else
 				local speed = tonumber(getgenv()["FarmFlySpeed"]) or 320
 				local distNow = (NexusMove.ActiveTarget["Position"] - hrp["Position"])["Magnitude"]
@@ -1609,8 +1990,17 @@ L_1_["MoveHeartbeat"] = RunSer["Heartbeat"]:Connect(function(rawDt)
 				if NexusMove.OneShot then
 					NexusMove.Status = string.format("One-shot travel (%.0f m left)", distNow)
 				end
-				local arrived = NexusMove:StepToCFrame(NexusMove.ActiveTarget, dt, speed, NexusMove.ArriveDist)
-				if arrived and NexusMove.OneShot then
+				local arrived = NexusMove:StepToCFrame(NexusMove.ActiveTarget, dt, speed, NexusMove.ArriveDist, NexusMove.AllowSit)
+				if arrived and NexusMove.AllowSit then
+					local _, _, h2 = MoveGetChar()
+					if h2 and h2["SeatPart"] ~= nil then
+						NexusMove.AllowSit = false
+						NexusMove.ActiveTarget = nil
+						NexusMove.OneShot = false
+						NexusMove.Status = "Boarded boat seat"
+						NexusMove:ExitFlightPhysics()
+					end
+				elseif arrived and NexusMove.OneShot then
 					NexusMove:StopFlight("Arrived at target")
 				end
 			end
@@ -1884,6 +2274,14 @@ function ShutdownMovement()
 	NexusMove.ManualFly = false
 	NexusMove.AutoFlyToSea = false
 	NexusMove.FlyToBoat = false
+	NexusMove.AllowSit = false
+	pcall(function() if L_1_["ShrinkHitbox"] then L_1_["ShrinkHitbox"]() end end)
+	pcall(function() if L_1_["RestoreMouseAim"] then L_1_["RestoreMouseAim"]() end end)
+	pcall(function()
+		if L_1_[96] and L_1_["_namecallHook"] and L_1_[96]["__namecall"] == L_1_["_namecallHook"] and L_1_[123] then
+			L_1_[96]["__namecall"] = L_1_[123]
+		end
+	end)
 	shouldTween = false
 	getgenv()["OnFarm"] = false
 	table["clear"](L_1_["MagnetTargets"])
@@ -3052,8 +3450,13 @@ do
 			tab.AddToggle = function(tSelf, cfg)
 				if type(cfg) == "table" then
 					local userCb = cfg.Callback or cfg[6]
+					local pendingInit = true
 					cfg.Callback = function(val, ...)
+						local wasInit = pendingInit
+						pendingInit = false
+						L_1_["_cbIsInit"] = wasInit
 						if userCb then userCb(val, ...) end
+						L_1_["_cbIsInit"] = false
 						if val == false then
 							local mv = L_1_["Move"]
 							if mv and not mv.Closed then
@@ -3272,6 +3675,10 @@ pcall(function()
 		StopMovement = StopMovement,
 		GetBoneCount = GetBoneCount,
 		IsRaidActive = IsRaidActive,
+		GetEnemyRoot = L_1_["GetEnemyRoot"],
+		GetEnemyHP = L_1_["GetEnemyHP"],
+		GetSeaSurfaceY = L_1_["GetSeaSurfaceY"],
+		ShrinkHitbox = L_1_["ShrinkHitbox"],
 	}
 end)
 -- =================== END REDZ UI & NEXUS STELLA LOGO ===================
@@ -7544,6 +7951,27 @@ Initialize = L_1_[93]["Settings"]:AddToggle({
 	end
 })
 L_1_[93]["Settings"]:AddSection({ "Movement (Pvp-And-Sea)" })
+if _G["FarmDistanceY"] == nil then _G["FarmDistanceY"] = 20 end
+if _G["LookDownFarm"] == nil then _G["LookDownFarm"] = true end
+if _G["SilentAimFarm"] == nil then _G["SilentAimFarm"] = true end
+L_1_[93]["Settings"]:AddSection({ "Combat & Aim (v3.3)" })
+L_1_[93]["Settings"]:AddSlider({
+	["Name"] = "Farm Hover Height (Y + n)",
+	["Min"] = 8, ["Max"] = 60, ["Increment"] = 1, ["Default"] = 20,
+	["Callback"] = function(v) _G["FarmDistanceY"] = L_1_["Num"](v, 20) end
+})
+L_1_[93]["Settings"]:AddToggle({
+	["Name"] = "Look Down While Farming",
+	["Description"] = "Faces the target below you so directional fruit/sword/gun skills hit instead of firing at the horizon",
+	["Default"] = true,
+	["Callback"] = function(v) _G["LookDownFarm"] = v end
+})
+L_1_[93]["Settings"]:AddToggle({
+	["Name"] = "Farm Silent Aim (RS.Mouse)",
+	["Description"] = "Hooks require(ReplicatedStorage.Mouse).Hit/Target while farming (pure Lua, zero game remote overhead)",
+	["Default"] = true,
+	["Callback"] = function(v) _G["SilentAimFarm"] = v end
+})
 MoveStatusPara = L_1_[93]["Settings"]:AddParagraph({
 	["Title"] = "Movement Status",
 	["Content"] = "Idle"
@@ -7562,7 +7990,10 @@ task["spawn"](function()
 			tgt = string.format("(%.0f, %.0f, %.0f) rem=%s m [%s]", p["X"], p["Y"], p["Z"], tostring(type(r) == "number" and math.floor(r) or "?"), mv.OneShot and "one-shot" or "stream")
 		end
 		pcall(function()
-			MoveStatusPara:SetDesc(mode .. " | " .. tostring(mv.Status) .. "\nTarget: " .. tgt .. " | Last stop: " .. tostring(mv.StopReason))
+			local extra = ""
+			if _G["Raiding"] then extra = extra .. "\nRaid: " .. tostring(L_1_["RaidStatus"] or "-") end
+			if L_1_["SeaStatus"] and L_1_["SeaStatus"] ~= "Idle" then extra = extra .. "\nSea: " .. tostring(L_1_["SeaStatus"]) end
+			MoveStatusPara:SetDesc(mode .. " | " .. tostring(mv.Status) .. "\nTarget: " .. tgt .. " | Last stop: " .. tostring(mv.StopReason) .. extra)
 		end)
 		task["wait"](0.25)
 	end
@@ -12407,9 +12838,12 @@ spawn(function()
 					if GetSeaBeastTrial() then
 						repeat
 							task["wait"]()
-							spawn(function()
-								_tp(CFrame["new"]((GetSeaBeastTrial())["HumanoidRootPart"]["Position"]["X"], (game:GetService("Workspace"))["Map"]["WaterBase-Plane"]["Position"]["Y"] + 300, (GetSeaBeastTrial())["HumanoidRootPart"]["Position"]["Z"]))
-							end)
+							local sbT = GetSeaBeastTrial()
+							local sbR = sbT and L_1_["GetEnemyRoot"](sbT)
+							if sbR then
+								local sbP = sbR["Position"]
+								_tp(CFrame["new"](sbP["X"], L_1_["GetSeaSurfaceY"]() + 200, sbP["Z"]), true)
+							end
 							MousePos = (GetSeaBeastTrial())["HumanoidRootPart"]["Position"]
 							Useskills("Melee", "Z")
 							Useskills("Melee", "X")
@@ -12763,9 +13197,8 @@ spawn(function()
 						if workspace["Map"]["Waterfall"]["IslandModel"]:FindFirstChild("Meshes/bambootree", true) then
 							repeat
 								wait()
-								spawn(function()
-									_tp((workspace["Map"]["Waterfall"]["IslandModel"]:FindFirstChild("Meshes/bambootree", true))["CFrame"] * CFrame["new"](4, 0, 0))
-								end)
+								local bamboo = workspace["Map"]["Waterfall"]["IslandModel"]:FindFirstChild("Meshes/bambootree", true)
+								if bamboo then _tp(bamboo["CFrame"] * CFrame["new"](4, 0, 0), true) end
 								if ((workspace["Map"]["Waterfall"]["IslandModel"]:FindFirstChild("Meshes/bambootree", true))["Position"] - Root["Position"])["Magnitude"] <= 200 then
 									MousePos = (workspace["Map"]["Waterfall"]["IslandModel"]:FindFirstChild("Meshes/bambootree", true))["Position"]
 									Useskills("Melee", "Z")
@@ -12956,9 +13389,9 @@ spawn(function()
 					_G["SailBoats"] = true
 					_G["TerrorShark"] = true
 				until not _G["DragoV3"]
-				_G["DangerSc"] = "Lv 1"
-				_G["SailBoats"] = false
-				_G["TerrorShark"] = false
+				_G["DangerSc"] = _G["UserDangerSc"] or "Lv 4"
+				if L_1_["SeaUserFlags"]["SailBoats"] == nil then _G["SailBoats"] = false end
+				if L_1_["SeaUserFlags"]["TerrorShark"] == nil then _G["TerrorShark"] = false end
 			end
 		end)
 	end
@@ -13632,14 +14065,18 @@ L_1_[93]["SeaEvent"]:AddSection({
 	})
 })
 L_1_[130] = {
+	"Beast Hunter",
+	"BeastHunter",
 	"Guardian",
+	"Lantern",
+	"Sleigh",
 	"PirateGrandBrigade";
 	"MarineGrandBrigade",
 	"PirateBrigade";
 	"MarineBrigade",
 	"PirateSloop";
 	"MarineSloop",
-	"Beast Hunter"
+	"Dinghy"
 }
 L_1_[89] = {
 	"Lv 1";
@@ -13932,6 +14369,7 @@ Q = L_1_[93]["SeaEvent"]:AddDropdown({
 		local L_1237_ = {}
 		L_1237_[1] = L_1236_arg0
 		_G["DangerSc"] = L_1237_[1]
+		if not L_1_["_cbIsInit"] then _G["UserDangerSc"] = L_1237_[1] end
 	end
 })
 Q = L_1_[93]["SeaEvent"]:AddToggle({
@@ -13942,58 +14380,9 @@ Q = L_1_[93]["SeaEvent"]:AddToggle({
 		local L_1239_ = {}
 		L_1239_[2] = L_1238_arg0
 		_G["SailBoats"] = L_1239_[2]
+		if not L_1_["_cbIsInit"] then L_1_["SeaUserFlags"]["SailBoats"] = (L_1239_[2] == true) end
 	end
 })
-spawn(function()
-	while wait() do
-		if _G["SailBoats"] then
-			pcall(function()
-				local L_1240_ = {}
-				L_1240_[2] = CheckBoat()
-				if not L_1240_[2] and (not(CheckShark() and _G["Shark"] or CheckTerrorShark() and _G["TerrorShark"] or CheckFishCrew() and _G["MobCrew"] or CheckPiranha() and _G["Piranha"]) and (not(CheckEnemiesBoat() and _G["FishBoat"]) and (not(CheckSeaBeast() and _G["SeaBeast1"]) and (not(_G["PGB"] and CheckPirateGrandBrigade()) and (not(_G["HCM"] and CheckHauntedCrew()) and not(_G["Leviathan1"] and CheckLeviathan())))))) then
-					local L_1241_ = {}
-					L_1241_[1] = CFrame["new"](-16927.451, 9.086, 433.864)
-					TeleportToTarget(L_1241_[1])
-					if (L_1241_[1]["Position"] - L_1_[45]["Character"]["HumanoidRootPart"]["Position"])["Magnitude"] <= 10 then
-						L_1_[18]["Remotes"]["CommF_"]:InvokeServer("BuyBoat", _G["SelectedBoat"])
-					end
-				elseif L_1240_[2] and (not(CheckShark() and _G["Shark"] or CheckTerrorShark() and _G["TerrorShark"] or CheckFishCrew() and _G["MobCrew"] or CheckPiranha() and _G["Piranha"]) and (not(CheckEnemiesBoat() and _G["FishBoat"]) and (not(CheckSeaBeast() and _G["SeaBeast1"]) and (not(_G["PGB"] and CheckPirateGrandBrigade()) and (not(_G["HCM"] and CheckHauntedCrew()) and not(_G["Leviathan1"] and CheckLeviathan())))))) then
-					if L_1_[45]["Character"]["Humanoid"]["Sit"] == false then
-						local L_1242_ = {}
-						L_1242_[2] = L_1240_[2]["VehicleSeat"]["CFrame"] * CFrame["new"](0, 1, 0)
-						_tp(L_1242_[2])
-					else
-						if _G["DangerSc"] == "Lv 1" then
-							CFrameSelectedZone = CFrame["new"](-21998.375, 30.0006084, -682.309143)
-						elseif _G["DangerSc"] == "Lv 2" then
-							CFrameSelectedZone = CFrame["new"](-26779.5215, 30.0005474, -822.858032)
-						elseif _G["DangerSc"] == "Lv 3" then
-							CFrameSelectedZone = CFrame["new"](-31171.957, 30.0001011, -2256.93774)
-						elseif _G["DangerSc"] == "Lv 4" then
-							CFrameSelectedZone = CFrame["new"](-34054.6875, 30.2187767, -2560.12012)
-						elseif _G["DangerSc"] == "Lv 5" then
-							CFrameSelectedZone = CFrame["new"](-38887.5547, 30.0004578, -2162.99023)
-						elseif _G["DangerSc"] == "Lv 6" then
-							CFrameSelectedZone = CFrame["new"](-44541.7617, 30.0003204, -1244.8584)
-						elseif _G["DangerSc"] == "Lv Infinite" then
-							local bpInf = L_1240_[2]["VehicleSeat"]["Position"]
-							CFrameSelectedZone = CFrame["new"](bpInf["X"] - 100000, 30, bpInf["Z"])
-						end
-						repeat
-							wait()
-							if (CheckEnemiesBoat() and not _G["FishBoat"]) or (CheckPirateGrandBrigade() and not _G["PGB"]) or (CheckTerrorShark() and not _G["TerrorShark"]) then
-								_tp(CFrameSelectedZone * CFrame["new"](0, 150, 0))
-							else
-								_tp(CFrameSelectedZone)
-							end
-						until _G["SailBoats"] == false or CheckShark() and _G["Shark"] or CheckTerrorShark() and _G["TerrorShark"] or CheckFishCrew() and _G["MobCrew"] or CheckPiranha() and _G["Piranha"] or CheckSeaBeast() and _G["SeaBeast1"] or CheckEnemiesBoat() and _G["FishBoat"] or _G["Leviathan1"] and CheckLeviathan() or _G["HCM"] and CheckHauntedCrew() or _G["PGB"] and CheckPirateGrandBrigade() or (L_1_[45]["Character"]:WaitForChild("Humanoid"))["Sit"] == false
-						L_1_[45]["Character"]["Humanoid"]["Sit"] = false
-					end
-				end
-			end)
-		end
-	end
-end)
 spawn(function()
 	while wait(Sec) do
 		pcall(function()
@@ -14027,6 +14416,7 @@ L_1_[93]["SeaEvent"]:AddToggle({
 		local L_1250_ = {}
 		L_1250_[1] = L_1249_arg0
 		_G["Shark"] = L_1250_[1]
+		if not L_1_["_cbIsInit"] then L_1_["SeaUserFlags"]["Shark"] = (L_1250_[1] == true) end
 	end
 })
 L_1_[93]["SeaEvent"]:AddToggle({
@@ -14037,6 +14427,7 @@ L_1_[93]["SeaEvent"]:AddToggle({
 		local L_1252_ = {}
 		L_1252_[2] = L_1251_arg0
 		_G["Piranha"] = L_1252_[2]
+		if not L_1_["_cbIsInit"] then L_1_["SeaUserFlags"]["Piranha"] = (L_1252_[2] == true) end
 	end
 })
 L_1_[93]["SeaEvent"]:AddToggle({
@@ -14047,6 +14438,7 @@ L_1_[93]["SeaEvent"]:AddToggle({
 		local L_1254_ = {}
 		L_1254_[1] = L_1253_arg0
 		_G["TerrorShark"] = L_1254_[1]
+		if not L_1_["_cbIsInit"] then L_1_["SeaUserFlags"]["TerrorShark"] = (L_1254_[1] == true) end
 	end
 })
 L_1_[93]["SeaEvent"]:AddToggle({
@@ -14060,6 +14452,7 @@ L_1_[93]["SeaEvent"]:AddToggle({
 		local L_1256_ = {}
 		L_1256_[1] = L_1255_arg0
 		_G["MobCrew"] = L_1256_[1]
+		if not L_1_["_cbIsInit"] then L_1_["SeaUserFlags"]["MobCrew"] = (L_1256_[1] == true) end
 	end
 })
 L_1_[93]["SeaEvent"]:AddToggle({
@@ -14073,6 +14466,7 @@ L_1_[93]["SeaEvent"]:AddToggle({
 		local L_1258_ = {}
 		L_1258_[1] = L_1257_arg0
 		_G["HCM"] = L_1258_[1]
+		if not L_1_["_cbIsInit"] then L_1_["SeaUserFlags"]["HCM"] = (L_1258_[1] == true) end
 	end
 })
 L_1_[93]["SeaEvent"]:AddToggle({
@@ -14086,6 +14480,7 @@ L_1_[93]["SeaEvent"]:AddToggle({
 		local L_1260_ = {}
 		L_1260_[2] = L_1259_arg0
 		_G["PGB"] = L_1260_[2]
+		if not L_1_["_cbIsInit"] then L_1_["SeaUserFlags"]["PGB"] = (L_1260_[2] == true) end
 	end
 })
 L_1_[93]["SeaEvent"]:AddToggle({
@@ -14099,6 +14494,7 @@ L_1_[93]["SeaEvent"]:AddToggle({
 		local L_1262_ = {}
 		L_1262_[2] = L_1261_arg0
 		_G["FishBoat"] = L_1262_[2]
+		if not L_1_["_cbIsInit"] then L_1_["SeaUserFlags"]["FishBoat"] = (L_1262_[2] == true) end
 	end
 })
 L_1_[93]["SeaEvent"]:AddToggle({
@@ -14112,279 +14508,551 @@ L_1_[93]["SeaEvent"]:AddToggle({
 		local L_1264_ = {}
 		L_1264_[1] = L_1263_arg0
 		_G["SeaBeast1"] = L_1264_[1]
+		if not L_1_["_cbIsInit"] then L_1_["SeaUserFlags"]["SeaBeast1"] = (L_1264_[1] == true) end
 	end
 })
-spawn(function()
-	while wait() do
+-- ===================== NEXUS SEA ENGINE (v3.3) =====================
+-- Non-blocking boat + sea-event state machine (Redz SeaManager + blox-fast-farm v4623 mechanics):
+--   BUY_BOAT -> BOARD (AllowSit + seat:Sit) -> SAIL (PivotTo whole boat) -> FIGHT -> DODGE
+-- Combines 4 independent attack signals (dive Y, non-looped windup animation, charge velocity,
+-- leap Y/vel.Y) + _WorldOrigin TerrorSkills FX, holds casts while Sea Beast is submerged,
+-- grows sea hitbox locally to 60^3 (restored on stop), and lifts own boat out of harm's way.
+
+if _G["AutoSeaSail"] == nil then _G["AutoSeaSail"] = true end
+if _G["AutoSeaSkills"] == nil then _G["AutoSeaSkills"] = true end
+if _G["DodgeShark"] == nil then _G["DodgeShark"] = true end
+if _G["SafeSail"] == nil then _G["SafeSail"] = true end
+if _G["LiftBoatInFight"] == nil then _G["LiftBoatInFight"] = true end
+if not _G["SelectedBoat"] or _G["SelectedBoat"] == "" or _G["SelectedBoat"] == false then _G["SelectedBoat"] = "Beast Hunter" end
+if not _G["DangerSc"] or _G["DangerSc"] == "" or _G["DangerSc"] == false then _G["DangerSc"] = "Lv 4" end
+_G["SeaFarmHeight"] = L_1_["Num"](_G["SeaFarmHeight"], 30)
+_G["TerrorDodgeSeaY"] = L_1_["Num"](_G["TerrorDodgeSeaY"], 55)
+_G["TerrorDodgeOffset"] = L_1_["Num"](_G["TerrorDodgeOffset"], 90)
+_G["TerrorDiveY"] = L_1_["Num"](_G["TerrorDiveY"], -3)
+_G["BeastHeight"] = L_1_["Num"](_G["BeastHeight"], 70)
+
+L_1_["SeaStatus"] = "Idle"
+L_1_["SeaTarget"] = nil
+L_1_["SeaDodgeReason"] = nil
+
+local SeaTab = L_1_[93]["SeaEvent"]
+SeaTab:AddSection({ "Sea Combat & Dodge Settings (v3.3)" })
+SeaStatusPara = SeaTab:AddParagraph({ ["Title"] = "Sea Event Status", ["Content"] = "Idle" })
+SeaTab:AddToggle({
+	["Name"] = "Auto Buy & Sail Boat (Sea Events)",
+	["Description"] = "Automatically buys a boat at nearest dock, boards it and sails to Sea Level when no sea target is alive",
+	["Default"] = true,
+	["Callback"] = function(v) _G["AutoSeaSail"] = v end,
+})
+SeaTab:AddToggle({
+	["Name"] = "Auto Sea Skills (Z X C V)",
+	["Description"] = "Cycles Fruit / Melee / Sword / Gun every 2s and casts mastery-unlocked skills aimed at the target",
+	["Default"] = true,
+	["Callback"] = function(v) _G["AutoSeaSkills"] = v end,
+})
+SeaTab:AddToggle({
+	["Name"] = "Dodge Terrorshark Skills & Dive",
+	["Description"] = "Flies up when Terrorshark dives, winds up an animation, charges, leaps, or spawns SpinSlash FX",
+	["Default"] = true,
+	["Callback"] = function(v) _G["DodgeShark"] = v end,
+})
+SeaTab:AddToggle({
+	["Name"] = "Orbit Around Sea Target",
+	["Description"] = "OFF = hover directly above target X/Z (Y + n); ON = 35-stud circle around it",
+	["Default"] = false,
+	["Callback"] = function(v) _G["SeaOrbit"] = v end,
+})
+SeaTab:AddToggle({
+	["Name"] = "Lift Own Boat While Fighting",
+	["Description"] = "Keeps your boat above the waves during fights so sharks/ship raids cannot sink it",
+	["Default"] = true,
+	["Callback"] = function(v) _G["LiftBoatInFight"] = v end,
+})
+SeaTab:AddSlider({
+	["Name"] = "Sea Farm Height (Y + n)", ["Min"] = 10, ["Max"] = 80, ["Increment"] = 1, ["Default"] = 30,
+	["Callback"] = function(v) _G["SeaFarmHeight"] = L_1_["Num"](v, 30) end,
+})
+SeaTab:AddSlider({
+	["Name"] = "Terror Dodge Height (above sea)", ["Min"] = 30, ["Max"] = 150, ["Increment"] = 5, ["Default"] = 55,
+	["Callback"] = function(v) _G["TerrorDodgeSeaY"] = L_1_["Num"](v, 55) end,
+})
+SeaTab:AddSlider({
+	["Name"] = "Min Height Above Diving Shark", ["Min"] = 40, ["Max"] = 200, ["Increment"] = 5, ["Default"] = 90,
+	["Callback"] = function(v) _G["TerrorDodgeOffset"] = L_1_["Num"](v, 90) end,
+})
+SeaTab:AddSlider({
+	["Name"] = "Dive Detect Y (below surface)", ["Min"] = -20, ["Max"] = -1, ["Increment"] = 1, ["Default"] = -3,
+	["Callback"] = function(v) _G["TerrorDiveY"] = L_1_["Num"](v, -3) end,
+})
+SeaTab:AddSlider({
+	["Name"] = "Sea Beast Hover Height", ["Min"] = 40, ["Max"] = 200, ["Increment"] = 5, ["Default"] = 70,
+	["Callback"] = function(v) _G["BeastHeight"] = L_1_["Num"](v, 70) end,
+})
+
+task["spawn"](function()
+	local mv = L_1_["Move"]
+	local TERROR_FX = {
+		"FinalSpinAttachment", "GroundExplosionSplashStart", "SpinSlash", "SpinSlash3", "SpinSlash4",
+	}
+	local SEA_ENTITY_FLAGS = {
+		"Shark", "Piranha", "TerrorShark", "MobCrew", "HCM", "PGB", "FishBoat", "SeaBeast1", "Leviathan1",
+	}
+	local seenTracks = setmetatable({}, { __mode = "k" })
+	local st = {
+		buyIdx = 1, lastBuyAt = 0, buyList = nil,
+		lastSitAt = 0, lastFxScan = 0, fxNear = false,
+		dodgeUntil = 0, isDiving = false, lastDodgeWhy = nil,
+		orbitAngle = 0, orbitDir = 1, orbitFlipAt = 0,
+		patrolIdx = 1, lastBoatLift = 0, lastUiAt = 0,
+	}
+
+	-- Authoritative UI flags: background quest cleanups (Dojoo / DragoV3) write _G[...] = false
+	-- when they finish; that must NEVER silently turn off a toggle the user enabled in the UI.
+	L_1_["SeaUserFlags"] = L_1_["SeaUserFlags"] or {}
+	local function seaOn(name)
+		local u = L_1_["SeaUserFlags"][name]
+		if u ~= nil then return u end
+		return _G[name] == true
+	end
+	L_1_["SeaFlagOn"] = seaOn
+
+	local function anyEntityOn()
+		for _, f in ipairs(SEA_ENTITY_FLAGS) do
+			if seaOn(f) then return true end
+		end
+		return false
+	end
+
+	local function anySeaWork()
+		return seaOn("SailBoats") or (_G["AutoSeaSail"] ~= false and anyEntityOn())
+	end
+
+	local function classifyEnemy(m)
+		local nm = tostring(m["Name"])
+		local low = string["lower"](nm)
+		if string["find"](low, "terrorshark", 1, true) then
+			return seaOn("TerrorShark") and "shark" or nil, "Terrorshark"
+		end
+		if nm == "Shark" then return seaOn("Shark") and "fish" or nil, "Shark" end
+		if nm == "Piranha" then return seaOn("Piranha") and "fish" or nil, "Piranha" end
+		if nm == "Fish Crew Member" then return seaOn("MobCrew") and "crew" or nil, nm end
+		if nm == "Haunted Crew Member" then return seaOn("HCM") and "crew" or nil, nm end
+		if m:GetAttribute("IsBoat") or m:FindFirstChild("VehicleSeat") or m:FindFirstChild("Engine") then
+			if nm == "FishBoat" or nm == "GhostShip" then
+				return (seaOn("FishBoat") or seaOn("PGB")) and "boat" or nil, nm
+			end
+			if nm == "PirateBrigade" or nm == "PirateGrandBrigade" then
+				return seaOn("PGB") and "boat" or nil, nm
+			end
+		end
+		return nil, nm
+	end
+
+	local function findNearestSeaTarget(refPos)
+		local best, bestD = nil, math["huge"]
+		local enemies = workspace:FindFirstChild("Enemies")
+		if enemies then
+			for _, m in ipairs(enemies:GetChildren()) do
+				if m:IsA("Model") then
+					local cls, label = classifyEnemy(m)
+					if cls then
+						local root = L_1_["GetEnemyRoot"](m)
+						local hp, maxhp = L_1_["GetEnemyHP"](m)
+						if root and hp > 0 then
+							local d = (root["Position"] - refPos)["Magnitude"]
+							if d <= 6000 and d < bestD then
+								bestD = d
+								best = { model = m, root = root, cls = cls, label = label, hp = hp, maxhp = maxhp, dist = d }
+							end
+						end
+					end
+				end
+			end
+		end
+		local sbs = workspace:FindFirstChild("SeaBeasts")
+		if sbs then
+			for _, m in ipairs(sbs:GetChildren()) do
+				if m:IsA("Model") then
+					local low = string["lower"](tostring(m["Name"]))
+					local isLevi = string["find"](low, "leviathan", 1, true) ~= nil or m:FindFirstChild("Leviathan Segment") ~= nil
+					local allowed = (isLevi and seaOn("Leviathan1")) or ((not isLevi) and seaOn("SeaBeast1"))
+					if isLevi and m:GetAttribute("HealthEnabled") == false and not m:FindFirstChild("Leviathan Segment") then
+						allowed = false
+					end
+					if allowed then
+						local root = m:FindFirstChild("Leviathan Segment") or L_1_["GetEnemyRoot"](m)
+						local hp, maxhp = L_1_["GetEnemyHP"](m)
+						if root and hp > 0 then
+							local d = (root["Position"] - refPos)["Magnitude"]
+							if d <= 6000 and d < bestD then
+								bestD = d
+								best = { model = m, root = root, cls = isLevi and "leviathan" or "beast", label = isLevi and "Leviathan" or "Sea Beast", hp = hp, maxhp = maxhp, dist = d }
+							end
+						end
+					end
+				end
+			end
+		end
+		return best
+	end
+
+	local function unwantedThreatNear(boatPos)
+		local enemies = workspace:FindFirstChild("Enemies")
+		if not enemies then return false end
+		for _, m in ipairs(enemies:GetChildren()) do
+			if m:IsA("Model") then
+				local cls = classifyEnemy(m)
+				if not cls then
+					local nm = tostring(m["Name"])
+					local low = string["lower"](nm)
+					local threat = string["find"](low, "terrorshark", 1, true)
+						or nm == "FishBoat" or nm == "PirateBrigade" or nm == "PirateGrandBrigade" or nm == "GhostShip"
+					if threat then
+						local root = L_1_["GetEnemyRoot"](m)
+						local hp = L_1_["GetEnemyHP"](m)
+						if root and hp > 0 and (root["Position"] - boatPos)["Magnitude"] <= 700 then return true end
+					end
+				end
+			end
+		end
+		return false
+	end
+
+	local function nearestDockCF(pos)
+		if World2 then return CFrame["new"](94, 10, 2951) end
+		local tiki = Vector3["new"](-16928.9, 7.8, 434.6)
+		local port = Vector3["new"](-6123, 16, -2247)
+		if (pos - tiki)["Magnitude"] <= (pos - port)["Magnitude"] then
+			return CFrame["new"](tiki)
+		end
+		return CFrame["new"](port)
+	end
+
+	local function buildBuyList()
+		local out, seen = {}, {}
+		local sel = tostring(_G["SelectedBoat"] or "Beast Hunter")
+		local alt = string["find"](sel, " ", 1, true) and string["gsub"](sel, " ", "") or (sel == "BeastHunter" and "Beast Hunter" or sel)
+		for _, n in ipairs({ sel, alt, "Beast Hunter", "BeastHunter", "Guardian", "Lantern", "Sleigh", "PirateGrandBrigade", "MarineGrandBrigade", "PirateBrigade", "MarineBrigade", "PirateSloop", "Dinghy" }) do
+			if type(n) == "string" and n ~= "" and not seen[n] then
+				seen[n] = true
+				table["insert"](out, n)
+			end
+		end
+		return out
+	end
+
+	local function zoneCF(boatPos, seaY)
+		local lv = tostring(_G["UserDangerSc"] or _G["DangerSc"] or "Lv 4")
+		local zones = {
+			["Lv 1"] = Vector3["new"](-21998.4, seaY + 3, -682.3),
+			["Lv 2"] = Vector3["new"](-26779.5, seaY + 3, -822.9),
+			["Lv 3"] = Vector3["new"](-31172.0, seaY + 3, -2256.9),
+			["Lv 4"] = Vector3["new"](-34054.7, seaY + 3, -2560.1),
+			["Lv 5"] = Vector3["new"](-38887.6, seaY + 3, -2163.0),
+			["Lv 6"] = Vector3["new"](-44541.8, seaY + 3, -1244.9),
+		}
+		local center = zones[lv]
+		if center then
+			if (boatPos - center)["Magnitude"] <= 220 then
+				-- Hold inside the chosen danger zone instead of drifting into deeper danger levels.
+				local a = os.clock() * 0.08
+				return CFrame["new"](center["X"] + math["cos"](a) * 90, seaY + 3, center["Z"] + math["sin"](a) * 90), true
+			end
+			return CFrame["new"](center), false
+		end
+		-- Lv Infinite: patrol a triangle deep in Danger 6 west of Tiki
+		local tri = {
+			Vector3["new"](-46000, seaY + 3, -1500),
+			Vector3["new"](-48000, seaY + 3, 2000),
+			Vector3["new"](-44000, seaY + 3, 4000),
+		}
+		local goal = tri[st.patrolIdx]
+		if (boatPos - goal)["Magnitude"] <= 250 then
+			st.patrolIdx = (st.patrolIdx % #tri) + 1
+			goal = tri[st.patrolIdx]
+		end
+		return CFrame["new"](goal), false
+	end
+
+	local function checkAttackSignals(tgt, myPos, seaY, now)
+		local root = tgt.root
+		local pos = root["Position"]
+		local vel = Vector3["zero"]
+		pcall(function() vel = root["AssemblyLinearVelocity"] or Vector3["zero"] end)
+		local why = nil
+		-- 1. Wind-up animation: a newly playing NON-looped AnimationTrack on the creature
+		local anim = tgt.model:FindFirstChildWhichIsA("Animator", true)
+		if anim then
+			local ok, tracks = pcall(function() return anim:GetPlayingAnimationTracks() end)
+			if ok and type(tracks) == "table" then
+				local seen = seenTracks[tgt.model]
+				if not seen then seen = setmetatable({}, { __mode = "k" }) seenTracks[tgt.model] = seen end
+				for _, tr in ipairs(tracks) do
+					if not seen[tr] then
+						seen[tr] = true
+						local looped = true
+						pcall(function() looped = tr["Looped"] end)
+						if not looped then why = "windup anim" break end
+					end
+				end
+			end
+		end
+		-- 2. Super Charge: flat speed > 60 studs/s heading toward the player
+		local fv = Vector3["new"](vel["X"], 0, vel["Z"])
+		if not why and fv["Magnitude"] > 60 then
+			local to = Vector3["new"](myPos["X"] - pos["X"], 0, myPos["Z"] - pos["Z"])
+			if to["Magnitude"] > 1 and fv["Unit"]:Dot(to["Unit"]) > 0.6 then why = "charge" end
+		end
+		-- 3. Typhoon Splash leap: above water + 10 and rising fast
+		if not why and pos["Y"] > seaY + 10 and vel["Y"] > 20 then why = "leap" end
+		-- 4. Redz _WorldOrigin TerrorSkills FX within 100 studs (scanned at 5 Hz)
+		if now - st.lastFxScan >= 0.2 then
+			st.lastFxScan = now
+			st.fxNear = false
+			local wo = workspace:FindFirstChild("_WorldOrigin")
+			if wo then
+				for _, fxName in ipairs(TERROR_FX) do
+					local fx = wo:FindFirstChild(fxName)
+					if fx then
+						local okP, fxPos = pcall(function() return fx["Position"] or fx["WorldPosition"] end)
+						if okP and typeof(fxPos) == "Vector3" and (fxPos - pos)["Magnitude"] <= 100 then
+							st.fxNear = true
+							break
+						end
+					end
+				end
+			end
+		end
+		if not why and st.fxNear then why = "SpinSlash FX" end
+		-- 5. Dive hysteresis (NON-overlapping): enter below seaY + DiveY, exit only at >= seaY - 0.5
+		if tgt.cls == "shark" then
+			if pos["Y"] < seaY + (L_1_["Num"](_G["TerrorDiveY"], -3)) then
+				st.isDiving = true
+			elseif pos["Y"] >= seaY - 0.5 then
+				st.isDiving = false
+			end
+		else
+			st.isDiving = false
+		end
+		if why then
+			st.dodgeUntil = now + 1.2
+			st.lastDodgeWhy = why
+		end
+		if st.isDiving then st.lastDodgeWhy = "diving" end
+		return st.isDiving or (now < st.dodgeUntil), st.lastDodgeWhy
+	end
+
+	L_1_["_seaDebug"] = {
+		state = st,
+		checkAttackSignals = checkAttackSignals,
+		findNearestSeaTarget = findNearestSeaTarget,
+		classifyEnemy = classifyEnemy,
+		nearestDockCF = nearestDockCF,
+		buildBuyList = buildBuyList,
+		zoneCF = zoneCF,
+	}
+
+	while task["wait"](0.1) do
+		if not anySeaWork() then
+			if L_1_["SeaTarget"] or L_1_["SeaStatus"] ~= "Idle" then
+				L_1_["SeaTarget"] = nil
+				L_1_["SeaStatus"] = "Idle"
+				L_1_["SeaDodgeReason"] = nil
+				st.isDiving, st.dodgeUntil, st.buyList, st.buyIdx = false, 0, nil, 1
+				mv.AllowSit = false
+				if mv._seaLift then mv.AutoBoatHeight = false mv._seaLift = nil end
+				L_1_["ShrinkHitbox"]()
+			end
+			continue
+		end
 		pcall(function()
-			if _G["Shark"] then
-				local L_1265_ = {}
-				L_1265_[2] = {
-					"Shark"
-				}
-				if CheckShark() then
-					for L_1266_forvar0, L_1267_forvar1 in pairs(workspace["Enemies"]:GetChildren()) do
-						local L_1268_ = {}
-						L_1268_[2], L_1268_[3] = L_1266_forvar0, L_1267_forvar1
-						if table["find"](L_1265_[2], L_1268_[3]["Name"]) then
-							if L_1_[4]["Alive"](L_1268_[3]) then
-								repeat
-									task["wait"]()
-									L_1_[4]["Kill"](L_1268_[3], _G["Shark"])
-								until _G["Shark"] == false or not L_1268_[3]["Parent"] or L_1268_[3]["Humanoid"]["Health"] <= 0
-							end
-						end
+			local char = plr["Character"]
+			local hrp = char and char:FindFirstChild("HumanoidRootPart")
+			local hum = char and char:FindFirstChildOfClass("Humanoid")
+			if not hrp or not hum or hum["Health"] <= 0 then return end
+			local myPos = hrp["Position"]
+			local seaY = L_1_["GetSeaSurfaceY"]()
+			local now = os.clock()
+			local boat, boatPart = mv:FindMyBoat()
+			local refPos = (boatPart and hum["Sit"]) and boatPart["Position"] or myPos
+			local tgt = findNearestSeaTarget(refPos)
+			L_1_["SeaTarget"] = tgt and tgt.model or nil
+
+			if tgt then
+				mv.AllowSit = false
+				if mv._seaLift then mv.AutoBoatHeight = false mv._seaLift = nil end
+				-- Leave seat cleanly before flying (StepToCFrame breaks SeatWeld on frame 1)
+				if hum["Sit"] or hum["SeatPart"] ~= nil then
+					L_1_["SeaStatus"] = "Unseating to engage " .. tostring(tgt.label)
+					hum["Sit"] = false
+					pcall(function() hum:ChangeState(Enum["HumanoidStateType"]["Jumping"]) end)
+					return
+				end
+				-- Keep our boat parked above the waves nearby so nothing sinks it mid-fight
+				if boat and boatPart and _G["LiftBoatInFight"] ~= false and now - st.lastBoatLift >= 0.5 then
+					st.lastBoatLift = now
+					if boatPart["Position"]["Y"] < seaY + 45 then
+						pcall(function()
+							local bpCF = boatPart["CFrame"]
+							local newRootCF = CFrame["new"](bpCF["X"], seaY + 60, bpCF["Z"]) * bpCF["Rotation"]
+							boat:PivotTo(newRootCF * bpCF:Inverse() * boat:GetPivot())
+						end)
 					end
 				end
-			end
-			if _G["TerrorShark"] then
-				local L_1269_ = {}
-				L_1269_[2] = {
-					"Terrorshark"
-				}
-				if CheckTerrorShark() then
-					for L_1270_forvar0, L_1271_forvar1 in pairs(workspace["Enemies"]:GetChildren()) do
-						local L_1272_ = {}
-						L_1272_[2], L_1272_[1] = L_1270_forvar0, L_1271_forvar1
-						if table["find"](L_1269_[2], L_1272_[1]["Name"]) then
-							if L_1_[4]["Alive"](L_1272_[1]) then
-								repeat
-									task["wait"]()
-									L_1_[4]["KillSea"](L_1272_[1], _G["TerrorShark"])
-								until _G["TerrorShark"] == false or not L_1272_[1]["Parent"] or L_1272_[1]["Humanoid"]["Health"] <= 0
-							end
-						end
+
+				local root = tgt.root
+				local rpos = root["Position"]
+				local h = L_1_["Num"](_G["SeaFarmHeight"], 30)
+				local dodging, why = false, nil
+				local allowCast = true
+				local goalPos
+
+				if tgt.cls == "shark" or tgt.cls == "fish" then
+					L_1_["GrowHitbox"](root, 60)
+					if _G["DodgeShark"] ~= false then
+						dodging, why = checkAttackSignals(tgt, myPos, seaY, now)
+					else
+						st.isDiving = false
 					end
-				end
-			end
-			if _G["Piranha"] then
-				local L_1273_ = {}
-				L_1273_[1] = {
-					"Piranha"
-				}
-				if CheckPiranha() then
-					for L_1274_forvar0, L_1275_forvar1 in pairs(workspace["Enemies"]:GetChildren()) do
-						local L_1276_ = {}
-						L_1276_[3], L_1276_[2] = L_1274_forvar0, L_1275_forvar1
-						if table["find"](L_1273_[1], L_1276_[2]["Name"]) then
-							if L_1_[4]["Alive"](L_1276_[2]) then
-								repeat
-									task["wait"]()
-									L_1_[4]["Kill"](L_1276_[2], _G["Piranha"])
-								until _G["Piranha"] == false or not L_1276_[2]["Parent"] or L_1276_[2]["Humanoid"]["Health"] <= 0
-							end
-						end
+					local baseY = math["max"](seaY + 6, rpos["Y"] + h)
+					if dodging and tgt.cls == "shark" then
+						baseY = math["max"](seaY + (L_1_["Num"](_G["TerrorDodgeSeaY"], 55)), rpos["Y"] + (L_1_["Num"](_G["TerrorDodgeOffset"], 90)))
 					end
-				end
-			end
-			if _G["MobCrew"] then
-				local L_1277_ = {}
-				L_1277_[2] = {
-					"Fish Crew Member"
-				}
-				if CheckFishCrew() then
-					for L_1278_forvar0, L_1279_forvar1 in pairs(workspace["Enemies"]:GetChildren()) do
-						local L_1280_ = {}
-						L_1280_[2], L_1280_[1] = L_1278_forvar0, L_1279_forvar1
-						if table["find"](L_1277_[2], L_1280_[1]["Name"]) then
-							if L_1_[4]["Alive"](L_1280_[1]) then
-								repeat
-									task["wait"]()
-									L_1_[4]["Kill"](L_1280_[1], _G["MobCrew"])
-								until _G["MobCrew"] == false or not L_1280_[1]["Parent"] or L_1280_[1]["Humanoid"]["Health"] <= 0
-							end
-						end
+					-- Deep underwater (>12 studs): unhittable window -> hold skill casts until it rises
+					if rpos["Y"] < seaY - 12 then allowCast = false end
+					goalPos = Vector3["new"](rpos["X"], baseY, rpos["Z"])
+				elseif tgt.cls == "beast" or tgt.cls == "leviathan" then
+					L_1_["GrowHitbox"](root, 60)
+					local bh = L_1_["Num"](_G["BeastHeight"], 70)
+					local submerged = (tgt.cls == "beast") and (rpos["Y"] < seaY - 8)
+					if submerged then
+						allowCast = false
+						dodging, why = true, "beast submerged (waiting)"
 					end
+					goalPos = Vector3["new"](rpos["X"], math["max"](seaY + bh, rpos["Y"] + 35), rpos["Z"])
+				elseif tgt.cls == "boat" then
+					L_1_["GrowHitbox"](root, 60)
+					-- FIX: old code hovered at -50 BELOW engine (underwater); hover +30 ABOVE deck
+					goalPos = Vector3["new"](rpos["X"], math["max"](seaY + 25, rpos["Y"] + 30), rpos["Z"])
+				else -- crew member
+					L_1_["ShrinkHitbox"]()
+					h = L_1_["Num"](_G["FarmDistanceY"], 20)
+					goalPos = rpos + Vector3["new"](0, h, 0)
 				end
-			end
-			if _G["HCM"] then
-				local L_1281_ = {}
-				L_1281_[1] = {
-					"Haunted Crew Member"
-				}
-				if CheckHauntedCrew() then
-					for L_1282_forvar0, L_1283_forvar1 in pairs(workspace["Enemies"]:GetChildren()) do
-						local L_1284_ = {}
-						L_1284_[1], L_1284_[3] = L_1282_forvar0, L_1283_forvar1
-						if table["find"](L_1281_[1], L_1284_[3]["Name"]) then
-							if L_1_[4]["Alive"](L_1284_[3]) then
-								repeat
-									task["wait"]()
-									L_1_[4]["Kill"](L_1284_[3], _G["HCM"])
-								until _G["HCM"] == false or not L_1284_[3]["Parent"] or L_1284_[3]["Humanoid"]["Health"] <= 0
-							end
-						end
+
+				if _G["SeaOrbit"] and tgt.cls ~= "crew" then
+					if now >= st.orbitFlipAt then
+						st.orbitDir = -st.orbitDir
+						st.orbitFlipAt = now + 1.5 + math["random"]() * 1.5
 					end
+					local rOrb = (tgt.cls == "beast" or tgt.cls == "leviathan") and 50 or 30
+					st.orbitAngle = (st.orbitAngle or 0) + st.orbitDir * 1.2
+					goalPos = Vector3["new"](rpos["X"] + math["cos"](st.orbitAngle) * rOrb, goalPos["Y"], rpos["Z"] + math["sin"](st.orbitAngle) * rOrb)
 				end
-			end
-			if _G["SeaBeast1"] then
-				if workspace["SeaBeasts"]:FindFirstChild("SeaBeast1") then
-					for L_1285_forvar0, L_1286_forvar1 in pairs(workspace["SeaBeasts"]:GetChildren()) do
-						local L_1287_ = {}
-						L_1287_[1], L_1287_[3] = L_1285_forvar0, L_1286_forvar1
-						if L_1287_[3]:FindFirstChild("HumanoidRootPart") and (L_1287_[3]:FindFirstChild("Health") and L_1287_[3]["Health"]["Value"] > 0) then
-							repeat
-								task["wait"]()
-							local sbPos = L_1287_[3]["HumanoidRootPart"]["Position"]
-							L_1_["Move"].ArriveDist = 10
-							_tp(CFrame["new"](sbPos["X"], 200, sbPos["Z"]))
-								if L_1_[45]:DistanceFromCharacter(L_1287_[3]["HumanoidRootPart"]["CFrame"]["Position"]) <= 500 then
-									AitSeaSkill_Custom = L_1287_[3]["HumanoidRootPart"]["CFrame"]
-									MousePos = AitSeaSkill_Custom["Position"]
-									if CheckF() then
-										weaponSc("Blox Fruit")
-										Useskills("Blox Fruit", "Z")
-										Useskills("Blox Fruit", "X")
-										Useskills("Blox Fruit", "C")
-									else
-										Useskills("Melee", "Z")
-										Useskills("Melee", "X")
-										Useskills("Melee", "C")
-										wait(.1)
-										Useskills("Sword", "Z")
-										Useskills("Sword", "X")
-										wait(.1)
-										Useskills("Blox Fruit", "Z")
-										Useskills("Blox Fruit", "X")
-										Useskills("Blox Fruit", "C")
-										wait(.1)
-										Useskills("Gun", "Z")
-										Useskills("Gun", "X")
-									end
-								end
-							until _G["SeaBeast1"] == false or not L_1287_[3]:FindFirstChild("HumanoidRootPart") or not L_1287_[3]["Parent"] or L_1287_[3]["Health"]["Value"] <= 0
-						end
-					end
+
+				L_1_["SeaDodgeReason"] = dodging and why or nil
+				local distFlat = (Vector3["new"](myPos["X"], 0, myPos["Z"]) - Vector3["new"](rpos["X"], 0, rpos["Z"]))["Magnitude"]
+				local faceCF = (distFlat > 0.5) and CFrame["lookAt"](goalPos, rpos) or (CFrame["new"](goalPos) * CFrame["Angles"](-math["pi"] / 2, 0, 0))
+				mv.ArriveDist = 3
+				L_1_["SetAimTarget"](rpos, root)
+				_tp(faceCF, true)
+
+				if tgt.cls == "crew" then
+					EquipWeapon(_G["SelectWeapon"])
+					if not char:FindFirstChildOfClass("Tool") then L_1_["EnsureAnyWeapon"]() end
 				end
-			end
-			if _G["Leviathan1"] then
-				if workspace["SeaBeasts"]:FindFirstChild("Leviathan") then
-					for L_1288_forvar0, L_1289_forvar1 in pairs(workspace["SeaBeasts"]:GetChildren()) do
-						local L_1290_ = {}
-						L_1290_[2], L_1290_[3] = L_1288_forvar0, L_1289_forvar1
-						if L_1290_[3]:FindFirstChild("HumanoidRootPart") and (L_1290_[3]:FindFirstChild("Leviathan Segment") and (L_1290_[3]:FindFirstChild("Health") and L_1290_[3]["Health"]["Value"] > 0)) then
-							repeat
-								task["wait"]()
-								spawn(function()
-									_tp(CFrame["new"](L_1290_[3]["HumanoidRootPart"]["Position"]["X"], (game:GetService("Workspace"))["Map"]["WaterBase-Plane"]["Position"]["Y"] + 200, L_1290_[3]["HumanoidRootPart"]["Position"]["Z"]))
+				L_1_["SeaSkillCaster"](rpos, allowCast)
+				if not _G["Seriality"] and allowCast and type(AttackNoCoolDown) == "function" then
+					pcall(AttackNoCoolDown)
+				end
+
+				local modeTxt = dodging and ("DODGE (" .. tostring(why) .. ")") or "ATTACK"
+				L_1_["SeaStatus"] = string.format("%s %s [HP %d/%d] | hover Y=%.0f (sea %.1f)", modeTxt, tostring(tgt.label), math["floor"](tgt.hp), math["floor"](tgt.maxhp), goalPos["Y"], seaY)
+			else
+				-- No alive enabled target: boat lifecycle (buy -> board -> sail)
+				st.isDiving, st.dodgeUntil = false, 0
+				L_1_["SeaDodgeReason"] = nil
+				L_1_["ShrinkHitbox"]()
+				if not World3 and not World2 then
+					L_1_["SeaStatus"] = "Sea Events require Sea 2 / Sea 3"
+					return
+				end
+				if not boat then
+					mv.AllowSit = false
+					local dockCF = nearestDockCF(myPos)
+					local distDock = (myPos - dockCF["Position"])["Magnitude"]
+					if distDock > 9 then
+						st.buyList, st.buyIdx = nil, 1
+						mv.ArriveDist = 4
+						L_1_["SeaStatus"] = string.format("Flying to Boat Dealer (%.0f m)", distDock)
+						_tp(dockCF * CFrame["new"](0, 4, 0), true)
+					else
+						if not st.buyList then st.buyList = buildBuyList() st.buyIdx = 1 end
+						if now - st.lastBuyAt >= 1.4 then
+							st.lastBuyAt = now
+							local name = st.buyList[st.buyIdx]
+							if name then
+								L_1_["SeaStatus"] = "Buying boat: " .. tostring(name)
+								pcall(function()
+									replicated["Remotes"]["CommF_"]:InvokeServer("BuyBoat", name)
 								end)
-								if L_1_[45]:DistanceFromCharacter(L_1290_[3]["HumanoidRootPart"]["CFrame"]["Position"]) <= 500 then
-									MousePos = (L_1290_[3]:FindFirstChild("Leviathan Segment"))["Position"]
-									if CheckF() then
-										weaponSc("Blox Fruit")
-										Useskills("Blox Fruit", "Z")
-										Useskills("Blox Fruit", "X")
-										Useskills("Blox Fruit", "C")
-									else
-										Useskills("Melee", "Z")
-										Useskills("Melee", "X")
-										Useskills("Melee", "C")
-										wait(.1)
-										Useskills("Sword", "Z")
-										Useskills("Sword", "X")
-										wait(.1)
-										Useskills("Blox Fruit", "Z")
-										Useskills("Blox Fruit", "X")
-										Useskills("Blox Fruit", "C")
-										wait(.1)
-										Useskills("Gun", "Z")
-										Useskills("Gun", "X")
-									end
-								end
-							until _G["Leviathan1"] == false or not L_1290_[3]:FindFirstChild("HumanoidRootPart") or not L_1290_[3]["Parent"] or L_1290_[3]["Health"]["Value"] <= 0
+								st.buyIdx = (st.buyIdx % #st.buyList) + 1
+							end
+						else
+							L_1_["SeaStatus"] = "Waiting for boat spawn..."
 						end
+						if mv.ActiveTarget then mv:StopFlight("At boat dealer") end
+					end
+				else
+					st.buyList, st.buyIdx = nil, 1
+					local seat = boat:FindFirstChildWhichIsA("VehicleSeat", true)
+					if not seat then
+						L_1_["SeaStatus"] = "Owned boat has no VehicleSeat (" .. tostring(boat["Name"]) .. ")"
+						return
+					end
+					local seatedHere = hum["Sit"] and hum["SeatPart"] and hum["SeatPart"]:IsDescendantOf(boat)
+					if not seatedHere then
+						local dSeat = (myPos - seat["Position"])["Magnitude"]
+						mv.AllowSit = true
+						mv.ArriveDist = 3
+						L_1_["SeaStatus"] = string.format("Boarding %s (%.0f m)", tostring(boat["Name"]), dSeat)
+						_tp(seat["CFrame"] * CFrame["new"](0, 3, 0), true)
+						if dSeat <= 40 and now - st.lastSitAt >= 0.4 then
+							st.lastSitAt = now
+							pcall(function() seat:Sit(hum) end)
+						end
+					else
+						mv.AllowSit = false
+						local bpos = boatPart and boatPart["Position"] or seat["Position"]
+						local goal, holding = zoneCF(bpos, seaY)
+						if _G["SafeSail"] ~= false and unwantedThreatNear(bpos) then
+							mv.AutoBoatHeight = true
+							mv._seaLift = true
+						elseif mv._seaLift then
+							mv.AutoBoatHeight = false
+							mv._seaLift = nil
+						end
+						mv.ArriveDist = 5
+						local danger = tonumber(plr:GetAttribute("DangerLevel")) or 0
+						L_1_["SeaStatus"] = string.format("Sailing %s -> %s%s | Danger=%d", tostring(boat["Name"]), tostring(_G["UserDangerSc"] or _G["DangerSc"] or "Lv 4"), holding and " (holding zone)" or "", danger)
+						_tp(goal, true)
 					end
 				end
 			end
-			if _G["FishBoat"] then
-				if CheckEnemiesBoat() then
-					for L_1291_forvar0, L_1292_forvar1 in pairs(workspace["Enemies"]:GetChildren()) do
-						local L_1293_ = {}
-						L_1293_[1], L_1293_[2] = L_1291_forvar0, L_1292_forvar1
-						if L_1293_[2]:FindFirstChild("Health") and (L_1293_[2]["Health"]["Value"] > 0 and L_1293_[2]:FindFirstChild("VehicleSeat")) then
-							repeat
-								task["wait"]()
-								spawn(function()
-									if L_1293_[2]["Name"] == "FishBoat" then
-										_tp(L_1293_[2]["Engine"]["CFrame"] * CFrame["new"](0, -50, -25))
-									end
-								end)
-								if L_1_[45]:DistanceFromCharacter(L_1293_[2]["Engine"]["CFrame"]["Position"]) <= 150 then
-									AitSeaSkill_Custom = L_1293_[2]["Engine"]["CFrame"]
-									MousePos = AitSeaSkill_Custom["Position"]
-									if CheckF() then
-										weaponSc("Blox Fruit")
-										Useskills("Blox Fruit", "Z")
-										Useskills("Blox Fruit", "X")
-										Useskills("Blox Fruit", "C")
-									else
-										Useskills("Melee", "Z")
-										Useskills("Melee", "X")
-										Useskills("Melee", "C")
-										wait(.1)
-										Useskills("Sword", "Z")
-										Useskills("Sword", "X")
-										wait(.1)
-										Useskills("Blox Fruit", "Z")
-										Useskills("Blox Fruit", "X")
-										Useskills("Blox Fruit", "C")
-										wait(.1)
-										Useskills("Gun", "Z")
-										Useskills("Gun", "X")
-									end
-								end
-							until _G["FishBoat"] == false or not L_1293_[2]:FindFirstChild("VehicleSeat") or L_1293_[2]["Health"]["Value"] <= 0
-						end
-					end
-				end
-			end
-			if _G["PGB"] then
-				if CheckPirateGrandBrigade() then
-					for L_1294_forvar0, L_1295_forvar1 in pairs(workspace["Enemies"]:GetChildren()) do
-						local L_1296_ = {}
-						L_1296_[3], L_1296_[2] = L_1294_forvar0, L_1295_forvar1
-						if L_1296_[2]:FindFirstChild("Health") and (L_1296_[2]["Health"]["Value"] > 0 and L_1296_[2]:FindFirstChild("VehicleSeat")) then
-							repeat
-								task["wait"]()
-								spawn(function()
-									if L_1296_[2]["Name"] == "PirateBrigade" then
-										_tp(L_1296_[2]["Engine"]["CFrame"] * CFrame["new"](0, -30, -10))
-									elseif L_1296_[2]["Name"] == "PirateGrandBrigade" then
-										_tp(L_1296_[2]["Engine"]["CFrame"] * CFrame["new"](0, -50, -50))
-									end
-								end)
-								if L_1_[45]:DistanceFromCharacter(L_1296_[2]["Engine"]["CFrame"]["Position"]) <= 150 then
-									AitSeaSkill_Custom = L_1296_[2]["Engine"]["CFrame"]
-									MousePos = AitSeaSkill_Custom["Position"]
-									if CheckF() then
-										weaponSc("Blox Fruit")
-										Useskills("Blox Fruit", "Z")
-										Useskills("Blox Fruit", "X")
-										Useskills("Blox Fruit", "C")
-									else
-										Useskills("Melee", "Z")
-										Useskills("Melee", "X")
-										Useskills("Melee", "C")
-										wait(.1)
-										Useskills("Sword", "Z")
-										Useskills("Sword", "X")
-										wait(.1)
-										Useskills("Blox Fruit", "Z")
-										Useskills("Blox Fruit", "X")
-										Useskills("Blox Fruit", "C")
-										wait(.1)
-										Useskills("Gun", "Z")
-										Useskills("Gun", "X")
-									end
-								end
-							until _G["PGB"] == false or not L_1296_[2]:FindFirstChild("VehicleSeat") or L_1296_[2]["Health"]["Value"] <= 0
-						end
-					end
-				end
+
+			if now - st.lastUiAt >= 0.4 then
+				st.lastUiAt = now
+				pcall(function()
+					local danger = tonumber(plr:GetAttribute("DangerLevel")) or 0
+					local boatTxt = boat and (tostring(boat["Name"]) .. " (" .. math["floor"](L_1_["GetEnemyHP"](boat)) .. " HP)") or "None"
+					SeaStatusPara:SetDesc(tostring(L_1_["SeaStatus"]) .. "\nBoat: " .. boatTxt .. " | Danger Level: " .. tostring(danger))
+				end)
 			end
 		end)
 	end
 end)
+-- =================== END NEXUS SEA ENGINE ===================
+
 L_1_[93]["SeaEvent"]:AddSection({
 	L_1_[2]({
 		"Kitsune Island / Eve";
@@ -16096,32 +16764,35 @@ task["spawn"](function()
 			if not GetBP("Special Microchip") then
 				return
 			end
-			if World2 then
-				local L_1491_ = {}
-				L_1491_[2] = workspace["Map"]["CircleIsland"]["RaidSummon2"]["Button"]["Main"]
-				if L_1491_[2] then
-					if L_1491_[2]:FindFirstChild("ProximityPrompt") then
-						fireproximityprompt(L_1491_[2]["ProximityPrompt"])
-					elseif L_1491_[2]:FindFirstChild("ClickDetector") then
-						fireclickdetector(L_1491_[2]["ClickDetector"])
-					end
+			if not L_1_["Move"].ActiveTarget then
+				local btn = nil
+				if World2 then
+					local ci = workspace["Map"]:FindFirstChild("CircleIsland")
+					local rs = ci and ci:FindFirstChild("RaidSummon2")
+					local bt = rs and rs:FindFirstChild("Button")
+					btn = bt and bt:FindFirstChild("Main")
+				elseif World3 then
+					local bc = workspace["Map"]:FindFirstChild("Boat Castle")
+					local rs = bc and bc:FindFirstChild("RaidSummon2")
+					local bt = rs and rs:FindFirstChild("Button")
+					btn = bt and bt:FindFirstChild("Main")
 				end
-			end
-			if World3 then
-				local L_1492_ = {}
-				L_1492_[1] = workspace["Map"]["Boat Castle"]["RaidSummon2"]["Button"]["Main"]
-				if L_1492_[1] then
-					if L_1492_[1]:FindFirstChild("ProximityPrompt") then
-						fireproximityprompt(L_1492_[1]["ProximityPrompt"])
-					elseif L_1492_[1]:FindFirstChild("ClickDetector") then
-						fireclickdetector(L_1492_[1]["ClickDetector"])
+				if btn then
+					local hrp = L_1490_[2]["Character"] and L_1490_[2]["Character"]:FindFirstChild("HumanoidRootPart")
+					if hrp and (hrp["Position"] - btn["Position"])["Magnitude"] > 25 then
+						_tp(btn["CFrame"] * CFrame["new"](0, 5, 0), true)
+						return
 					end
+					local pp = btn:FindFirstChild("ProximityPrompt")
+					local cd = btn:FindFirstChild("ClickDetector")
+					if pp and type(fireproximityprompt) == "function" then pcall(fireproximityprompt, pp)
+					elseif cd and type(fireclickdetector) == "function" then pcall(fireclickdetector, cd) end
 				end
 			end
 		end)
 	end
 end)
--- ===================== NEXUS RAID ENGINE (nearest-enemy + monotonic island progress) =====================
+-- ===================== NEXUS RAID ENGINE (v3.3: nearest-enemy + opened-island + unstick) =====================
 L_1_["RaidStatus"] = "Idle"
 L_1_["RaidTarget"] = nil
 L_1_["_raidIslandIdx"] = nil
@@ -16130,7 +16801,7 @@ L_1_["_raidAnchorSince"] = nil
 
 Raiding = L_1_[93]["Raids"]:AddToggle({
 	["Name"] = "Auto Raid + Next Island",
-	["Description"] = "Flies to nearest alive raid NPC; advances Island 1 -> 5 without bouncing back",
+	["Description"] = "Flies to nearest alive raid NPC; follows highest opened Island 1 -> 5 without bouncing back; unsticks if no HP drops for 8s",
 	["Default"] = false,
 	["Callback"] = function(v)
 		_G["Raiding"] = v
@@ -16148,12 +16819,24 @@ task["spawn"](function()
 		Shark = true, Terrorshark = true, Piranha = true, ["Sea Beast"] = true, Leviathan = true,
 		FishBoat = true, PirateBrigade = true, PirateGrandBrigade = true, GhostShip = true,
 	}
+	local stuck = { lastHp = nil, lastCount = nil, lastAt = 0, relocIdx = 0, relocUntil = 0 }
+	local function resetStuck(now)
+		stuck.lastHp, stuck.lastCount, stuck.lastAt, stuck.relocIdx, stuck.relocUntil = nil, nil, now or os.clock(), 0, 0
+	end
+	local function relocSpot(pos, k)
+		local i = (math.max(k, 1) - 1) % 4
+		if i == 0 then return pos + Vector3["new"](0, 8, 0) end
+		local a = math.rad((i - 1) * 120)
+		return pos + Vector3["new"](math.cos(a) * 14, 5, math.sin(a) * 14)
+	end
+
 	while task["wait"](0.15) do
 		if not _G["Raiding"] then
 			if L_1_["RaidTarget"] or L_1_["_raidTravelToIdx"] then
 				L_1_["RaidTarget"] = nil
 				L_1_["_raidIslandIdx"] = nil
 				L_1_["_raidTravelToIdx"] = nil
+				resetStuck()
 			end
 			continue
 		end
@@ -16162,6 +16845,7 @@ task["spawn"](function()
 				L_1_["RaidTarget"] = nil
 				L_1_["_raidIslandIdx"] = nil
 				L_1_["_raidTravelToIdx"] = nil
+				resetStuck()
 				L_1_["RaidStatus"] = "Waiting for raid start..."
 				if L_1_["Move"] then L_1_["Move"].Status = "Raid: waiting for raid start" end
 				return
@@ -16185,6 +16869,9 @@ task["spawn"](function()
 			end
 
 			local islands = GetRaidIslands()
+			local myPos = hrp["Position"]
+			local now = os.clock()
+
 			local function nearestIslandIdx(pos)
 				local bi, bd = nil, math["huge"]
 				for _, isl in ipairs(islands) do
@@ -16196,25 +16883,42 @@ task["spawn"](function()
 				return bi, bd
 			end
 
-			local myPos = hrp["Position"]
+			-- Newest OPENED island (Island 5 -> 1): only opened islands exist in Locations during a raid.
+			-- Prefer one within 3000 studs; otherwise highest opened marker anywhere.
+			local openedIdx, farIdx = nil, nil
+			for i = #islands, 1, -1 do
+				local isl = islands[i]
+				if isl.pos then
+					farIdx = farIdx or isl.idx
+					if (isl.pos - myPos)["Magnitude"] <= 3000 then
+						openedIdx = isl.idx
+						break
+					end
+				end
+			end
 			local nearMyIdx = nearestIslandIdx(myPos)
-			local progress = L_1_["_raidIslandIdx"] or nearMyIdx or 1
+			local progress = L_1_["_raidIslandIdx"] or 1
+			local detectedIdx = openedIdx or farIdx -- farIdx only when NO island marker is within 3000 studs
+			if detectedIdx and detectedIdx > progress then progress = detectedIdx end
 			if nearMyIdx and nearMyIdx > progress then progress = nearMyIdx end
 			L_1_["_raidIslandIdx"] = progress
 
-			-- Nearest alive enemy to PLAYER across raid islands (same selection rule as Farm Nearest)
+			-- Nearest alive enemy to PLAYER across opened raid islands (same selection rule as Farm Nearest)
 			local best, bestD = nil, math["huge"]
+			local hpSum, aliveCount = 0, 0
 			for _, m in ipairs(workspace["Enemies"]:GetChildren()) do
 				if m:IsA("Model") and not m:GetAttribute("IsBoat") and not seaNames[m["Name"]] then
-					local h = m:FindFirstChildOfClass("Humanoid") or m:FindFirstChild("Humanoid")
-					local r = m:FindFirstChild("HumanoidRootPart")
-					if h and r and h["Health"] > 0 then
+					local r = L_1_["GetEnemyRoot"](m)
+					local hp = L_1_["GetEnemyHP"](m)
+					if r and hp > 0 and r["Position"]["Y"] > -5 then
 						local allowed = true
 						if #islands > 0 then
-							local _, dIsl = nearestIslandIdx(r["Position"])
-							allowed = (dIsl ~= nil and dIsl <= 800)
+							local islIdx, dIsl = nearestIslandIdx(r["Position"])
+							allowed = (dIsl ~= nil and dIsl <= 1000)
 						end
 						if allowed then
+							hpSum += hp
+							aliveCount += 1
 							local d = (r["Position"] - myPos)["Magnitude"]
 							if d < bestD then bestD, best = d, m end
 						end
@@ -16224,16 +16928,16 @@ task["spawn"](function()
 
 			local function validTarget(m)
 				if not m or not m["Parent"] then return false end
-				local h = m:FindFirstChildOfClass("Humanoid") or m:FindFirstChild("Humanoid")
-				local r = m:FindFirstChild("HumanoidRootPart")
-				return h ~= nil and r ~= nil and h["Health"] > 0
+				local r = L_1_["GetEnemyRoot"](m)
+				return r ~= nil and L_1_["GetEnemyHP"](m) > 0
 			end
 
 			local cur = L_1_["RaidTarget"]
 			if best then
 				L_1_["_raidTravelToIdx"] = nil
 				if cur and validTarget(cur) then
-					local curD = (cur["HumanoidRootPart"]["Position"] - myPos)["Magnitude"]
+					local cr = L_1_["GetEnemyRoot"](cur)
+					local curD = (cr["Position"] - myPos)["Magnitude"]
 					if best ~= cur and (bestD + 75) < curD then cur = best end
 				else
 					cur = best
@@ -16244,20 +16948,43 @@ task["spawn"](function()
 			L_1_["RaidTarget"] = cur
 
 			if cur then
-				local islIdx = nearestIslandIdx(cur["HumanoidRootPart"]["Position"])
+				local cr = L_1_["GetEnemyRoot"](cur)
+				local islIdx = nearestIslandIdx(cr["Position"])
 				if islIdx and islIdx > progress then
 					progress = islIdx
 					L_1_["_raidIslandIdx"] = progress
 				end
-				local dist = (cur["HumanoidRootPart"]["Position"] - myPos)["Magnitude"]
+				-- Stuck watch: if total raid HP & count haven't changed for 8s, relocate close to break geometry lock
+				if stuck.lastAt == 0 then stuck.lastAt = now end
+				if stuck.lastHp == nil or hpSum < stuck.lastHp or aliveCount ~= stuck.lastCount then
+					stuck.lastHp, stuck.lastCount, stuck.lastAt = hpSum, aliveCount, now
+					stuck.relocIdx = 0
+				elseif now - stuck.lastAt >= 8 then
+					stuck.relocIdx += 1
+					stuck.relocUntil = now + 3
+					stuck.lastAt = now
+				end
+
+				local dist = (cr["Position"] - myPos)["Magnitude"]
 				PosMonName = cur["Name"]
-				L_1_["RaidStatus"] = "Island " .. tostring(islIdx or progress) .. " -> nearest: " .. tostring(cur["Name"]) .. " (" .. tostring(math["floor"](dist)) .. "m)"
-				L_1_[4]["Kill"](cur, _G["Raiding"])
+				L_1_["SetAimTarget"](cr["Position"], cr)
+				if now < stuck.relocUntil then
+					local spot = relocSpot(cr["Position"], stuck.relocIdx)
+					L_1_["Move"].ArriveDist = 2.5
+					L_1_["RaidStatus"] = "Unsticking #" .. tostring(stuck.relocIdx) .. " -> " .. tostring(cur["Name"])
+					EquipWeapon(_G["SelectWeapon"])
+					if not char:FindFirstChildOfClass("Tool") then L_1_["EnsureAnyWeapon"]() end
+					_tp(CFrame["lookAt"](spot, cr["Position"]), true)
+					L_1_["SeaSkillCaster"](cr["Position"], true)
+				else
+					L_1_["RaidStatus"] = "Island " .. tostring(islIdx or progress) .. " -> nearest: " .. tostring(cur["Name"]) .. " (" .. tostring(math["floor"](dist)) .. "m)"
+					L_1_[4]["Kill"](cur, _G["Raiding"])
+				end
 				if not _G["Seriality"] and type(AttackNoCoolDown) == "function" then
-					-- Fast Attack toggle off: still land hits during Auto Raid so it never just hovers silently
 					pcall(AttackNoCoolDown)
 				end
 			else
+				resetStuck(now)
 				-- No alive enemies right now: advance ONCE to next island and keep flying there
 				-- continuously until mobs spawn (never recomputes nearest island -> never bounces back).
 				local travelIdx = L_1_["_raidTravelToIdx"]
@@ -16270,16 +16997,23 @@ task["spawn"](function()
 				for _, isl in ipairs(islands) do
 					if isl.idx == travelIdx then targetIsl = isl break end
 				end
+				if not targetIsl then
+					-- Marker for next island not replicated yet: hover at current island while waiting wave
+					for _, isl in ipairs(islands) do
+						if isl.idx == progress then targetIsl = isl break end
+					end
+					targetIsl = targetIsl or islands[#islands]
+				end
 				if targetIsl and targetIsl.inst then
 					local cf = targetIsl.inst["CFrame"] * CFrame["new"](0, 45, 100)
-					L_1_["RaidStatus"] = "Flying to Island " .. tostring(travelIdx) .. " (waiting mobs)"
+					L_1_["RaidStatus"] = "Flying to Island " .. tostring(targetIsl.idx) .. " (waiting mobs)"
 					if L_1_["Move"] then
 						L_1_["Move"].ArriveDist = 5
-						L_1_["Move"].Status = "Raid: flying to Island " .. tostring(travelIdx)
+						L_1_["Move"].Status = "Raid: flying to Island " .. tostring(targetIsl.idx)
 					end
 					_tp(cf, true)
 				else
-					L_1_["RaidStatus"] = "Island " .. tostring(travelIdx) .. " cleared / waiting spawn"
+					L_1_["RaidStatus"] = "Waiting for raid islands / spawn"
 				end
 			end
 		end)
@@ -18336,14 +19070,8 @@ spawn(function()
 	end
 end)
 L_1_[43] = game["Players"]["LocalPlayer"]
-L_1_[20] = function(L_1731_arg0)
-	local L_1732_ = {}
-	L_1732_[3] = L_1731_arg0
-	if not L_1732_[3] then
-		return false
-	end
-	L_1732_[1] = L_1732_[3]:FindFirstChild("Humanoid")
-	return L_1732_[1] and L_1732_[1]["Health"] > 0
+L_1_[20] = function(m)
+	return m ~= nil and L_1_["GetEnemyHP"](m) > 0
 end
 L_1_[134] = function(L_1733_arg0, L_1734_arg1)
 	local L_1735_ = {}
@@ -18355,7 +19083,7 @@ L_1_[134] = function(L_1733_arg0, L_1734_arg1)
 	for L_1736_forvar0, L_1737_forvar1 in ipairs(L_1735_[2]) do
 		local L_1738_ = {}
 		L_1738_[4], L_1738_[1] = L_1736_forvar0, L_1737_forvar1
-		L_1738_[3] = L_1738_[1]:FindFirstChild("HumanoidRootPart")
+		L_1738_[3] = L_1_["GetEnemyRoot"](L_1738_[1])
 		if L_1738_[3] and L_1_[20](L_1738_[1]) then
 			local L_1739_ = {}
 			L_1739_[2] = (L_1738_[3]["Position"] - L_1735_[1])["Magnitude"]
@@ -18428,7 +19156,7 @@ function AttackNoCoolDown()
 				"RightHand",
 				"LeftHand"
 			}
-			L_1752_[2] = L_1751_[3]:FindFirstChild(L_1752_[1][math["random"](#L_1752_[1])]) or L_1751_[3]["PrimaryPart"] or L_1751_[3]:FindFirstChild("HumanoidRootPart") or L_1751_[3]:FindFirstChild("Head")
+			L_1752_[2] = L_1751_[3]:FindFirstChild(L_1752_[1][math["random"](#L_1752_[1])]) or L_1_["GetEnemyRoot"](L_1751_[3]) or L_1751_[3]:FindFirstChild("Head")
 			if L_1752_[2] then
 				table["insert"](L_1745_[6], {
 					L_1751_[3],
