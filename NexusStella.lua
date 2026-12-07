@@ -267,7 +267,7 @@ L_1_[22] = {
 	["Reborn Skeleton"] = CFrame["new"](-8764, 142, 5963);
 	["Living Zombie"] = CFrame["new"](-10227, 421, 6161);
 	["Demonic Soul"] = CFrame["new"](-9579, 6, 6194),
-	["Posessed Mummy"] = CFrame["new"](-9579, 6, 6194),
+	["Possessed Mummy"] = CFrame["new"](-9579, 6, 6194),
 	["Peanut Scout"] = CFrame["new"](-1993, 187, -10103),
 	["Peanut President"] = CFrame["new"](-2215, 159, -10474);
 	["Ice Cream Chef"] = CFrame["new"](-877, 118, -11032),
@@ -606,33 +606,278 @@ do
 end
 -- =================== END NEXUS COMBAT CORE ===================
 
-EquipWeapon = function(L_3_arg0)
-	local L_4_ = {}
-	L_4_[1] = L_3_arg0
-	if not L_4_[1] or L_4_[1] == "" then
-		return
-	end
-	local bp = plr:FindFirstChildOfClass("Backpack")
-	local char = plr["Character"]
-	local hum = char and char:FindFirstChildOfClass("Humanoid")
-	local tool = bp and bp:FindFirstChild(L_4_[1])
-	if tool and hum then
-		hum:EquipTool(tool)
-	end
+-- ===================== NEXUS ALL-FUNCTION HELPERS (v3.4) =====================
+L_1_["TravelSea"] = function(cmd)
+	if os.clock() - (L_1_["_lastTravelSea"] or 0) < 6 then return false end
+	L_1_["_lastTravelSea"] = os.clock()
+	L_1_["SafeCommF"](cmd)
+	return true
 end
-weaponSc = function(L_5_arg0)
-	local L_6_ = {}
-	L_6_[2] = L_5_arg0
-	local bp = plr:FindFirstChildOfClass("Backpack")
-	if not bp then return end
-	for L_7_forvar0, L_8_forvar1 in pairs(bp:GetChildren()) do
-		local L_9_ = {}
-		L_9_[1], L_9_[3] = L_7_forvar0, L_8_forvar1
-		if L_9_[3]:IsA("Tool") then
-			if L_9_[3]["ToolTip"] == L_6_[2] then
-				EquipWeapon(L_9_[3]["Name"])
+
+L_1_["ClickNearPart"] = function(part, stopFlag)
+	if not part or not part["Parent"] then return false end
+	local hrp = plr["Character"] and plr["Character"]:FindFirstChild("HumanoidRootPart")
+	if hrp and not L_1_["NearPos"](hrp["Position"], part["Position"], 15) then
+		if not L_1_["GoNear"](part["CFrame"] * CFrame["new"](0, 3, 0), stopFlag, 20, 10) then return false end
+	end
+	local cd = part:FindFirstChildWhichIsA("ClickDetector", true)
+	if cd and type(fireclickdetector) == "function" then pcall(fireclickdetector, cd) return true end
+	local pp = part:FindFirstChildWhichIsA("ProximityPrompt", true)
+	if pp and type(fireproximityprompt) == "function" then pcall(fireproximityprompt, pp) return true end
+	return false
+end
+L_1_["NearPos"] = function(a, b, dist)
+	if typeof(a) == "CFrame" then a = a["Position"] end
+	if typeof(b) == "CFrame" then b = b["Position"] end
+	if typeof(a) ~= "Vector3" or typeof(b) ~= "Vector3" then return false end
+	return (a - b)["Magnitude"] <= (tonumber(dist) or 12)
+end
+
+L_1_["LiveTeam"] = function()
+	local t = plr and plr["Team"]
+	return t and t["Name"] or nil
+end
+
+L_1_["EnsureTeam"] = function(teamName)
+	if not plr or plr["Team"] ~= nil then return true end
+	local want = teamName or _G["DefaultTeam"] or "Pirates"
+	local now = os.clock()
+	if now - (L_1_["_lastSetTeam"] or 0) < 2 then return false end
+	L_1_["_lastSetTeam"] = now
+	pcall(function() replicated["Remotes"]["CommF_"]:InvokeServer("SetTeam", want) end)
+	return false
+end
+
+L_1_["SafeCommF"] = function(...)
+	local ok, res = pcall(function(...)
+		return replicated["Remotes"]["CommF_"]:InvokeServer(...)
+	end, ...)
+	if ok then return res end
+	return nil
+end
+
+L_1_["FRUIT_ALIASES"] = {
+	["Rumble-Rumble"] = "Rumble-Rumble", ["Dough Fruit"] = "Dough-Dough", ["Kitsune Fruit"] = "Kitsune-Kitsune",
+	["Dragon Fruit"] = "Dragon-Dragon", ["Leopard Fruit"] = "Leopard-Leopard", ["Buddha Fruit"] = "Buddha-Buddha",
+	["Magma Fruit"] = "Magma-Magma", ["Light Fruit"] = "Light-Light", ["Dark Fruit"] = "Dark-Dark",
+	["Ice Fruit"] = "Ice-Ice", ["Flame Fruit"] = "Flame-Flame", ["T-Rex Fruit"] = "T-Rex-T-Rex",
+}
+
+L_1_["FindTool"] = function(name)
+	if not name or name == "" then return nil end
+	local real = L_1_["FRUIT_ALIASES"][name] or name
+	local bp = plr and plr:FindFirstChildOfClass("Backpack")
+	local char = plr and plr["Character"]
+	return (char and char:FindFirstChild(real)) or (bp and bp:FindFirstChild(real))
+		or (char and char:FindFirstChild(name)) or (bp and bp:FindFirstChild(name))
+end
+
+L_1_["GetToolMastery"] = function(name)
+	local t = L_1_["FindTool"](name)
+	local lv = t and t:FindFirstChild("Level")
+	if lv and lv:IsA("ValueBase") then return tonumber(lv["Value"]) or 0 end
+	return 0
+end
+
+-- Cached inventory reader (1.5s TTL) so GetWP/GetIn/OwnsItem don't hammer getInventory 20x/sec
+L_1_["GetInventoryCached"] = function(force)
+	local now = os.clock()
+	if not force and L_1_["_invCache"] and (now - (L_1_["_invCacheAt"] or 0) < 1.5) then
+		return L_1_["_invCache"]
+	end
+	local ok, inv = pcall(function()
+		return replicated["Remotes"]["CommF_"]:InvokeServer("getInventory")
+	end)
+	if ok and type(inv) == "table" then
+		L_1_["_invCache"] = inv
+		L_1_["_invCacheAt"] = now
+		return inv
+	end
+	return L_1_["_invCache"] or {}
+end
+
+L_1_["OwnsItem"] = function(name)
+	if not name or name == "" then return false end
+	if L_1_["FindTool"](name) then return true end
+	local real = L_1_["FRUIT_ALIASES"][name] or name
+	for _, item in pairs(L_1_["GetInventoryCached"]()) do
+		if type(item) == "table" and (item["Name"] == name or item["Name"] == real) then
+			return true
+		end
+	end
+	return false
+end
+
+L_1_["PressKey"] = function(key, holdTime)
+	local kc = key
+	if type(key) == "string" then kc = Enum["KeyCode"][key] end
+	if not kc then return end
+	local hold = tonumber(holdTime) or 0.06
+	pcall(function() vim1:SendKeyEvent(true, kc, false, game) end)
+	task["delay"](hold, function()
+		pcall(function() vim1:SendKeyEvent(false, kc, false, game) end)
+	end)
+end
+
+L_1_["QuestHasMob"] = function(title, monName)
+	if type(title) ~= "string" or type(monName) ~= "string" or monName == "" then return false end
+	local esc = string["gsub"](monName, "([^%w])", "%%%1")
+	-- Whole-word match with optional plural 's': "Skeleton" does NOT match "Reformed Skeletons"!
+	return string["find"](title, "%f[%w]" .. esc .. "s?%f[%W]") ~= nil
+end
+
+L_1_["RealFruitName"] = function(tool)
+	if not tool then return nil end
+	local orig = tool:GetAttribute("OriginalName")
+	if type(orig) == "string" and orig ~= "" then return orig end
+	local nm = tostring(tool["Name"])
+	if string["find"](nm, "%-") then return nm end
+	local base = string["gsub"](nm, " Fruit$", "")
+	return base .. "-" .. base
+end
+
+-- Temporary weapon override while a quest/style auto-farm trains Mastery of a specific weapon.
+-- Restores the user's chosen weapon the moment training finishes or the parent toggle turns off.
+L_1_["_trainSessions"] = {}
+L_1_["TrainWithWeapon"] = function(weaponName, farmFlag, parentFlagName)
+	local prev = L_1_["_trainSessions"][farmFlag]
+	if prev and prev.weapon == weaponName and _G[farmFlag] then return end
+	if not prev then
+		L_1_["_trainSessions"][farmFlag] = {
+			weapon = weaponName,
+			savedWeapon = (not L_1_["_trainingWeapon"]) and _G["SelectWeapon"] or L_1_["_savedUserWeapon"],
+			parent = parentFlagName,
+		}
+	end
+	L_1_["_savedUserWeapon"] = L_1_["_trainSessions"][farmFlag].savedWeapon
+	L_1_["_trainingWeapon"] = weaponName
+	_G["SelectWeapon"] = weaponName
+	_G[farmFlag] = true
+end
+
+
+L_1_["HasPhysicalFruit"] = function(internalName)
+	local base = tostring(internalName):match("^([^-]+)") or tostring(internalName)
+	for _, holder in ipairs({ plr:FindFirstChildOfClass("Backpack"), plr["Character"] }) do
+		if holder then
+			for _, t in ipairs(holder:GetChildren()) do
+				if t:IsA("Tool") then
+					local orig = t:GetAttribute("OriginalName")
+					if orig == internalName or t["Name"] == internalName or t["Name"] == (base .. " Fruit") then
+						return t
+					end
+				end
 			end
 		end
+	end
+	return nil
+end
+L_1_["TalkTrevorThrottled"] = function()
+	local now = os.clock()
+	if now - (L_1_["_lastTrevorTalk"] or 0) < 4 then return end
+	L_1_["_lastTrevorTalk"] = now
+	L_1_["SafeCommF"]("TalkTrevor", "1")
+	task["wait"](0.2)
+	L_1_["SafeCommF"]("TalkTrevor", "2")
+	task["wait"](0.2)
+	L_1_["SafeCommF"]("TalkTrevor", "3")
+end
+
+L_1_["StopTraining"] = function(farmFlag, restoreAll)
+	L_1_["_trainSessions"][farmFlag] = nil
+	if restoreAll or next(L_1_["_trainSessions"]) == nil then
+		if L_1_["_trainingWeapon"] then
+			_G["SelectWeapon"] = L_1_["_savedUserWeapon"]
+			L_1_["_trainingWeapon"] = nil
+			L_1_["_savedUserWeapon"] = nil
+		end
+		_G[farmFlag] = false
+	end
+end
+
+-- Watcher restores SelectWeapon when parent style toggle is switched OFF mid-training
+task["spawn"](function()
+	while task["wait"](0.3) do
+		local anyLeft = false
+		for farmFlag, sess in pairs(L_1_["_trainSessions"]) do
+			if sess.parent and not _G[sess.parent] then
+				L_1_["StopTraining"](farmFlag, true)
+			else
+				anyLeft = true
+			end
+		end
+		if not anyLeft and L_1_["_trainingWeapon"] then
+			_G["SelectWeapon"] = L_1_["_savedUserWeapon"]
+			L_1_["_trainingWeapon"] = nil
+			L_1_["_savedUserWeapon"] = nil
+		end
+	end
+end)
+
+-- Blocking-tolerant teleport + proximity arrival (replaces all `Root.Position == target` deadlocks)
+L_1_["GoNear"] = function(cf, stopFlagName, maxTime, stopDist)
+	if typeof(cf) ~= "CFrame" then return false end
+	local char = plr["Character"]
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	if hrp and L_1_["NearPos"](hrp["Position"], cf["Position"], stopDist or 10) then return true end
+	local flagOn = function()
+		if stopFlagName == nil then return true end
+		return _G[stopFlagName] == true
+	end
+	return FlyToAndWait(cf, stopDist or 10, maxTime or 25, flagOn)
+end
+-- =================== END NEXUS ALL-FUNCTION HELPERS ===================
+
+do
+	local lastEquipAt, lastEquipName = 0, nil
+	EquipWeapon = function(name)
+		if not name or name == "" then return false end
+		local real = (L_1_["FRUIT_ALIASES"] and L_1_["FRUIT_ALIASES"][name]) or name
+		local char = plr["Character"]
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		if not hum or hum["Health"] <= 0 then return false end
+		local held = char:FindFirstChildOfClass("Tool")
+		if held and (held["Name"] == name or held["Name"] == real) then return true end
+		local bp = plr:FindFirstChildOfClass("Backpack")
+		local tool = (bp and (bp:FindFirstChild(real) or bp:FindFirstChild(name))) or (char and (char:FindFirstChild(real) or char:FindFirstChild(name)))
+		if not tool then return false end
+		local now = os.clock()
+		if lastEquipName == real and (now - lastEquipAt) < 0.15 then return false end
+		lastEquipAt, lastEquipName = now, real
+		local ok = pcall(function() hum:EquipTool(tool) end)
+		return ok
+	end
+
+	local function toolMasteryOf(t)
+		local lv = t:FindFirstChild("Level")
+		return (lv and lv:IsA("ValueBase") and tonumber(lv["Value"])) or 0
+	end
+
+	weaponSc = function(tip)
+		if not tip or tip == "" then return false end
+		local char = plr["Character"]
+		local held = char and char:FindFirstChildOfClass("Tool")
+		local bp = plr:FindFirstChildOfClass("Backpack")
+		-- User's explicit SelectWeapon (or active TrainWithWeapon override) wins BEFORE held-type shortcut,
+		-- so switching between two swords of the same type mid-farm actually swaps weapons.
+		if _G["SelectWeapon"] and (not held or held["Name"] ~= _G["SelectWeapon"]) then
+			local sel = bp and bp:FindFirstChild(_G["SelectWeapon"])
+			if sel and sel:IsA("Tool") and sel["ToolTip"] == tip then
+				return EquipWeapon(sel["Name"])
+			end
+		end
+		if held and held["ToolTip"] == tip then return true end
+		if not bp then return false end
+		-- Otherwise pick the SINGLE highest-mastery tool of this type and stop (never equip every sword in 1 tick)
+		local best, bestLv = nil, -1
+		for _, t in ipairs(bp:GetChildren()) do
+			if t:IsA("Tool") and t["ToolTip"] == tip then
+				local lv = toolMasteryOf(t)
+				if lv > bestLv then best, bestLv = t, lv end
+			end
+		end
+		if best then return EquipWeapon(best["Name"]) end
+		return false
 	end
 end
 L_1_[4] = {}
@@ -793,82 +1038,104 @@ L_1_[4]["KillSea"] = function(target, flag)
 end
 -- =================== END NEXUS KILL CORE ===================
 
-L_1_[4]["Sword"] = function(L_33_arg0, L_34_arg1)
-	local L_35_ = {}
-	L_35_[2], L_35_[3] = L_33_arg0, L_34_arg1
-	if L_35_[2] and L_35_[3] then
-		local eRoot = L_35_[2]:FindFirstChild("HumanoidRootPart")
-		local eHum = L_35_[2]:FindFirstChild("Humanoid")
-		if not eRoot or not eHum or eHum["Health"] <= 0 then return end
-		if not L_1_["LockedMobs"][L_35_[2]] then
-			L_1_["LockedMobs"][L_35_[2]] = eRoot["CFrame"]
-		end
-		PosMon = (L_1_["LockedMobs"][L_35_[2]])["Position"]
-		PosMonName = L_35_[2]["Name"]
-		BringEnemy()
-		weaponSc("Sword")
-		_tp(L_35_[2]["HumanoidRootPart"]["CFrame"] * CFrame["new"](0, 30, 0))
-		if RandomCFrame then
-			wait(.1)
-			_tp(L_35_[2]["HumanoidRootPart"]["CFrame"] * CFrame["new"](0, 30, 25))
-			wait(.1)
-			_tp(L_35_[2]["HumanoidRootPart"]["CFrame"] * CFrame["new"](25, 30, 0))
-			wait(.1)
-			_tp(L_35_[2]["HumanoidRootPart"]["CFrame"] * CFrame["new"](-25, 30, 0))
-			wait(.1)
-			_tp(L_35_[2]["HumanoidRootPart"]["CFrame"] * CFrame["new"](0, 30, 25))
-			wait(.1)
-			_tp(L_35_[2]["HumanoidRootPart"]["CFrame"] * CFrame["new"](-25, 30, 0))
-		end
+-- ===================== NEXUS MASTERY CORE (v3.4) =====================
+L_1_["Sword"] = function(target, flag)
+	if L_1_["Move"] then L_1_["Move"].ArriveDist = 2.5 end
+	if not target or not flag then return end
+	local eRoot = L_1_["GetEnemyRoot"](target)
+	if not eRoot or L_1_["GetEnemyHP"](target) <= 0 then return end
+	if not L_1_["LockedMobs"][target] then L_1_["LockedMobs"][target] = eRoot["CFrame"] end
+	PosMon = (L_1_["LockedMobs"][target])["Position"]
+	PosMonName = target["Name"]
+	if not L_1_["IsSeaCreature"](target) and not L_1_["IsBossMob"](target) then BringEnemy() end
+	weaponSc("Sword")
+	L_1_["SetAimTarget"](eRoot["Position"], eRoot)
+	_tp(L_1_["FarmHoverCF"](eRoot, 0), true)
+end
+
+local masSkillState = { nextAt = 0, idx = 1 }
+local function castMasterySkill(tip, keys, eRoot)
+	local now = os.clock()
+	if now < masSkillState.nextAt then return end
+	masSkillState.nextAt = now + 0.22
+	local k = keys[((masSkillState.idx - 1) % #keys) + 1]
+	masSkillState.idx += 1
+	Useskills(tip, k)
+end
+
+L_1_[4]["Sword"] = L_1_["Sword"]
+
+L_1_[4]["Mas"] = function(target, flag)
+	if L_1_["Move"] then L_1_["Move"].ArriveDist = 2.5 end
+	if not target or not flag then return end
+	local eRoot = L_1_["GetEnemyRoot"](target)
+	local hum = target:FindFirstChild("Humanoid")
+	if not eRoot or not hum or hum["Health"] <= 0 then return end
+	if not L_1_["LockedMobs"][target] then L_1_["LockedMobs"][target] = eRoot["CFrame"] end
+	PosMon = (L_1_["LockedMobs"][target])["Position"]
+	PosMonName = target["Name"]
+	if not L_1_["IsSeaCreature"](target) and not L_1_["IsBossMob"](target) then BringEnemy() end
+	L_1_["SetAimTarget"](eRoot["Position"], eRoot)
+	local pct = L_1_["Num"](_G["MasteryHealthPct"], 70)
+	HealthM = (hum["MaxHealth"] * pct) / 100
+	if hum["Health"] <= HealthM then
+		weaponSc("Blox Fruit")
+		_tp(L_1_["FarmHoverCF"](eRoot, 0), true)
+		castMasterySkill("Blox Fruit", { "Z", "X", "C", "V" }, eRoot)
+	else
+		weaponSc("Melee")
+		_tp(L_1_["FarmHoverCF"](eRoot, 0), true)
 	end
 end
-L_1_[4]["Mas"] = function(L_36_arg0, L_37_arg1)
-	local L_38_ = {}
-	L_38_[2], L_38_[3] = L_36_arg0, L_37_arg1
-	if L_38_[2] and L_38_[3] then
-		local eRoot = L_38_[2]:FindFirstChild("HumanoidRootPart")
-		local eHum = L_38_[2]:FindFirstChild("Humanoid")
-		if not eRoot or not eHum or eHum["Health"] <= 0 then return end
-		if not L_1_["LockedMobs"][L_38_[2]] then
-			L_1_["LockedMobs"][L_38_[2]] = eRoot["CFrame"]
-		end
-		PosMon = (L_1_["LockedMobs"][L_38_[2]])["Position"]
-		PosMonName = L_38_[2]["Name"]
-		BringEnemy()
-		if L_38_[2]["Humanoid"]["Health"] <= HealthM then
-			_tp(L_38_[2]["HumanoidRootPart"]["CFrame"] * CFrame["new"](0, 20, 0))
-			Useskills("Blox Fruit", "Z")
-			Useskills("Blox Fruit", "X")
-			Useskills("Blox Fruit", "C")
-		else
-			weaponSc("Melee")
-			_tp(L_38_[2]["HumanoidRootPart"]["CFrame"] * CFrame["new"](0, 30, 0))
-		end
+
+L_1_["FireGunM1"] = function(target)
+	local char = plr["Character"]
+	local tool = char and char:FindFirstChildOfClass("Tool")
+	if not tool or tool["ToolTip"] ~= "Gun" then return end
+	local eRoot = L_1_["GetEnemyRoot"](target)
+	if not eRoot then return end
+	local aimPos = eRoot["Position"]
+	L_1_["SetAimTarget"](aimPos, eRoot)
+	MousePos = aimPos
+	if tool["Name"] == "Skull Guitar" then
+		SoulGuitar = true
+		local re = tool:FindFirstChild("RemoteEvent")
+		if re then pcall(function() re:FireServer("TAP", aimPos) end) end
+	else
+		SoulGuitar = false
+	end
+	-- Game's own Activated/TAP path (carries validator & silent-aim): never click pixel (0,0) UI or bare ShootGunEvent
+	pcall(function() tool:Activate() end)
+	task["delay"](0.06, function()
+		if tool and tool["Parent"] then pcall(function() tool:Deactivate() end) end
+	end)
+end
+
+L_1_[4]["Masgun"] = function(target, flag)
+	if L_1_["Move"] then L_1_["Move"].ArriveDist = 2.5 end
+	if not target or not flag then return end
+	local eRoot = L_1_["GetEnemyRoot"](target)
+	local hum = target:FindFirstChild("Humanoid")
+	if not eRoot or not hum or hum["Health"] <= 0 then return end
+	if not L_1_["LockedMobs"][target] then L_1_["LockedMobs"][target] = eRoot["CFrame"] end
+	PosMon = (L_1_["LockedMobs"][target])["Position"]
+	PosMonName = target["Name"]
+	if not L_1_["IsSeaCreature"](target) and not L_1_["IsBossMob"](target) then BringEnemy() end
+	L_1_["SetAimTarget"](eRoot["Position"], eRoot)
+	local pct = L_1_["Num"](_G["MasteryHealthPct"], 70)
+	HealthM = (hum["MaxHealth"] * pct) / 100
+	if hum["Health"] <= HealthM then
+		weaponSc("Gun")
+		_tp(L_1_["FarmHoverCF"](eRoot, 8), true)
+		castMasterySkill("Gun", { "Z", "X" }, eRoot)
+		L_1_["FireGunM1"](target)
+	else
+		weaponSc("Melee")
+		_tp(L_1_["FarmHoverCF"](eRoot, 0), true)
 	end
 end
-L_1_[4]["Masgun"] = function(L_39_arg0, L_40_arg1)
-	local L_41_ = {}
-	L_41_[3], L_41_[1] = L_39_arg0, L_40_arg1
-	if L_41_[3] and L_41_[1] then
-		local eRoot = L_41_[3]:FindFirstChild("HumanoidRootPart")
-		local eHum = L_41_[3]:FindFirstChild("Humanoid")
-		if not eRoot or not eHum or eHum["Health"] <= 0 then return end
-		if not L_1_["LockedMobs"][L_41_[3]] then
-			L_1_["LockedMobs"][L_41_[3]] = eRoot["CFrame"]
-		end
-		PosMon = (L_1_["LockedMobs"][L_41_[3]])["Position"]
-		PosMonName = L_41_[3]["Name"]
-		BringEnemy()
-		if L_41_[3]["Humanoid"]["Health"] <= HealthM then
-			_tp(L_41_[3]["HumanoidRootPart"]["CFrame"] * CFrame["new"](0, 35, 8))
-			Useskills("Gun", "Z")
-			Useskills("Gun", "X")
-		else
-			weaponSc("Melee")
-			_tp(L_41_[3]["HumanoidRootPart"]["CFrame"] * CFrame["new"](0, 30, 0))
-		end
-	end
-end
+-- =================== END NEXUS MASTERY CORE ===================
+
 statsSetings = function(L_42_arg0, L_43_arg1)
 	local L_44_ = {}
 	L_44_[3], L_44_[2] = L_42_arg0, L_43_arg1
@@ -963,58 +1230,25 @@ BringEnemy = function()
 		L_1_["MagnetTargets"][item.mob] = gatherCF
 	end
 end
-Useskills = function(L_58_arg0, L_59_arg1)
-	local L_60_ = {}
-	L_60_[3], L_60_[2] = L_58_arg0, L_59_arg1
-	if L_60_[3] == "Melee" then
-		weaponSc("Melee")
-		if L_60_[2] == "Z" then
-			vim1:SendKeyEvent(true, Enum.KeyCode.Z, false, game)
-			vim1:SendKeyEvent(false, Enum.KeyCode.Z, false, game)
-		elseif L_60_[2] == "X" then
-			vim1:SendKeyEvent(true, Enum.KeyCode.X, false, game)
-			vim1:SendKeyEvent(false, Enum.KeyCode.X, false, game)
-		elseif L_60_[2] == "C" then
-			vim1:SendKeyEvent(true, Enum.KeyCode.C, false, game)
-			vim1:SendKeyEvent(false, Enum.KeyCode.C, false, game)
+do
+	local skillLastFire = {}
+	Useskills = function(tip, key)
+		if not key then return end
+		if tip and tip ~= "nil" then
+			local char = plr["Character"]
+			local held = char and char:FindFirstChildOfClass("Tool")
+			if not held or held["ToolTip"] ~= tip then
+				weaponSc(tip)
+			end
 		end
-	elseif L_60_[3] == "Sword" then
-		weaponSc("Sword")
-		if L_60_[2] == "Z" then
-			vim1:SendKeyEvent(true, Enum.KeyCode.Z, false, game)
-			vim1:SendKeyEvent(false, Enum.KeyCode.Z, false, game)
-		elseif L_60_[2] == "X" then
-			vim1:SendKeyEvent(true, Enum.KeyCode.X, false, game)
-			vim1:SendKeyEvent(false, Enum.KeyCode.X, false, game)
-		end
-	elseif L_60_[3] == "Blox Fruit" then
-		weaponSc("Blox Fruit")
-		if L_60_[2] == "Z" then
-			vim1:SendKeyEvent(true, Enum.KeyCode.Z, false, game)
-			vim1:SendKeyEvent(false, Enum.KeyCode.Z, false, game)
-		elseif L_60_[2] == "X" then
-			vim1:SendKeyEvent(true, Enum.KeyCode.X, false, game)
-			vim1:SendKeyEvent(false, Enum.KeyCode.X, false, game)
-		elseif L_60_[2] == "C" then
-			vim1:SendKeyEvent(true, Enum.KeyCode.C, false, game)
-			vim1:SendKeyEvent(false, Enum.KeyCode.C, false, game)
-		elseif L_60_[2] == "V" then
-			vim1:SendKeyEvent(true, Enum.KeyCode.V, false, game)
-			vim1:SendKeyEvent(false, Enum.KeyCode.V, false, game)
-		end
-	elseif L_60_[3] == "Gun" then
-		weaponSc("Gun")
-		if L_60_[2] == "Z" then
-			vim1:SendKeyEvent(true, Enum.KeyCode.Z, false, game)
-			vim1:SendKeyEvent(false, Enum.KeyCode.Z, false, game)
-		elseif L_60_[2] == "X" then
-			vim1:SendKeyEvent(true, Enum.KeyCode.X, false, game)
-			vim1:SendKeyEvent(false, Enum.KeyCode.X, false, game)
-		end
-	end
-	if L_60_[3] == "nil" and L_60_[2] == "Y" then
-		vim1:SendKeyEvent(true, Enum.KeyCode.Y, false, game)
-		vim1:SendKeyEvent(false, Enum.KeyCode.Y, false, game)
+		local k = tostring(key)
+		local kc = Enum["KeyCode"][k]
+		if not kc then return end
+		local now = os.clock()
+		local id = tostring(tip) .. ":" .. k
+		if now - (skillLastFire[id] or 0) < 0.14 then return end
+		skillLastFire[id] = now
+		L_1_["PressKey"](kc, (k == "Z" or k == "X") and 0.08 or 0.05)
 	end
 end
 L_1_[96] = getrawmetatable(game)
@@ -1067,23 +1301,28 @@ if L_1_[96] and type(L_1_[123]) == "function" then
 	L_1_[96]["__namecall"] = L_1_["_namecallHook"]
 end
 
-GetConnectionEnemies = function(L_62_arg0)
-	local L_63_ = {}
-	L_63_[1] = L_62_arg0
-	for L_64_forvar0, L_65_forvar1 in pairs(replicated:GetChildren()) do
-		local L_66_ = {}
-		L_66_[2], L_66_[1] = L_64_forvar0, L_65_forvar1
-		if L_66_[1]:IsA("Model") and ((typeof(L_63_[1]) == "table" and table["find"](L_63_[1], L_66_[1]["Name"]) or L_66_[1]["Name"] == L_63_[1]) and (L_66_[1]:FindFirstChild("Humanoid") and L_66_[1]["Humanoid"]["Health"] > 0)) then
-			return L_66_[1]
+GetConnectionEnemies = function(nameOrList)
+	local char = plr["Character"]
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	local best, bestD = nil, math["huge"]
+	local function scan(folder)
+		if not folder then return end
+		for _, m in ipairs(folder:GetChildren()) do
+			if m:IsA("Model") then
+				local match = (type(nameOrList) == "table" and table["find"](nameOrList, m["Name"]) ~= nil) or (m["Name"] == nameOrList)
+				if match and L_1_["GetEnemyHP"](m) > 0 then
+					local r = L_1_["GetEnemyRoot"](m)
+					if r then
+						local d = hrp and (r["Position"] - hrp["Position"])["Magnitude"] or 0
+						if d < bestD then best, bestD = m, d end
+					end
+				end
+			end
 		end
 	end
-	for L_67_forvar0, L_68_forvar1 in next, game["Workspace"]["Enemies"]:GetChildren() do
-		local L_69_ = {}
-		L_69_[2], L_69_[3] = L_67_forvar0, L_68_forvar1
-		if L_69_[3]:IsA("Model") and ((typeof(L_63_[1]) == "table" and table["find"](L_63_[1], L_69_[3]["Name"]) or L_69_[3]["Name"] == L_63_[1]) and (L_69_[3]:FindFirstChild("Humanoid") and L_69_[3]["Humanoid"]["Health"] > 0)) then
-			return L_69_[3]
-		end
-	end
+	scan(replicated)
+	scan(workspace:FindFirstChild("Enemies"))
+	return best
 end
 LowCpu = function()
 	local L_70_ = {}
@@ -1222,85 +1461,92 @@ CheckLeviathan = function()
 	return false
 end
 UpdStFruit = function()
-	for L_101_forvar0, L_102_forvar1 in next, plr["Backpack"]:GetChildren() do
-		local L_103_ = {}
-		L_103_[3], L_103_[1] = L_101_forvar0, L_102_forvar1
-		StoreFruit = L_103_[1]:FindFirstChild("EatRemote", true)
-		if StoreFruit then
-			replicated["Remotes"]["CommF_"]:InvokeServer("StoreFruit", StoreFruit["Parent"]:GetAttribute("OriginalName"), plr["Backpack"]:FindFirstChild(L_103_[1]["Name"]))
+	local bp = plr:FindFirstChildOfClass("Backpack")
+	local char = plr["Character"]
+	local okCap, fruitsData = pcall(function()
+		return replicated["Remotes"]["CommF_"]:InvokeServer("getInventoryFruits")
+	end)
+	local storedCount = {}
+	if okCap and type(fruitsData) == "table" then
+		for _, f in pairs(fruitsData) do
+			if type(f) == "table" and f["Name"] then
+				storedCount[f["Name"]] = tonumber(f["Count"]) or 1
+			end
 		end
 	end
-end
-collectFruits = function(L_104_arg0)
-	local L_105_ = {}
-	L_105_[1] = L_104_arg0
-	if L_105_[1] then
-		local L_106_ = {}
-		L_106_[2] = plr["Character"]
-		for L_107_forvar0, L_108_forvar1 in pairs(workspace:GetChildren()) do
-			local L_109_ = {}
-			L_109_[1], L_109_[2] = L_107_forvar0, L_108_forvar1
-			if string["find"](L_109_[2]["Name"], "Fruit") then
-				L_109_[2]["Handle"]["CFrame"] = L_106_[2]["HumanoidRootPart"]["CFrame"]
+	local cap = 1 + (tonumber(L_1_["SafeCommF"]("GetUnlockables") and 0) or 0)
+	for _, container in ipairs({ bp, char }) do
+		if container then
+			for _, tool in ipairs(container:GetChildren()) do
+				if tool:IsA("Tool") and tool:FindFirstChild("EatRemote", true) then
+					local realName = L_1_["RealFruitName"](tool)
+					local cnt = storedCount[realName] or 0
+					if realName and cnt < 1 then
+						local res = L_1_["SafeCommF"]("StoreFruit", realName, tool)
+						if res ~= nil then storedCount[realName] = cnt + 1 end
+					end
+				end
 			end
 		end
 	end
 end
+
+collectFruits = function(state)
+	if not state then return end
+	local char = plr["Character"]
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	if not hrp then return end
+	for _, obj in ipairs(workspace:GetChildren()) do
+		pcall(function()
+			if obj:IsA("Tool") or obj:IsA("Model") then
+				local handle = obj:FindFirstChild("Handle")
+				if handle and handle:IsA("BasePart") and (obj:FindFirstChild("EatRemote", true) or string["find"](obj["Name"], "Fruit")) then
+					handle["CFrame"] = hrp["CFrame"]
+				end
+			end
+		end)
+	end
+end
+
 Getmoon = function()
-	if World1 then
-		return Lighting["FantasySky"]["MoonTextureId"]
-	elseif World2 then
-		return Lighting["FantasySky"]["MoonTextureId"]
-	elseif World3 then
-		return Lighting["Sky"]["MoonTextureId"]
+	local sky = Lighting:FindFirstChild("Sky") or Lighting:FindFirstChild("FantasySky")
+	if sky and sky["MoonTextureId"] and sky["MoonTextureId"] ~= "" then
+		return sky["MoonTextureId"]
 	end
+	local phase = Lighting:GetAttribute("MoonPhase")
+	local phaseTex = {
+		[5] = "http://www.roblox.com/asset/?id=9709149431",
+		[8] = "http://www.roblox.com/asset/?id=9709149052",
+	}
+	return phaseTex[tonumber(phase)] or "http://www.roblox.com/asset/?id=9709149431"
 end
+
 DropFruits = function()
-	for L_110_forvar0, L_111_forvar1 in next, plr["Backpack"]:GetChildren() do
-		local L_112_ = {}
-		L_112_[3], L_112_[2] = L_110_forvar0, L_111_forvar1
-		if string["find"](L_112_[2]["Name"], "Fruit") then
-			EquipWeapon(L_112_[2]["Name"])
-			wait(.1)
-			if plr["PlayerGui"]["Main"]["Dialogue"]["Visible"] == true then
-				plr["PlayerGui"]["Main"]["Dialogue"]["Visible"] = false
-			end
-			EquipWeapon(L_112_[2]["Name"]);
-			(plr["Character"]:FindFirstChild(L_112_[2]["Name"]))["EatRemote"]:InvokeServer("Drop")
-		end
-	end
-	for L_113_forvar0, L_114_forvar1 in pairs(plr["Character"]:GetChildren()) do
-		local L_115_ = {}
-		L_115_[1], L_115_[2] = L_113_forvar0, L_114_forvar1
-		if string["find"](L_115_[2]["Name"], "Fruit") then
-			EquipWeapon(L_115_[2]["Name"])
-			wait(.1)
-			if plr["PlayerGui"]["Main"]["Dialogue"]["Visible"] == true then
-				plr["PlayerGui"]["Main"]["Dialogue"]["Visible"] = false
-			end
-			EquipWeapon(L_115_[2]["Name"]);
-			(plr["Character"]:FindFirstChild(L_115_[2]["Name"]))["EatRemote"]:InvokeServer("Drop")
+	local bp = plr:FindFirstChildOfClass("Backpack")
+	for _, tool in ipairs((bp and bp:GetChildren()) or {}) do
+		if not _G["DropFruit"] then break end
+		if tool:IsA("Tool") and tool:FindFirstChild("EatRemote") then
+			pcall(function()
+				EquipWeapon(tool["Name"])
+				task["wait"](0.15)
+				local held = plr["Character"] and plr["Character"]:FindFirstChild(tool["Name"])
+				local eat = held and held:FindFirstChild("EatRemote")
+				if eat then
+					local dlg = plr["PlayerGui"]["Main"]:FindFirstChild("Dialogue")
+					if dlg then dlg["Visible"] = false end
+					eat:InvokeServer("Drop")
+				end
+			end)
 		end
 	end
 end
-GetBP = function(L_116_arg0)
-	local L_117_ = {}
-	L_117_[2] = L_116_arg0
-	return plr["Backpack"]:FindFirstChild(L_117_[2]) or plr["Character"]:FindFirstChild(L_117_[2])
+
+GetBP = function(name)
+	return L_1_["FindTool"](name)
 end
-GetIn = function(L_118_arg0)
-	local L_119_ = {}
-	L_119_[1] = L_118_arg0
-	for L_120_forvar0, L_121_forvar1 in pairs(replicated["Remotes"]["CommF_"]:InvokeServer("getInventory")) do
-		local L_122_ = {}
-		L_122_[2], L_122_[3] = L_120_forvar0, L_121_forvar1
-		if type(L_122_[3]) == "table" then
-			if L_122_[3]["Name"] == L_119_[1] or plr["Character"]:FindFirstChild(L_119_[1]) or plr["Backpack"]:FindFirstChild(L_119_[1]) then
-				return true
-			end
-		end
-	end
-	return false
+
+GetIn = function(name)
+	return L_1_["OwnsItem"](name)
 end
 GetM = function(itemName)
 	if not itemName then return 0 end
@@ -1416,75 +1662,98 @@ IsRaidActive = function()
 	end)
 	return (ok and res) and true or false
 end
-GetWP = function(L_128_arg0)
-	local L_129_ = {}
-	L_129_[1] = L_128_arg0
-	for L_130_forvar0, L_131_forvar1 in pairs(replicated["Remotes"]["CommF_"]:InvokeServer("getInventory") or {}) do
-		local L_132_ = {}
-		L_132_[2], L_132_[1] = L_130_forvar0, L_131_forvar1
-		if type(L_132_[1]) == "table" then
-			if L_132_[1]["Type"] == "Sword" then
-				if L_132_[1]["Name"] == L_129_[1] or plr["Character"]:FindFirstChild(L_129_[1]) or plr["Backpack"]:FindFirstChild(L_129_[1]) then
-					return true
-				end
+GetWP = function(name)
+	return L_1_["OwnsItem"](name)
+end
+
+do
+	local energyConnChar = nil
+	local soruActive = false
+	getInfinity_Ability = function(kind, state)
+		local char = plr["Character"]
+		if not char then return end
+		if kind == "Soru" and state then
+			if soruActive then return end
+			soruActive = true
+			task["spawn"](function()
+				pcall(function()
+					local soru = char:FindFirstChild("Soru")
+					if not soru or type(getgc) ~= "function" then return end
+					for _, fn in next, getgc() do
+						if typeof(fn) == "function" and getfenv(fn)["script"] == soru then
+							for _, up in next, getupvalues(fn) do
+								if typeof(up) == "table" then
+									up["LastUse"] = 0
+								end
+							end
+						end
+					end
+				end)
+				soruActive = false
+			end)
+		elseif kind == "Energy" and state then
+			if energyConnChar == char then return end
+			energyConnChar = char
+			local en = char:FindFirstChild("Energy")
+			if en then
+				en["Changed"]:Connect(function()
+					if state and plr["Character"] == char then
+						pcall(function() en["Value"] = en["MaxValue"] or Energy or en["Value"] end)
+					end
+				end)
 			end
+		elseif kind == "Observation" and state then
+			local vr = plr:FindFirstChild("VisionRadius")
+			if vr then pcall(function() vr["Value"] = math["min"](tonumber(state) == nil and 2000 or tonumber(state) or 2000, 5000) end) end
 		end
 	end
-	return false
 end
-getInfinity_Ability = function(L_133_arg0, L_134_arg1)
-	local L_135_ = {}
-	L_135_[2], L_135_[1] = L_133_arg0, L_134_arg1
-	if not Root then
-		return
-	end
-	if L_135_[2] == "Soru" and L_135_[1] then
-		for L_136_forvar0, L_137_forvar1 in next, getgc() do
-			local L_138_ = {}
-			L_138_[1], L_138_[3] = L_136_forvar0, L_137_forvar1
-			if plr["Character"]["Soru"] then
-				if typeof(L_138_[3]) == "function" and (getfenv(L_138_[3]))["script"] == plr["Character"]["Soru"] then
-					for L_139_forvar0, L_140_forvar1 in next, getupvalues(L_138_[3]) do
-						local L_141_ = {}
-						L_141_[3], L_141_[1] = L_139_forvar0, L_140_forvar1
-						if typeof(L_141_[1]) == "table" then
-							repeat
-								wait(Sec)
-								L_141_[1]["LastUse"] = 0
-							until not L_135_[1] or plr["Character"]["Humanoid"]["Health"] <= 0
+
+Hop = function()
+	if L_1_["_hopping"] then return end
+	L_1_["_hopping"] = true
+	task["spawn"](function()
+		pcall(function()
+			local myJob = game["JobId"]
+			local tried = {}
+			local pages = {}
+			for i = 1, 12 do table["insert"](pages, math["random"](1, 100)) end
+			for _, page in ipairs(pages) do
+				if not tried[page] then
+					tried[page] = true
+					local ok, data = pcall(function()
+						return replicated["__ServerBrowser"]:InvokeServer(page)
+					end)
+					if ok and type(data) == "table" then
+						local cands = {}
+						for jobId, info in pairs(data) do
+							local cnt = tonumber(type(info) == "table" and info["Count"] or nil) or 0
+							if tostring(jobId) ~= tostring(myJob) and cnt >= 1 and cnt <= 11 then
+								table["insert"](cands, { id = jobId, cnt = cnt })
+							end
+						end
+						table["sort"](cands, function(a, b) return a.cnt < b.cnt end)
+						if #cands > 0 then
+							local pick = cands[math["random"](1, math["min"](3, #cands))]
+							-- Sea 3 refuses client TeleportToPlaceInstance ('Secure within universe'): use game's own __ServerBrowser 'teleport'!
+							local okTp = pcall(function()
+								replicated["__ServerBrowser"]:InvokeServer("teleport", pick.id)
+							end)
+							if not okTp and not World3 then
+								pcall(function() TeleportService:TeleportToPlaceInstance(game["PlaceId"], pick.id, plr) end)
+							end
+							task["wait"](8)
+							L_1_["_hopping"] = false
+							return
 						end
 					end
 				end
 			end
-		end
-	elseif L_135_[2] == "Energy" and L_135_[1] then
-		plr["Character"]["Energy"]["Changed"]:connect(function()
-			if L_135_[1] then
-				plr["Character"]["Energy"]["Value"] = Energy
-			end
 		end)
-	elseif L_135_[2] == "Observation" and L_135_[1] then
-		local L_142_ = {}
-		L_142_[2] = plr["VisionRadius"]
-		L_142_[2]["Value"] = math["huge"]
-	end
-end
-Hop = function()
-	pcall(function()
-		for L_143_forvar0 = math["random"](1, math["random"](40, 75)), 100, 1 do
-			local L_144_ = {}
-			L_144_[2] = L_143_forvar0
-			L_144_[1] = replicated["__ServerBrowser"]:InvokeServer(L_144_[2])
-			for L_145_forvar0, L_146_forvar1 in next, L_144_[1] do
-				local L_147_ = {}
-				L_147_[1], L_147_[3] = L_145_forvar0, L_146_forvar1
-				if tonumber(L_147_[3]["Count"]) < 12 then
-					TeleportService:TeleportToPlaceInstance(game["PlaceId"], L_147_[1])
-				end
-			end
-		end
+		L_1_["_hopping"] = false
 	end)
 end
+
 -- ===================== NEXUS MOVE ENGINE (ported from Pvp-And-Sea) =====================
 -- Replaces Rip_Indra Tween part + BodyClip + red/orange character Highlight with
 -- direct Heartbeat(dt) CFrame flight, Stepped noclip, CFrame mob magnet, sea/boat logic.
@@ -1497,8 +1766,10 @@ pcall(function()
 	pcall(function() RunSer:UnbindFromRenderStep("NexusCFrameWalk") end)
 	local map = workspace:FindFirstChild("Map")
 	local water = map and map:FindFirstChild("WaterBase-Plane")
-	if water and water:IsA("BasePart") and water["Size"]["Y"] ~= 80 then
-		water["Size"] = Vector3["new"](1000, 80, 1000)
+	-- Restore X/Z if an older NexusStella run shrunk the sea to 1000x1000; NEVER alter thickness Y or Position.Y
+	if water and water:IsA("BasePart") and water["Size"]["X"] < 10000 then
+		local sz = water["Size"]
+		water["Size"] = Vector3["new"](100000, math["max"](sz["Y"], 112), 100000)
 	end
 	local char0 = plr["Character"]
 	if char0 then
@@ -1741,10 +2012,14 @@ L_1_["EnsureAnyWeapon"] = function()
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
 	local bp = plr:FindFirstChildOfClass("Backpack")
 	if not hum or not bp then return end
-	if _G["SelectWeapon"] and bp:FindFirstChild(_G["SelectWeapon"]) then
-		pcall(function() hum:EquipTool(bp[_G["SelectWeapon"]]) end)
+	local sel = _G["SelectWeapon"]
+	if sel and sel ~= "" then
+		if char:FindFirstChild(sel) then return end -- already holding user's pick: NEVER overwrite SelectWeapon!
+		local st = bp:FindFirstChild(sel)
+		if st and st:IsA("Tool") then pcall(function() hum:EquipTool(st) end) end
 		return
 	end
+	if L_1_["_trainingWeapon"] then return end
 	for _, tip in ipairs({"Melee", "Sword", "Blox Fruit", "Gun"}) do
 		for _, t in ipairs(bp:GetChildren()) do
 			if t:IsA("Tool") and t["ToolTip"] == tip then
@@ -2275,6 +2550,20 @@ function ShutdownMovement()
 	NexusMove.AutoFlyToSea = false
 	NexusMove.FlyToBoat = false
 	NexusMove.AllowSit = false
+	pcall(function()
+		if L_1_["_trainingWeapon"] then
+			_G["SelectWeapon"] = L_1_["_savedUserWeapon"]
+			L_1_["_trainingWeapon"] = nil
+		end
+		if L_1_["_trainSessions"] then table["clear"](L_1_["_trainSessions"]) end
+		for _, inst in ipairs(workspace:GetDescendants()) do
+			if inst:IsA("GuiObject") or inst:IsA("BillboardGui") then
+				if inst["Name"] == "NameEsp" or tostring(inst["Name"]):find("^NameEsp") then pcall(function() inst:Destroy() end) end
+			elseif inst["Name"] == "ChestEspAttachment" or tostring(inst["Name"]):find("^BerryEspPart_") then
+				pcall(function() inst:Destroy() end)
+			end
+		end
+	end)
 	pcall(function() if L_1_["ShrinkHitbox"] then L_1_["ShrinkHitbox"]() end end)
 	pcall(function() if L_1_["RestoreMouseAim"] then L_1_["RestoreMouseAim"]() end end)
 	pcall(function()
@@ -2307,6 +2596,7 @@ end
 -- =================== END NEXUS MOVE ENGINE ===================
 
 QuestB = function()
+	bMon, Qname, Qdata, PosB, PosQBoss = nil, nil, nil, nil, nil
 	if World1 then
 		if _G["FindBoss"] == "The Gorilla King" then
 			bMon = "The Gorilla King"
@@ -2521,18 +2811,19 @@ QuestBeta = function()
 	}
 end
 QuestCheck = function()
+	Mon, Qname, Qdata, PosM, NameMon, PosQ = nil, nil, nil, nil, nil, nil
 	local L_172_ = {}
 	L_172_[2] = game["Players"]["LocalPlayer"]["Data"]["Level"]["Value"]
 	if World1 then
 		if L_172_[2] == 1 or L_172_[2] <= 9 then
-			if tostring(TeamSelf) == "Marines" then
+			if tostring(L_1_["LiveTeam"]()) == "Marines" then
 				Mon = "Trainee"
 				Qname = "MarineQuest"
 				Qdata = 1
 				NameMon = "Trainee"
 				PosM = CFrame["new"](-2709.67944, 24.5206585, 2104.24585, -0.744724929, -3.97967455e-08, -0.667371571, 4.32403588e-08, 1, -1.07884304e-07, .667371571, -1.09201515e-07, -0.744724929)
 				PosQ = CFrame["new"](-2709.67944, 24.5206585, 2104.24585, -0.744724929, -3.97967455e-08, -0.667371571, 4.32403588e-08, 1, -1.07884304e-07, .667371571, -1.09201515e-07, -0.744724929)
-			elseif tostring(TeamSelf) == "Pirates" then
+			elseif tostring(L_1_["LiveTeam"]()) == "Pirates" then
 				Mon = "Bandit"
 				Qdata = 1
 				Qname = "BanditQuest1"
@@ -3021,10 +3312,10 @@ QuestCheck = function()
 			PosQ = CFrame["new"](-9516.99316, 172.017181, 6078.46533, 0, 0, -1, 0, 1, 0, 1, 0, 0)
 			PosM = CFrame["new"](-9505.8720703125, 172.10482788086, 6158.9931640625)
 		elseif L_172_[2] == 2050 or L_172_[2] <= 2074 then
-			Mon = "Posessed Mummy"
+			Mon = "Possessed Mummy"
 			Qdata = 2
 			Qname = "HauntedQuest2"
-			NameMon = "Posessed Mummy"
+			NameMon = "Possessed Mummy"
 			PosQ = CFrame["new"](-9516.99316, 172.017181, 6078.46533, 0, 0, -1, 0, 1, 0, 1, 0, 0)
 			PosM = CFrame["new"](-9582.0224609375, 6.2515273094177, 6205.478515625)
 		elseif L_172_[2] == 2075 or L_172_[2] <= 2099 then
@@ -3212,6 +3503,7 @@ QuestCheck = function()
 	end
 end
 MaterialMon = function(L_170_arg0)
+	MMon, MPos, SP = nil, nil, "Default"
 	SelectMaterial = L_170_arg0 or (getgenv())["SelectMaterial"] or _G["SelectMaterial"]
 	if not SelectMaterial then return end
 	local L_173_ = {}
@@ -3224,8 +3516,12 @@ MaterialMon = function(L_170_arg0)
 		local L_176_ = {}
 		L_176_[4], L_176_[1] = L_174_arg0, L_175_arg1
 		L_176_[2] = (L_173_[1]["Position"] - L_176_[4])["Magnitude"]
-		if L_176_[2] >= L_176_[1] then
-			replicated["Remotes"]["CommF_"]:InvokeServer("requestEntrance", L_176_[4])
+		-- requestEntrance only works near the portal door: fly there first, never invoke from 10,000+ studs every tick
+		if L_176_[2] <= 150 and (not MPos or (MPos["Position"] - L_173_[1]["Position"])["Magnitude"] > 400) then
+			if os.clock() - (L_1_["_lastReqEntrance"] or 0) >= 3 then
+				L_1_["_lastReqEntrance"] = os.clock()
+				pcall(function() replicated["Remotes"]["CommF_"]:InvokeServer("requestEntrance", L_176_[4]) end)
+			end
 		end
 	end
 	if World1 then
@@ -3679,6 +3975,11 @@ pcall(function()
 		GetEnemyHP = L_1_["GetEnemyHP"],
 		GetSeaSurfaceY = L_1_["GetSeaSurfaceY"],
 		ShrinkHitbox = L_1_["ShrinkHitbox"],
+		NearPos = L_1_["NearPos"],
+		OwnsItem = L_1_["OwnsItem"],
+		GetToolMastery = L_1_["GetToolMastery"],
+		TrainWithWeapon = L_1_["TrainWithWeapon"],
+		StopTraining = L_1_["StopTraining"],
 	}
 end)
 -- =================== END REDZ UI & NEXUS STELLA LOGO ===================
@@ -4065,50 +4366,24 @@ WeaponDropdown = L_1_[93]["Main"]:AddDropdown({
 		local L_211_ = {}
 		L_211_[1] = L_210_arg0
 		_G["ChooseWP"] = L_211_[1]
-	end
-})
-spawn(function()
-	while task["wait"](.5) do
-		pcall(function()
-		local invList = {}
-		if plr["Character"] then for _, t in ipairs(plr["Character"]:GetChildren()) do table.insert(invList, t) end end
-		if plr["Backpack"] then for _, t in ipairs(plr["Backpack"]:GetChildren()) do table.insert(invList, t) end end
-		if _G["ChooseWP"] == "Melee" then
-			for L_212_forvar0, L_213_forvar1 in pairs(invList) do
-					local L_214_ = {}
-					L_214_[3], L_214_[2] = L_212_forvar0, L_213_forvar1
-					if L_214_[2]["ToolTip"] == "Melee" then
-						_G["SelectWeapon"] = L_214_[2]["Name"]
-					end
-				end
-elseif _G["ChooseWP"] == "Sword" then
-			for L_215_forvar0, L_216_forvar1 in pairs(invList) do
-					local L_217_ = {}
-					L_217_[3], L_217_[2] = L_215_forvar0, L_216_forvar1
-					if L_217_[2]["ToolTip"] == "Sword" then
-						_G["SelectWeapon"] = L_217_[2]["Name"]
-					end
-				end
-elseif _G["ChooseWP"] == "Gun" then
-			for L_218_forvar0, L_219_forvar1 in pairs(invList) do
-					local L_220_ = {}
-					L_220_[2], L_220_[1] = L_218_forvar0, L_219_forvar1
-					if L_220_[1]["ToolTip"] == "Gun" then
-						_G["SelectWeapon"] = L_220_[1]["Name"]
-					end
-				end
-elseif _G["ChooseWP"] == "Blox Fruit" then
-			for L_221_forvar0, L_222_forvar1 in pairs(invList) do
-					local L_223_ = {}
-					L_223_[1], L_223_[2] = L_221_forvar0, L_222_forvar1
-					if L_223_[2]["ToolTip"] == "Blox Fruit" then
-						_G["SelectWeapon"] = L_223_[2]["Name"]
+		if not L_1_["_trainingWeapon"] then
+			local best, bestMas = nil, -1
+			local function scan(container)
+				if not container then return end
+				for _, t in ipairs(container:GetChildren()) do
+					if t:IsA("Tool") and t["ToolTip"] == L_211_[1] then
+						local lv = t:FindFirstChild("Level")
+						local mas = (lv and tonumber(lv["Value"])) or 0
+						if mas > bestMas then best, bestMas = t, mas end
 					end
 				end
 			end
-		end)
+			scan(plr["Backpack"])
+			scan(plr["Character"])
+			_G["SelectWeapon"] = best and best["Name"] or nil
+		end
 	end
-end)
+})
 AttackDropdown = L_1_[93]["Main"]:AddDropdown({
 	["Name"] = "Select Fast Attack Delay";
 	["Options"] = {
@@ -4193,6 +4468,10 @@ task["spawn"](function()
 				L_229_[5] = plr["Character"] or plr["CharacterAdded"]:Wait()
 				L_229_[6] = L_229_[5]:WaitForChild("HumanoidRootPart")
 				L_229_[7] = plr["Data"]["Level"]["Value"]
+				if plr["Team"] == nil then
+					L_1_["EnsureTeam"]("Pirates")
+					return
+				end
 				L_229_[2] = L_1_[112]()
 				L_229_[1] = plr["PlayerGui"]["Main"]["Quest"]
 				L_229_[3] = L_229_[1]["Visible"] and L_229_[1]["Container"]["QuestTitle"]["Title"]["Text"] or ""
@@ -4233,21 +4512,27 @@ task["spawn"](function()
 					L_1_[44] = true
 					L_1_[133] = false
 				elseif L_229_[2] or L_229_[7] < 2600 then
-					L_1_[44] = true
+					-- Non-sticky latch: leveling up to 2600 on Tiki now travels to Submerged Island without re-toggling!
+					L_1_[44] = (L_229_[7] < 2600) or (L_229_[2] == true)
 					L_1_[133] = false
-					if L_229_[1]["Visible"] and (QuestNeta())[5] and not string["find"](tostring(L_229_[3]), tostring((QuestNeta())[5]), 1, true) then
+					local qNow = QuestNeta()
+					if not qNow[3] or not qNow[6] then
+						L_1_["Move"].Status = "Farm Level: no quest data for Lv " .. tostring(L_229_[7])
+						return
+					end
+					if L_229_[1]["Visible"] and qNow[5] and not L_1_["QuestHasMob"](tostring(L_229_[3]), qNow[5]) then
 						replicated["Remotes"]["CommF_"]:InvokeServer("AbandonQuest")
 						task["wait"](.2)
 					end
 					if not L_229_[1]["Visible"] then
 						local L_233_ = {}
-						L_233_[2] = (QuestNeta())[6]
+						L_233_[2] = qNow[6]
 					L_1_["Move"].Status = "Farm Level: flying to Quest NPC"
 					if FlyToAndWait(L_233_[2], 8, nil, function() return _G["Level"] end) and _G["Level"] then
 							pcall(function()
-								replicated["Remotes"]["CommF_"]:InvokeServer("StartQuest", (QuestNeta())[3], (QuestNeta())[2])
+								replicated["Remotes"]["CommF_"]:InvokeServer("StartQuest", qNow[3], qNow[2])
 							end)
-							task["wait"](1)
+							task["wait"](0.6)
 						end
 					else
 					local L_234_ = {}
@@ -5399,35 +5684,47 @@ ChestTW = L_1_[93]["Main"]:AddToggle({
 		_G["AutoFarmChest"] = L_348_[2]
 	end
 })
-spawn(function()
-	while wait(Sec) do
+L_1_["_chestCooldown"] = L_1_["_chestCooldown"] or {}
+task["spawn"](function()
+	while task["wait"](Sec) do
 		if _G["AutoFarmChest"] then
 			pcall(function()
-				local L_349_ = {}
-				L_349_[7] = game:GetService("CollectionService")
-				L_349_[2] = game:GetService("Players")
-				L_349_[5] = L_349_[2]["LocalPlayer"]
-				L_349_[3] = L_349_[5]["Character"] or L_349_[5]["CharacterAdded"]:Wait()
-				if not L_349_[3] then
-					return
-				end
-				L_349_[9] = (L_349_[3]:GetPivot())["Position"]
-				L_349_[8] = L_349_[7]:GetTagged("_ChestTagged")
-				L_349_[4], L_349_[6] = math["huge"], nil
-				for L_350_forvar0 = 1, #L_349_[8], 1 do
-					local L_351_ = {}
-					L_351_[1] = L_350_forvar0
-					L_351_[2] = L_349_[8][L_351_[1]]
-					L_351_[4] = ((L_351_[2]:GetPivot())["Position"] - L_349_[9])["Magnitude"]
-					if not SelectedIsland or L_351_[2]:IsDescendantOf(SelectedIsland) then
-						if not L_351_[2]:GetAttribute("IsDisabled") and L_351_[4] < L_349_[4] then
-							L_349_[4] = L_351_[4]
-							L_349_[6] = L_351_[2]
+				if plr["Team"] == nil then L_1_["EnsureTeam"]("Pirates") return end
+				local char = plr["Character"]
+				local hrp = char and char:FindFirstChild("HumanoidRootPart")
+				if not hrp then return end
+				local myPos = hrp["Position"]
+				local now = os.clock()
+				local list = (game:GetService("CollectionService")):GetTagged("_ChestTagged")
+				local best, bestD = nil, math["huge"]
+				for _, c in ipairs(list) do
+					if c and c["Parent"] and not c:GetAttribute("IsDisabled") then
+						local cdUntil = L_1_["_chestCooldown"][c]
+						local islOk = (typeof(SelectedIsland) ~= "Instance") or c:IsDescendantOf(SelectedIsland)
+						if (not cdUntil or now >= cdUntil) and islOk then
+							local okP, pv = pcall(function() return c:GetPivot() end)
+							if okP and pv then
+								local d = (pv["Position"] - myPos)["Magnitude"]
+								if d < bestD then best, bestD = c, d end
+							end
 						end
 					end
 				end
-				if L_349_[6] then
-					_tp(L_349_[6]:GetPivot())
+				if best then
+					local cf = best:GetPivot()
+					L_1_["Move"].ArriveDist = 0.8 -- must actually touch the chest TouchInterest, not hover 5m above!
+					L_1_["Move"].Status = "Chest: flying to " .. tostring(best["Name"])
+					L_1_["_chestTrack"] = L_1_["_chestTrack"] or {}
+					local tr = L_1_["_chestTrack"]
+					if tr.chest ~= best then tr.chest, tr.since = best, now end
+					_tp(cf, true)
+					-- If sitting on chest >1.2s or >12s traveling without IsDisabled clearing, skip it for 12s
+					if (bestD < 6 and now - tr.since > 1.2) or (now - tr.since > 15) then
+						L_1_["_chestCooldown"][best] = now + 12
+						tr.chest = nil
+					end
+				else
+					L_1_["Move"].Status = "Chest: no chests left in server"
 				end
 			end)
 		end
@@ -5435,83 +5732,49 @@ spawn(function()
 end)
 ChestBP = L_1_[93]["Main"]:AddToggle({
 	["Name"] = "Auto Chest Bypass";
-	["Description"] = "",
-	["Default"] = false;
-	["Callback"] = function(L_352_arg0)
-		local L_353_ = {}
-		L_353_[1] = L_352_arg0
-		_G["AutoChestBP"] = L_353_[1]
-		if L_353_[1] then
-			local L_354_ = {}
-			L_354_[5] = (game:GetService("Players"))["LocalPlayer"]
-			L_354_[1] = false
-			L_354_[3] = {}
-			L_354_[2] = true
-			L_354_[8] = function()
-				if not L_354_[5]["Character"] then
-					L_354_[5]["CharacterAdded"]:Wait()
-				end
-				L_354_[5]["Character"]:WaitForChild("HumanoidRootPart")
-				return L_354_[5]["Character"]
-			end
-			L_354_[6] = function()
-				local L_355_ = {}
-				if L_354_[2] then
-					L_354_[2] = false
-					for L_356_forvar0, L_357_forvar1 in pairs(game:GetDescendants()) do
-						local L_358_ = {}
-						L_358_[2], L_358_[3] = L_356_forvar0, L_357_forvar1
-						if L_358_[3]["Name"]:find("Chest") and L_358_[3]["ClassName"] == "Part" then
-							table["insert"](L_354_[3], L_358_[3])
+	["Description"] = "Instant-touch nearest tagged chest with TouchInterest; skips emptied chests";
+	["Default"] = false,
+	["Callback"] = function(v) _G["AutoChestBP"] = v end
+})
+task["spawn"](function()
+	while task["wait"](0.15) do
+		if _G["AutoChestBP"] then
+			pcall(function()
+				if plr["Team"] == nil then L_1_["EnsureTeam"]("Pirates") return end
+				if L_1_["Move"].Closed then return end
+				local char = plr["Character"]
+				local hrp = char and char:FindFirstChild("HumanoidRootPart")
+				if not hrp then return end
+				local now = os.clock()
+				L_1_["_chestCooldown"] = L_1_["_chestCooldown"] or {}
+				local best, bestD = nil, math["huge"]
+				for _, c in ipairs((game:GetService("CollectionService")):GetTagged("_ChestTagged")) do
+					if c and c["Parent"] and not c:GetAttribute("IsDisabled") then
+						local cd = L_1_["_chestCooldown"][c]
+						if not cd or now >= cd then
+							local hasTouch = c:FindFirstChildWhichIsA("TouchTransmitter", true) ~= nil
+							local okP, pv = pcall(function() return c:GetPivot() end)
+							if okP and pv and hasTouch then
+								local d = (pv["Position"] - hrp["Position"])["Magnitude"]
+								if d < bestD then best, bestD = c, d end
+							end
 						end
 					end
 				end
-				L_355_[3] = {}
-				for L_359_forvar0, L_360_forvar1 in pairs(L_354_[3]) do
-					local L_361_ = {}
-					L_361_[3], L_361_[2] = L_359_forvar0, L_360_forvar1
-					if L_361_[2]:FindFirstChild("TouchInterest") then
-						table["insert"](L_355_[3], L_361_[2])
+				if best then
+					local cf = best:GetPivot()
+					hrp["CFrame"] = cf
+					hrp["AssemblyLinearVelocity"] = Vector3["zero"]
+					L_1_["_chestCooldown"][best] = now + 8
+					task["wait"](0.2)
+					if char:FindFirstChild("HumanoidRootPart") then
+						char["HumanoidRootPart"]["CFrame"] = cf * CFrame["new"](0, 4, 0)
 					end
-				end
-				L_355_[2] = (L_354_[8]())["LowerTorso"]
-				table["sort"](L_355_[3], function(L_362_arg0, L_363_arg1)
-					local L_364_ = {}
-					L_364_[1], L_364_[3] = L_362_arg0, L_363_arg1
-					return (L_355_[2]["Position"] - L_364_[1]["Position"])["Magnitude"] < (L_355_[2]["Position"] - L_364_[3]["Position"])["Magnitude"]
-				end)
-				return L_355_[3]
-			end
-			L_354_[4] = function()
-				if L_354_[1] then
-					return
-				end
-				L_354_[1] = true
-				task["spawn"](function()
-					while _G["AutoChestBP"] and (L_354_[5]["Character"] and L_354_[5]["Character"]["Parent"]) do
-						local L_365_ = {}
-						L_365_[2] = L_354_[6]()
-						if #L_365_[2] > 0 then
-							local L_366_ = {}
-							L_366_[2] = (L_354_[8]())["HumanoidRootPart"]
-							L_366_[2]["CFrame"] = L_365_[2][1]["CFrame"]
-						end
-						task["wait"](.1)
-					end
-					L_354_[1] = false
-				end)
-			end
-			L_354_[5]["CharacterAdded"]:Connect(function()
-				L_354_[8]()
-				task["wait"](.5)
-				if _G["AutoChestBP"] then
-					L_354_[4]()
 				end
 			end)
-			L_354_[4]()
 		end
 	end
-})
+end)
 StopI = L_1_[93]["Main"]:AddToggle({
 	["Name"] = "Stop Items";
 	["Description"] = "",
@@ -5526,9 +5789,11 @@ spawn(function()
 	while wait(.2) do
 		if _G["StopWhenChalice"] and (_G["AutoFarmChest"] or _G["AutoChestBP"]) then
 			pcall(function()
-				if GetBP("God's Chalice") or GetBP("Sweet Chalice") or GetBP("Fist of Darkness") then
+				if L_1_["OwnsItem"]("God's Chalice") or L_1_["OwnsItem"]("Sweet Chalice") or L_1_["OwnsItem"]("Fist of Darkness") then
+					pcall(function() if ChestBP and ChestBP.Set then ChestBP:Set(false) end end)
 					_G["AutoFarmChest"] = false
 					_G["AutoChestBP"] = false
+					if L_1_["Move"].ActiveTarget then L_1_["Move"]:StopFlight("Stop Items: rare item obtained") end
 				end
 			end)
 		end
@@ -5760,7 +6025,7 @@ if World3 then
 			"Reborn Skeleton",
 			"Living Zombie",
 			"Demonic Soul";
-			"Posessed Mummy";
+			"Possessed Mummy";
 			"Peanut Scout";
 			"Peanut President",
 			"Ice Cream Chef",
@@ -6026,7 +6291,7 @@ L_1_[98] = {
 			"Reborn Skeleton";
 			"Living Zombie";
 			"Demonic Soul",
-			"Posessed Mummy"
+			"Possessed Mummy"
 		}
 	};
 	["Sea of Treats"] = {
@@ -6479,12 +6744,11 @@ AuraSkin = function(L_468_arg0)
 	};
 	(((L_1_[18]:WaitForChild("Modules")):WaitForChild("Net")):WaitForChild("RF/FruitCustomizerRF")):InvokeServer(unpack(L_469_[1]))
 end
-VaildColor = function(L_470_arg0)
-	local L_471_ = {}
-	L_471_[2] = L_470_arg0
-	if L_471_[2] and L_471_[2]["BrickColor"] then
-		return tostring(L_471_[2]["BrickColor"]) == "Lime green"
+VaildColor = function(inst)
+	if inst and inst["BrickColor"] then
+		return tostring(inst["BrickColor"]) == "Lime green"
 	end
+	return false -- MUST return false, not nil (`nil == false` is false in Lua -> killed AutoUnHaki!)
 end
 HakiCalculate = function(L_472_arg0)
 	local L_473_ = {}
@@ -6511,12 +6775,16 @@ spawn(function()
 						if L_477_[2]["Name"] == "Part" then
 							local L_478_ = {}
 							L_478_[1] = L_477_[2]:FindFirstChild("Part")
-							if VaildColor(L_478_[1]) == false then
-								AuraSkin(HakiCalculate(L_477_[2]))
-								repeat
-									wait()
-									_tp(L_477_[2]["CFrame"])
-								until VaildColor(L_478_[1]) == true or not _G["AutoUnHaki"]
+							if not VaildColor(L_478_[1]) then
+								local skin = HakiCalculate(L_478_[1]) or HakiCalculate(L_477_[2])
+								if skin then pcall(AuraSkin, skin) end
+								local padStart = os.clock()
+								if L_1_["GoNear"]((L_478_[1] and L_478_[1]["CFrame"] or L_477_[2]["CFrame"]) * CFrame["new"](0, 3, 0), "AutoUnHaki", 20, 4) then
+									repeat
+										task["wait"](0.2)
+										_tp((L_478_[1] or L_477_[2])["CFrame"] * CFrame["new"](0, 2, 0), true)
+									until VaildColor(L_478_[1]) or not _G["AutoUnHaki"] or (os.clock() - padStart > 12)
+								end
 							end
 						end
 					end
@@ -7457,52 +7725,59 @@ Toggle = L_1_[93]["Main"]:AddToggle({
 		(getgenv())["AutoMaterial"] = L_565_[1]
 	end
 })
-spawn(function()
-	local L_566_ = {}
-	L_566_[1] = function(L_567_arg0, L_568_arg1)
-		local L_569_ = {}
-		L_569_[3], L_569_[1] = L_567_arg0, L_568_arg1
-		if L_569_[3]:FindFirstChild("Humanoid") and (L_569_[3]:FindFirstChild("HumanoidRootPart") and L_569_[3]["Humanoid"]["Health"] > 0) then
-			if L_569_[3]["Name"] == L_569_[1] then
-				repeat
-					wait()
-					L_1_[4]["Kill"](L_569_[3], (getgenv())["AutoMaterial"])
-				until not(getgenv())["AutoMaterial"] or not L_569_[3]["Parent"] or L_569_[3]["Humanoid"]["Health"] <= 0
-			end
-		end
-	end
-	L_566_[2] = function()
-		for L_570_forvar0, L_571_forvar1 in pairs((game:GetService("Workspace"))["_WorldOrigin"]["EnemySpawns"]:GetChildren()) do
-			local L_572_ = {}
-			L_572_[3], L_572_[2] = L_570_forvar0, L_571_forvar1
-			for L_573_forvar0, L_574_forvar1 in ipairs(MMon) do
-				local L_575_ = {}
-				L_575_[3], L_575_[2] = L_573_forvar0, L_574_forvar1
-				if string["find"](L_572_[2]["Name"], L_575_[2]) then
-					if (game["Players"]["LocalPlayer"]["Character"]["HumanoidRootPart"]["Position"] - L_572_[2]["Position"])["Magnitude"] >= 10 then
-						_tp(L_572_[2]["CFrame"] * CFrame["new"](0, 30, 0))
-					end
-				end
-			end
-		end
-	end
-	while wait() do
+task["spawn"](function()
+	while task["wait"](Sec) do
 		if (getgenv())["AutoMaterial"] then
 			pcall(function()
-				if (getgenv())["SelectMaterial"] then
-					MaterialMon((getgenv())["SelectMaterial"])
-					_tp(MPos)
+				if plr["Team"] == nil then L_1_["EnsureTeam"]("Pirates") return end
+				MaterialMon((getgenv())["SelectMaterial"])
+				if type(MMon) ~= "table" or #MMon == 0 then
+					L_1_["Move"].Status = "Material: select a material first"
+					return
 				end
-				for L_576_forvar0, L_577_forvar1 in ipairs(MMon) do
-					local L_578_ = {}
-					L_578_[3], L_578_[1] = L_576_forvar0, L_577_forvar1
-					for L_579_forvar0, L_580_forvar1 in pairs(workspace["Enemies"]:GetChildren()) do
-						local L_581_ = {}
-						L_581_[3], L_581_[2] = L_579_forvar0, L_580_forvar1
-						L_566_[1](L_581_[2], L_578_[1])
+				local want = {}
+				for _, n in ipairs(MMon) do want[n] = true end
+				local char = plr["Character"]
+				local hrp = char and char:FindFirstChild("HumanoidRootPart")
+				if not hrp then return end
+				local best, bestD = nil, math["huge"]
+				for _, m in ipairs(workspace["Enemies"]:GetChildren()) do
+					if want[m["Name"]] and L_1_["GetEnemyHP"](m) > 0 then
+						local r = L_1_["GetEnemyRoot"](m)
+						if r then
+							local d = (r["Position"] - hrp["Position"])["Magnitude"]
+							if d < bestD then best, bestD = m, d end
+						end
 					end
 				end
-				L_566_[2]()
+				if best then
+					repeat
+						task["wait"]()
+						L_1_[4]["Kill"](best, (getgenv())["AutoMaterial"])
+					until not (getgenv())["AutoMaterial"] or not best["Parent"] or L_1_["GetEnemyHP"](best) <= 0
+				else
+					-- Fly to NEAREST matching EnemySpawn (never iterate all spawns overwriting _tp in 1 tick)
+					local wo = workspace:FindFirstChild("_WorldOrigin")
+					local spawns = wo and wo:FindFirstChild("EnemySpawns")
+					local bestCF, bestSD = MPos, MPos and (MPos["Position"] - hrp["Position"])["Magnitude"] or math["huge"]
+					if spawns then
+						for _, sp in ipairs(spawns:GetChildren()) do
+							for _, nm in ipairs(MMon) do
+								if string["find"](sp["Name"], nm, 1, true) then
+									local spPos = sp["Position"]
+									local d = (spPos - hrp["Position"])["Magnitude"]
+									if d < bestSD then bestSD, bestCF = d, sp["CFrame"] end
+									break
+								end
+							end
+						end
+					end
+					if bestCF then
+						L_1_["Move"].ArriveDist = 5
+						L_1_["Move"].Status = "Material: waiting spawn (" .. tostring(MMon[1]) .. ")"
+						_tp(bestCF * CFrame["new"](0, 25, 0), true)
+					end
+				end
 			end)
 		end
 	end
@@ -7523,76 +7798,54 @@ BossDropdown = L_1_[93]["Main"]:AddDropdown({
 })
 FarmBoss = L_1_[93]["Main"]:AddToggle({
 	["Name"] = "Auto Farm Boss";
-	["Description"] = "";
+	["Description"] = "Farms selected boss; optional boss quest (works on bosses without quests like The Saw / Mob Leader)";
 	["Default"] = false,
-	["Callback"] = function(L_584_arg0)
-		local L_585_ = {}
-		L_585_[1] = L_584_arg0
-		_G["FarmBoss"] = L_585_[1]
-		spawn(function()
-			while wait(Sec) do
-				if _G["FarmBoss"] then
-					pcall(function()
-						local L_586_ = {}
-					if type(_G["FindBoss"]) ~= "string" or not bMon then return end
-					L_586_[1] = (QuestBeta())[2] ~= nil and (QuestBeta())[3] ~= nil and (QuestBeta())[5] ~= nil
-					L_586_[2] = tostring(L_1_[136]["PlayerGui"]["Main"]["Quest"]["Container"]["QuestTitle"]["Title"]["Text"])
-					if _G["AcceptQuestBoss"] and L_586_[1] then
-						if not string["find"](L_586_[2], tostring((QuestBeta())[1]), 1, true) then
-								L_1_[18]["Remotes"]["CommF_"]:InvokeServer("AbandonQuest")
-							end
-							if L_1_[136]["PlayerGui"]["Main"]["Quest"]["Visible"] == false then
-							if (Root["Position"] - (QuestBeta())[5]["Position"])["Magnitude"] <= 5 or FlyToAndWait((QuestBeta())[5], 5, nil, function() return _G["FarmBoss"] end) then
-									L_1_[18]["Remotes"]["CommF_"]:InvokeServer("StartQuest", (QuestBeta())[3], (QuestBeta())[2])
-								end
-							elseif L_1_[136]["PlayerGui"]["Main"]["Quest"]["Visible"] == true then
-								if workspace["Enemies"]:FindFirstChild((QuestBeta())[1]) then
-									for L_587_forvar0, L_588_forvar1 in pairs(workspace["Enemies"]:GetChildren()) do
-										local L_589_ = {}
-										L_589_[3], L_589_[1] = L_587_forvar0, L_588_forvar1
-										if L_1_[4]["Alive"](L_589_[1]) and L_589_[1]["Name"] == (QuestBeta())[1] then
-											if string["find"](L_586_[2], (QuestBeta())[0]) then
-												repeat
-													wait()
-													L_1_[4]["Kill"](L_589_[1], _G["FarmBoss"])
-												until not _G["FarmBoss"] or L_589_[1]["Humanoid"]["Health"] <= 0 or not L_589_[1]["Parent"] or L_1_[136]["PlayerGui"]["Main"]["Quest"]["Visible"] == false
-											else
-												L_1_[18]["Remotes"]["CommF_"]:InvokeServer("AbandonQuest")
-											end
-										end
-									end
-								else
-									_tp((QuestBeta())[4])
-									if L_1_[18]:FindFirstChild((QuestBeta())[1]) then
-										_tp((L_1_[18]:FindFirstChild((QuestBeta())[1]))["HumanoidRootPart"]["CFrame"] * CFrame["new"](0, 30, 0))
-									end
-								end
-							end
-						else
-							if workspace["Enemies"]:FindFirstChild((QuestBeta())[1]) then
-								for L_590_forvar0, L_591_forvar1 in pairs(workspace["Enemies"]:GetChildren()) do
-									local L_592_ = {}
-									L_592_[3], L_592_[1] = L_590_forvar0, L_591_forvar1
-									if L_1_[4]["Alive"](L_592_[1]) and L_592_[1]["Name"] == (QuestBeta())[1] then
-										repeat
-											wait()
-											L_1_[4]["Kill"](L_592_[1], _G["FarmBoss"])
-										until not _G["FarmBoss"] or L_592_[1]["Humanoid"]["Health"] <= 0 or not L_592_[1]["Parent"]
-									end
-								end
-							else
-								_tp((QuestBeta())[4])
-								if L_1_[18]:FindFirstChild((QuestBeta())[1]) then
-									_tp((L_1_[18]:FindFirstChild((QuestBeta())[1]))["HumanoidRootPart"]["CFrame"] * CFrame["new"](0, 30, 0))
-								end
-							end
-						end
-					end)
-				end
-			end
-		end)
-	end
+	["Callback"] = function(v) _G["FarmBoss"] = v end
 })
+task["spawn"](function()
+	while task["wait"](Sec) do
+		if _G["FarmBoss"] then
+			pcall(function()
+				if type(_G["FindBoss"]) ~= "string" or _G["FindBoss"] == "" then return end
+				local qb = QuestBeta() -- populates bMon even on the very first tick
+				local targetName = qb[1] or _G["FindBoss"]
+				if not targetName then return end
+				local qGui = plr["PlayerGui"]["Main"]["Quest"]
+				local qTitle = tostring(qGui["Container"]["QuestTitle"]["Title"]["Text"])
+				local hasBossQuest = _G["AcceptQuestBoss"] and qb[2] ~= nil and qb[3] ~= nil and qb[5] ~= nil
+				if hasBossQuest then
+					if qGui["Visible"] and not L_1_["QuestHasMob"](qTitle, targetName) then
+						L_1_["SafeCommF"]("AbandonQuest")
+						task["wait"](0.2)
+					end
+					if not qGui["Visible"] then
+						if L_1_["GoNear"](qb[5], "FarmBoss", 30, 6) then
+							L_1_["SafeCommF"]("StartQuest", qb[3], qb[2])
+							task["wait"](0.5)
+						end
+						return
+					end
+				end
+				local boss = GetConnectionEnemies(targetName)
+				if boss then
+					repeat
+						task["wait"]()
+						L_1_[4]["Kill"](boss, _G["FarmBoss"])
+					until not _G["FarmBoss"] or not boss["Parent"] or L_1_["GetEnemyHP"](boss) <= 0 or (hasBossQuest and not qGui["Visible"])
+				else
+					local posB = qb[5] or qb[4]
+					local rsBoss = replicated:FindFirstChild(targetName)
+					local rsRoot = rsBoss and L_1_["GetEnemyRoot"](rsBoss)
+					if rsRoot then posB = rsRoot["CFrame"] end
+					if posB then
+						L_1_["Move"].ArriveDist = 5
+						_tp(posB * CFrame["new"](0, 25, 0), true)
+					end
+				end
+			end)
+		end
+	end
+end)
 BossQ = L_1_[93]["Main"]:AddToggle({
 	["Name"] = "Accept Quests";
 	["Description"] = "",
@@ -7648,11 +7901,6 @@ task["spawn"](function()
 							break
 						end
 						L_603_[1] = L_602_[3]["CFrame"] * CFrame["new"](0, 5, 0)
-						if (L_597_[4]["Position"] - L_603_[1]["Position"])["Magnitude"] > 100 then
-							L_597_[5]["Character"]:PivotTo(L_603_[1])
-						else
-							_tp(L_603_[1])
-						end
 						if L_1_[4] and typeof(L_1_[4]["Kill"]) == "function" then
 							L_1_[4]["Kill"](L_597_[1], true)
 						end
@@ -7766,35 +8014,7 @@ spawn(function()
 							wait()
 							MousePos = L_615_[2]["HumanoidRootPart"]["Position"]
 							L_1_[4]["Masgun"](L_615_[2], _G["FarmMastery_G"])
-							L_616_[2] = L_1_[18]:FindFirstChild("Modules")
-							L_616_[1] = L_616_[2]:FindFirstChild("Net")
-							L_616_[3] = L_616_[1]:FindFirstChild("RE/ShootGunEvent")
-						local charG = L_1_[136]["Character"]
-						local toolG = charG and charG:FindFirstChildOfClass("Tool")
-						if not toolG or toolG["ToolTip"] ~= "Gun" then
-							return
-						end
-							if L_1_[136]["Character"]:FindFirstChildOfClass("Tool") and (L_1_[136]["Character"]:FindFirstChildOfClass("Tool"))["Name"] == "Skull Guitar" then
-								SoulGuitar = true;
-								(L_1_[136]["Character"]:FindFirstChildOfClass("Tool"))["RemoteEvent"]:FireServer("TAP", MousePos)
-								if _G["FarmMastery_G"] then
-									vim1:SendMouseButtonEvent(0, 0, 0, true, game, 1)
-									wait(.05)
-									vim1:SendMouseButtonEvent(0, 0, 0, false, game, 1)
-									wait(.05)
-								end
-							elseif L_1_[136]["Character"]:FindFirstChildOfClass("Tool") and (L_1_[136]["Character"]:FindFirstChildOfClass("Tool"))["Name"] ~= "Skull Guitar" then
-								SoulGuitar = false
-								L_616_[3]:FireServer(MousePos, {
-									L_615_[2]["HumanoidRootPart"]
-								})
-								if _G["FarmMastery_G"] then
-									vim1:SendMouseButtonEvent(0, 0, 0, true, game, 1)
-									wait(.05)
-									vim1:SendMouseButtonEvent(0, 0, 0, false, game, 1)
-									wait(.05)
-								end
-							end
+							L_1_["FireGunM1"](L_615_[2])
 						until _G["FarmMastery_G"] == false or L_615_[2]["Humanoid"]["Health"] <= 0 or not L_615_[2]["Parent"]
 						SoulGuitar = false
 					else
@@ -7810,35 +8030,7 @@ spawn(function()
 							wait()
 							MousePos = L_617_[2]["HumanoidRootPart"]["Position"]
 							L_1_[4]["Masgun"](L_617_[2], _G["FarmMastery_G"])
-							L_618_[2] = L_1_[18]:FindFirstChild("Modules")
-							L_618_[4] = L_618_[2]:FindFirstChild("Net")
-							L_618_[3] = L_618_[4]:FindFirstChild("RE/ShootGunEvent")
-						local charG = L_1_[136]["Character"]
-						local toolG = charG and charG:FindFirstChildOfClass("Tool")
-						if not toolG or toolG["ToolTip"] ~= "Gun" then
-							return
-						end
-							if L_1_[136]["Character"]:FindFirstChildOfClass("Tool") and (L_1_[136]["Character"]:FindFirstChildOfClass("Tool"))["Name"] == "Skull Guitar" then
-								SoulGuitar = true;
-								(L_1_[136]["Character"]:FindFirstChildOfClass("Tool"))["RemoteEvent"]:FireServer("TAP", MousePos)
-								if _G["FarmMastery_G"] then
-									vim1:SendMouseButtonEvent(0, 0, 0, true, game, 1)
-									wait(.05)
-									vim1:SendMouseButtonEvent(0, 0, 0, false, game, 1)
-									wait(.05)
-								end
-							elseif L_1_[136]["Character"]:FindFirstChildOfClass("Tool") and (L_1_[136]["Character"]:FindFirstChildOfClass("Tool"))["Name"] ~= "Skull Guitar" then
-								SoulGuitar = false
-								L_618_[3]:FireServer(MousePos, {
-									L_617_[2]["HumanoidRootPart"]
-								})
-								if _G["FarmMastery_G"] then
-									vim1:SendMouseButtonEvent(0, 0, 0, true, game, 1)
-									wait(.05)
-									vim1:SendMouseButtonEvent(0, 0, 0, false, game, 1)
-									wait(.05)
-								end
-							end
+							L_1_["FireGunM1"](L_617_[2])
 						until _G["FarmMastery_G"] == false or L_617_[2]["Humanoid"]["Health"] <= 0 or not L_617_[2]["Parent"]
 						SoulGuitar = false
 					else
@@ -7959,6 +8151,12 @@ L_1_[93]["Settings"]:AddSlider({
 	["Name"] = "Farm Hover Height (Y + n)",
 	["Min"] = 8, ["Max"] = 60, ["Increment"] = 1, ["Default"] = 20,
 	["Callback"] = function(v) _G["FarmDistanceY"] = L_1_["Num"](v, 20) end
+})
+if _G["MasteryHealthPct"] == nil then _G["MasteryHealthPct"] = 70 end
+L_1_[93]["Settings"]:AddSlider({
+	["Name"] = "Mastery Switch HP (%)",
+	["Min"] = 10, ["Max"] = 100, ["Increment"] = 5, ["Default"] = 70,
+	["Callback"] = function(v) _G["MasteryHealthPct"] = L_1_["Num"](v, 70) end
 })
 L_1_[93]["Settings"]:AddToggle({
 	["Name"] = "Look Down While Farming",
@@ -8188,8 +8386,8 @@ L_1_[93]["Settings"]:AddToggle({
 		(getgenv())["Observation"] = L_649_[2]
 	end
 })
-spawn(function()
-	while wait() do
+task["spawn"](function()
+	while task["wait"](1.2) do
 		if (getgenv())["Observation"] then
 			pcall(function()
 				(game:GetService("ReplicatedStorage"))["Remotes"]["CommE"]:FireServer("Ken", true)
@@ -8212,10 +8410,9 @@ spawn(function()
 	while wait(.2) do
 		pcall(function()
 			if _G["RaceClickAutov3"] then
-				repeat
-					L_1_[18]["Remotes"]["CommE"]:FireServer("ActivateAbility")
-					wait(30)
-				until not _G["RaceClickAutov3"]
+				L_1_[18]["Remotes"]["CommE"]:FireServer("ActivateAbility")
+				local t0 = os.clock()
+				repeat task["wait"](0.25) until not _G["RaceClickAutov3"] or (os.clock() - t0 >= 30)
 			end
 		end)
 	end
@@ -8234,10 +8431,11 @@ spawn(function()
 	while wait(.2) do
 		pcall(function()
 			if _G["RaceClickAutov4"] then
-				if L_1_[136]["Character"]:FindFirstChild("RaceEnergy") then
-					if (L_1_[136]["Character"]:FindFirstChild("RaceEnergy"))["Value"] == 1 then
-						Useskills("nil", "Y")
-					end
+				local chV4 = L_1_[136]["Character"]
+				local reV4 = chV4 and chV4:FindFirstChild("RaceEnergy")
+				if reV4 and reV4["Value"] == 1 and not chV4:FindFirstChild("RaceTransformed") then
+					L_1_["PressKey"]("Y", 0.08)
+					task["wait"](0.8)
 				end
 			end
 		end)
@@ -8764,14 +8962,18 @@ L_1_[59] = game:GetService("Players")
 L_1_[57] = L_1_[59]["LocalPlayer"]
 L_1_[80] = game:GetService("Workspace")
 L_1_[56] = game:GetService("ReplicatedStorage")
-L_1_[13] = L_1_[56]:WaitForChild("FishReplicated")
-L_1_[27] = L_1_[13]:WaitForChild("FishingRequest")
-L_1_[111] = require(L_1_[13]["FishingClient"]["Config"])
-L_1_[7] = require(L_1_[56]["Util"][L_1_[2]({
-	"GetWaterHeightAtLoca";
-	"tion"
-})])
-L_1_[21] = L_1_[111]["Rod"]["MaxLaunchDistance"]
+L_1_[21] = 60
+pcall(function()
+	L_1_[13] = L_1_[56]:WaitForChild("FishReplicated", 10)
+	if not L_1_[13] then return end
+	L_1_[27] = L_1_[13]:WaitForChild("FishingRequest", 10)
+	local fc = L_1_[13]:WaitForChild("FishingClient", 10)
+	local cfg = fc and fc:WaitForChild("Config", 10)
+	local util = L_1_[56]:WaitForChild("Util", 10)
+	local gwh = util and util:WaitForChild(L_1_[2]({ "GetWaterHeightAtLoca"; "tion" }), 10)
+	if cfg then L_1_[111] = require(cfg) L_1_[21] = (L_1_[111]["Rod"] and L_1_[111]["Rod"]["MaxLaunchDistance"]) or 60 end
+	if gwh then L_1_[7] = require(gwh) end
+end)
 task["spawn"](function()
 	while task["wait"](.5) do
 		if _G["AutoFishing"] then
@@ -8791,9 +8993,9 @@ task["spawn"](function()
 						L_718_[1] = L_719_[2]
 					end
 				end
-				if L_718_[1] then
+				if L_718_[1] and L_1_[27] then
 					local L_720_ = {}
-					L_720_[3] = L_1_[7](L_718_[2]["Position"])
+					L_720_[3] = (L_1_[7] and L_1_[7](L_718_[2]["Position"])) or L_1_["GetSeaSurfaceY"]()
 					L_720_[5], L_720_[6] = L_1_[80]:FindPartOnRayWithIgnoreList(Ray["new"](L_718_[3]["Head"]["Position"], L_718_[2]["CFrame"]["LookVector"] * L_1_[21]), {
 						L_718_[3];
 						L_1_[80]["Characters"];
@@ -8806,10 +9008,18 @@ task["spawn"](function()
 						L_1_[27]:InvokeServer("StartCasting")
 						task["wait"]()
 						L_1_[27]:InvokeServer("CastLineAtLocation", L_720_[7], 100, true)
-					elseif L_720_[1] == "Biting" then
+					elseif L_720_[1] == "Biting" or L_720_[4] == "Biting" then
 						L_1_[27]:InvokeServer("Catching", true)
-						task["wait"](.1)
-						L_1_[27]:InvokeServer("Catch", 1)
+						local tBite = os.clock()
+						repeat
+							task["wait"](0.15)
+							if not L_718_[1]["Parent"] then break end
+							L_1_[27]:InvokeServer("Catching", true)
+							local prog = tonumber(L_718_[1]:GetAttribute("Progress") or L_718_[1]:GetAttribute("CatchProgress")) or 0
+							local sNow = L_718_[1]:GetAttribute("ServerState") or L_718_[1]:GetAttribute("State")
+							if prog >= 1 or sNow == "ReeledIn" then break end
+						until not _G["AutoFishing"] or (os.clock() - tBite > 2.5)
+						if _G["AutoFishing"] then pcall(function() L_1_[27]:InvokeServer("Catch", 1) end) end
 					end
 				end
 			end)
@@ -8937,15 +9147,14 @@ spawn(function()
 			if _G["TravelDres"] then
 				if L_1_[45]["Data"]["Level"]["Value"] >= 700 then
 					if workspace["Map"]["Ice"]["Door"]["CanCollide"] == true and workspace["Map"]["Ice"]["Door"]["Transparency"] == 0 then
-						L_1_[18]["Remotes"]["CommF_"]:InvokeServer(L_1_[2]({
-							"DressrosaQuestProgre";
-							"ss"
-						}), "Detective")
-						EquipWeapon("Key")
-						repeat
-							wait()
-							_tp(CFrame["new"](1347.7124, 37.3751602, -1325.6488))
-						until not _G["TravelDres"] or Root["Position"] == (CFrame["new"](1347.7124, 37.3751602, -1325.6488))["Position"]
+						if not GetBP("Key") then
+							if L_1_["GoNear"](CFrame["new"](4849.3, 5.5, 743.9), "TravelDres", 25, 8) then
+								L_1_["SafeCommF"]("DressrosaQuestProgress", "Detective")
+							end
+						else
+							EquipWeapon("Key")
+						end
+						L_1_["GoNear"](CFrame["new"](1347.7124, 37.3751602, -1325.6488), "TravelDres", 20, 10)
 					elseif workspace["Map"]["Ice"]["Door"]["CanCollide"] == false and workspace["Map"]["Ice"]["Door"]["Transparency"] == 1 then
 						if Enemies:FindFirstChild("Ice Admiral") then
 							for L_732_forvar0, L_733_forvar1 in pairs(Enemies:GetChildren()) do
@@ -8956,14 +9165,14 @@ spawn(function()
 										task["wait"]()
 										L_1_[4]["Kill"](L_734_[2], _G["TravelDres"])
 									until _G["TravelDres"] == false or L_734_[2]["Humanoid"]["Health"] <= 0
-									L_1_[18]["Remotes"]["CommF_"]:InvokeServer("TravelDressrosa")
+									L_1_["TravelSea"]("")
 								end
 							end
 						else
 							_tp(CFrame["new"](1347.7124, 37.3751602, -1325.6488))
 						end
 					else
-						L_1_[18]["Remotes"]["CommF_"]:InvokeServer("TravelDressrosa")
+						L_1_["TravelSea"]("")
 					end
 				end
 			end
@@ -8987,7 +9196,7 @@ spawn(function()
 				if L_1_[45]["Data"]["Level"]["Value"] >= 1500 then
 					if L_1_[18]["Remotes"]["CommF_"]:InvokeServer("BartiloQuestProgress", "Bartilo") == 3 then
 						if (L_1_[18]["Remotes"]["CommF_"]:InvokeServer("GetUnlockables"))["FlamingoAccess"] ~= nil then
-							L_1_[18]["Remotes"]["CommF_"]:InvokeServer("F_", "TravelZou")
+							L_1_["TravelSea"]("TravelZou")
 							if L_1_[18]["Remotes"]["CommF_"]:InvokeServer("ZQuestProgress", "Check") == 0 then
 								local L_737_ = {}
 								L_737_[2] = GetConnectionEnemies("rip_indra")
@@ -8996,18 +9205,15 @@ spawn(function()
 										wait()
 										L_1_[4]["Kill"](L_737_[2], _G["AutoZou"])
 									until not _G["AutoZou"] or not L_737_[2]["Parent"] or L_737_[2]["Humanoid"]["Health"] <= 0
-									Check = 2
-									repeat
-										wait()
-										L_1_[18]["Remotes"]["CommF_"]:InvokeServer("F_", "TravelZou")
-									until Check == 1
+									-- Was: Check=2; repeat ... until Check==1 (Check was NEVER set to 1 -> unbreakable infinite loop!)
+									L_1_["TravelSea"]("TravelZou")
 								else
-									L_1_[18]["Remotes"]["CommF_"]:InvokeServer("F_", "ZQuestProgress", "Check")
+									L_1_["SafeCommF"]("ZQuestProgress", "Check")
 									wait(.1)
-									L_1_[18]["Remotes"]["CommF_"]:InvokeServer("F_", "ZQuestProgress", "Begin")
+									L_1_["SafeCommF"]("ZQuestProgress", "Begin")
 								end
 							elseif L_1_[18]["Remotes"]["CommF_"]:InvokeServer("ZQuestProgress", "Check") == 1 then
-								L_1_[18]["Remotes"]["CommF_"]:InvokeServer("F_", "TravelZou")
+								L_1_["TravelSea"]("TravelZou")
 							else
 								local L_738_ = {}
 								L_738_[1] = GetConnectionEnemies("Don Swan")
@@ -9017,11 +9223,8 @@ spawn(function()
 										L_1_[4]["Kill"](L_738_[1], _G["AutoZou"])
 									until not _G["AutoZou"] or not L_738_[1]["Parent"] or L_738_[1]["Humanoid"]["Health"] <= 0
 								else
-									repeat
-										wait()
-										_tp(CFrame["new"](2288.802, 15.1870775, 863.034607))
-									until not _G["AutoZou"] or Root["Position"] == (CFrame["new"](2288.802, 15.1870775, 863.034607))["Position"]
-									if Root["CFrame"] == CFrame["new"](2288.802, 15.1870775, 863.034607) then
+									L_1_["GoNear"](CFrame["new"](2288.802, 15.1870775, 863.034607), "AutoZou", 20, 10)
+									if Root and L_1_["NearPos"](Root["Position"], CFrame["new"](2288.802, 15.1870775, 863.034607)["Position"], 12) then
 										notween(CFrame["new"](2288.802, 15.1870775, 863.034607))
 									end
 								end
@@ -9055,19 +9258,18 @@ spawn(function()
 										local L_753_ = {}
 										L_753_[2], L_753_[3] = L_751_forvar0, L_752_forvar1
 										if L_750_[1] == L_753_[3] and (L_1_[18]["Remotes"]["CommF_"]:InvokeServer("GetUnlockables"))["FlamingoAccess"] == nil then
-											if not L_1_[45]["Backpack"]:FindFirstChild(L_753_[3]) then
-												L_1_[18]["Remotes"]["CommF_"]:InvokeServer("F_", "LoadFruit", L_753_[3])
+if not L_1_["HasPhysicalFruit"](L_753_[3]) then
+											if os.clock() - (L_1_["_lastTrevorLoad"] or 0) >= 2 then
+												L_1_["_lastTrevorLoad"] = os.clock()
+												L_1_["SafeCommF"]("LoadFruit", L_753_[3])
+											end
 											else
-												L_1_[18]["Remotes"]["CommF_"]:InvokeServer("F_", "TalkTrevor", "1")
-												L_1_[18]["Remotes"]["CommF_"]:InvokeServer("F_", "TalkTrevor", "2")
-												L_1_[18]["Remotes"]["CommF_"]:InvokeServer("F_", "TalkTrevor", "3")
+												L_1_["TalkTrevorThrottled"]()
 											end
 										end
 									end
 								end
-								L_1_[18]["Remotes"]["CommF_"]:InvokeServer("F_", "TalkTrevor", "1")
-								L_1_[18]["Remotes"]["CommF_"]:InvokeServer("F_", "TalkTrevor", "2")
-								L_1_[18]["Remotes"]["CommF_"]:InvokeServer("F_", "TalkTrevor", "3")
+								L_1_["TalkTrevorThrottled"]()
 							end
 						end
 					else
@@ -9100,11 +9302,8 @@ spawn(function()
 								_tp(CFrame["new"](2099.88159, 448.931, 648.997375))
 							end
 						elseif L_1_[18]["Remotes"]["CommF_"]:InvokeServer("BartiloQuestProgress", "Bartilo") == 2 then
-							repeat
-								wait()
-								_tp(CFrame["new"](-1836, 11, 1714))
-							until not _G["AutoZou"] or Root["Position"] == (CFrame["new"](-1836, 11, 1714))["Position"]
-							if Root["CFrame"] == CFrame["new"](-1836, 11, 1714) then
+							L_1_["GoNear"](CFrame["new"](-1836, 11, 1714), "AutoZou", 20, 10)
+							if Root and L_1_["NearPos"](Root["Position"], CFrame["new"](-1836, 11, 1714)["Position"], 12) then
 								notween(CFrame["new"](-1836, 11, 1714))
 							end
 							notween(CFrame["new"](-1850.49329, 13.1789551, 1750.89685))
@@ -9364,14 +9563,24 @@ spawn(function()
 	while wait(Sec) do
 		pcall(function()
 			if _G["Auto_Soul_Guitar"] then
-				if World3 then
+				if World3 and not GetWP("Skull Guitar") then
+					if (plr["Data"]["Level"]["Value"] or 0) < 2300 then
+						L_1_["Move"].Status = "Soul Guitar: requires Level 2300+"
+						return
+					end
+					local moonId = tostring(Getmoon())
+					if not string["find"](moonId, "9709149431") and tonumber(Lighting:GetAttribute("MoonPhase")) ~= 5 then
+						L_1_["Move"].Status = "Soul Guitar: waiting Full Moon"
+						return
+					end
+					L_1_["_sgProg"] = L_1_["SafeCommF"]("GuitarPuzzleProgress", "Check")
 					L_1_[18]["Remotes"]["CommF_"]:InvokeServer("gravestoneEvent", 2)
 					L_1_[18]["Remotes"]["CommF_"]:InvokeServer("gravestoneEvent", 2, true)
 					if L_1_[18]["Remotes"]["CommF_"]:InvokeServer("GuitarPuzzleProgress", "Check") == nil then
 						_tp(CFrame["new"](-8655.0166015625, 141.31669616699, 6160.0224609375))
 						L_1_[18]["Remotes"]["CommF_"]:InvokeServer("gravestoneEvent", 2)
 						L_1_[18]["Remotes"]["CommF_"]:InvokeServer("gravestoneEvent", 2, true)
-					elseif (L_1_[18]["Remotes"]["CommF_"]:InvokeServer("GuitarPuzzleProgress", "Check"))["Swamp"] == false then
+					elseif (L_1_["_sgProg"] or L_1_["SafeCommF"]("GuitarPuzzleProgress", "Check"))["Swamp"] == false then
 						local L_775_ = {}
 						Quest1 = true
 						Quest2 = false
@@ -9386,26 +9595,28 @@ spawn(function()
 						else
 							_tp(CFrame["new"](-10170.727539062, 138.65246582031, 5934.2651367188))
 						end
-					elseif (L_1_[18]["Remotes"]["CommF_"]:InvokeServer("GuitarPuzzleProgress", "Check"))["Gravestones"] == false then
+					elseif (L_1_["_sgProg"] or L_1_["SafeCommF"]("GuitarPuzzleProgress", "Check"))["Gravestones"] == false then
 						Quest1 = false
 						Quest2 = true
 						Quest3 = false
 						Quest4 = false
-						GetFirePlacard("7", "Left")
+						if not L_1_["GoNear"](CFrame["new"](-9531.5, 142.1, 6037.5), "Auto_Soul_Guitar", 25, 35) then return end
+					GetFirePlacard("7", "Left")
 						GetFirePlacard("6", "Left")
 						GetFirePlacard("5", "Left")
 						GetFirePlacard("4", "Right")
 						GetFirePlacard("3", "Left")
 						GetFirePlacard("2", "Right")
 						GetFirePlacard("1", "Right")
-					elseif (L_1_[18]["Remotes"]["CommF_"]:InvokeServer("GuitarPuzzleProgress", "Check"))["Ghost"] == false then
+					elseif (L_1_["_sgProg"] or L_1_["SafeCommF"]("GuitarPuzzleProgress", "Check"))["Ghost"] == false then
 						L_1_[18]["Remotes"]["CommF_"]:InvokeServer("GuitarPuzzleProgress", "Ghost")
 						L_1_[18]["Remotes"]["CommF_"]:InvokeServer("GuitarPuzzleProgress", "Ghost", true)
-					elseif (L_1_[18]["Remotes"]["CommF_"]:InvokeServer("GuitarPuzzleProgress", "Check"))["Trophies"] == false then
+					elseif (L_1_["_sgProg"] or L_1_["SafeCommF"]("GuitarPuzzleProgress", "Check"))["Trophies"] == false then
 						Quest1 = false
 						Quest2 = false
-						Quest3 = true
-						Quest4 = false
+					Quest3 = true
+					Quest4 = false
+					if not L_1_["GoNear"](CFrame["new"](-9530.2, 246.5, 6105.8), "Auto_Soul_Guitar", 25, 35) then return end
 						_tp(CFrame["new"](-9532.8232421875, 6.471667766571, 6078.068359375))
 						repeat
 							local L_776_ = {}
@@ -9460,12 +9671,13 @@ spawn(function()
 							fireclickdetector(workspace["Map"]["Haunted Castle"]["Tablet"]["Segment8"]:FindFirstChild("ClickDetector"))
 							fireclickdetector(workspace["Map"]["Haunted Castle"]["Tablet"]["Segment9"]:FindFirstChild("ClickDetector"))
 						until workspace["Map"]["Haunted Castle"]["Tablet"]["Segment2"]["Line"]["Rotation"]["Z"] == 0 or workspace["Map"]["Haunted Castle"]["Tablet"]["Segment5"]["Line"]["Rotation"]["Z"] == 0 or workspace["Map"]["Haunted Castle"]["Tablet"]["Segment6"]["Line"]["Rotation"]["Z"] == 0 or workspace["Map"]["Haunted Castle"]["Tablet"]["Segment8"]["Line"]["Rotation"]["Z"] == 0 or workspace["Map"]["Haunted Castle"]["Tablet"]["Segment9"]["Line"]["Rotation"]["Z"] == 0
-					elseif (L_1_[18]["Remotes"]["CommF_"]:InvokeServer("GuitarPuzzleProgress", "Check"))["Pipes"] == false then
+					elseif (L_1_["_sgProg"] or L_1_["SafeCommF"]("GuitarPuzzleProgress", "Check"))["Pipes"] == false then
 						Quest1 = false
 						Quest2 = false
 						Quest3 = false
 						Quest4 = true
-						_tp(workspace["Map"]["Haunted Castle"]["Lab Puzzle"]["ColorFloor"]["Model"]["Part3"]["CFrame"])
+						if not L_1_["GoNear"](CFrame["new"](-9547.5, 139.1, 6284.5), "Auto_Soul_Guitar", 25, 35) then return end
+						_tp(workspace["Map"]["Haunted Castle"]["Lab Puzzle"]["ColorFloor"]["Model"]["Part3"]["CFrame"], true)
 						fireclickdetector(workspace["Map"]["Haunted Castle"]["Lab Puzzle"]["ColorFloor"]["Model"]["Part3"]["ClickDetector"])
 						_tp(workspace["Map"]["Haunted Castle"]["Lab Puzzle"]["ColorFloor"]["Model"]["Part4"]["CFrame"])
 						fireclickdetector(workspace["Map"]["Haunted Castle"]["Lab Puzzle"]["ColorFloor"]["Model"]["Part4"]["ClickDetector"])
@@ -9503,8 +9715,9 @@ spawn(function()
 	while wait(Sec) do
 		pcall(function()
 			if _G["AutoMatSoul"] and GetWP("Skull Guitar") == false then
-				if GetM("Bones") >= 500 and (GetM("Ectoplasm") >= 250 and GetM("Dark Fragment") >= 1) then
-					L_1_[18]["Remotes"]["CommF_"]:InvokeServer("soulGuitarBuy", true)
+				if GetM("Bones") >= 250 and (GetM("Ectoplasm") >= 500 and GetM("Dark Fragment") >= 1) then
+					-- 'true' only CHECKS eligibility; calling without 'true' actually purchases Skull Guitar
+					L_1_["SafeCommF"]("soulGuitarBuy")
 				else
 					if GetM("Ectoplasm") <= 250 then
 						if _G["AutoMatSoul"] and World2 then
@@ -9526,7 +9739,7 @@ spawn(function()
 								L_1_[18]["Remotes"]["CommF_"]:InvokeServer("requestEntrance", Vector3["new"](923.21252441406, 126.9760055542, 32852.83203125))
 							end
 						else
-							L_1_[18]["Remotes"]["CommF_"]:InvokeServer("TravelDressrosa")
+							L_1_["TravelSea"]("")
 						end
 					elseif GetM("Dark Fragment") < 1 then
 						if _G["AutoMatSoul"] and World2 then
@@ -9541,19 +9754,19 @@ spawn(function()
 								_tp(CFrame["new"](3798.4575195313, 13.826690673828, -3399.806640625))
 							end
 						else
-							L_1_[18]["Remotes"]["CommF_"]:InvokeServer("TravelDressrosa")
+							L_1_["TravelSea"]("")
 						end
 						if not GetConnectionEnemies("Darkbeard") then
 							Hop()
 						end
-					elseif GetM("Bones") <= 500 then
+					elseif GetM("Bones") < 250 then
 						if _G["AutoMatSoul"] and World3 then
 							local L_785_ = {}
 							L_785_[2] = {
 								"Reborn Skeleton",
 								"Living Zombie";
 								"Demonic Soul";
-								"Posessed Mummy"
+								"Possessed Mummy"
 							}
 							L_785_[3] = GetConnectionEnemies(L_785_[2])
 							if L_785_[3] then
@@ -9565,7 +9778,7 @@ spawn(function()
 								_tp(CFrame["new"](-9504.8564453125, 172.14292907715, 6057.259765625))
 							end
 						else
-							L_1_[18]["Remotes"]["CommF_"]:InvokeServer("TravelZou")
+							L_1_["TravelSea"]("")
 						end
 					end
 				end
@@ -9841,11 +10054,11 @@ spawn(function()
 							_tp((L_1_[18]:FindFirstChild("Soul Reaper"))["HumanoidRootPart"]["CFrame"])
 						else
 							if GetBoneCount() < 50 and (not workspace["Enemies"]:FindFirstChild("Soul Reaper") and (not L_1_[18]:FindFirstChild("Soul Reaper") and not workspace["Map"]:FindFirstChild("HellDimension"))) then
-								if workspace["Enemies"]:FindFirstChild("Reborn Skeleton") or workspace["Enemies"]:FindFirstChild("Living Zombie") or workspace["Enemies"]:FindFirstChild("Domenic Soul") or workspace["Enemies"]:FindFirstChild("Posessed Mummy") then
+								if workspace["Enemies"]:FindFirstChild("Reborn Skeleton") or workspace["Enemies"]:FindFirstChild("Living Zombie") or workspace["Enemies"]:FindFirstChild("Domenic Soul") or workspace["Enemies"]:FindFirstChild("Possessed Mummy") then
 									for L_817_forvar0, L_818_forvar1 in pairs(workspace["Enemies"]:GetChildren()) do
 										local L_819_ = {}
 										L_819_[3], L_819_[1] = L_817_forvar0, L_818_forvar1
-										if L_819_[1]["Name"] == "Reborn Skeleton" or L_819_[1]["Name"] == "Living Zombie" or L_819_[1]["Name"] == "Demonic Soul" or L_819_[1]["Name"] == "Posessed Mummy" then
+										if L_819_[1]["Name"] == "Reborn Skeleton" or L_819_[1]["Name"] == "Living Zombie" or L_819_[1]["Name"] == "Demonic Soul" or L_819_[1]["Name"] == "Possessed Mummy" then
 											if L_819_[1]:FindFirstChild("HumanoidRootPart") and (L_819_[1]:FindFirstChild("Humanoid") and (L_819_[1]:FindFirstChild("Humanoid"))["Health"] > 0) then
 												repeat
 													task["wait"]()
@@ -10144,15 +10357,15 @@ spawn(function()
 				if not GetBP("Pole (2nd Form)") then
 					L_1_[18]["Remotes"]["CommF_"]:InvokeServer("LoadItem", "Pole (2nd Form)")
 				end
-				if GetBP("Pole (1st Form)") and (GetBP("Pole (1st Form)"))["Level"]["Value"] <= 179 then
-					_G["Level"] = true
-				elseif GetBP("Pole (1st Form)") and (GetBP("Pole (1st Form)"))["Level"]["Value"] >= 180 then
-					_G["Level"] = false
+				if GetBP("Pole (1st Form)") and L_1_["GetToolMastery"]("Pole (1st Form)") < 180 then
+					L_1_["TrainWithWeapon"]("Pole (1st Form)", "Level", "AutoPoleV2")
+				elseif GetBP("Pole (1st Form)") and L_1_["GetToolMastery"]("Pole (1st Form)") >= 180 then
+					L_1_["StopTraining"]("Level", true)
 				end
-				if not GetBP("Rumble Fruit") then
+				if not GetBP("Rumble-Rumble") then
 					return
 				end
-				if (GetBP("Rumble Fruit"))["AwakenedMoves"]:FindFirstChild("Z") and ((GetBP("Rumble Fruit"))["AwakenedMoves"]:FindFirstChild("X") and ((GetBP("Rumble Fruit"))["AwakenedMoves"]:FindFirstChild("C") and ((GetBP("Rumble Fruit"))["AwakenedMoves"]:FindFirstChild("V") and (GetBP("Rumble Fruit"))["AwakenedMoves"]:FindFirstChild("F")))) then
+				if (GetBP("Rumble-Rumble"))["AwakenedMoves"]:FindFirstChild("Z") and ((GetBP("Rumble-Rumble"))["AwakenedMoves"]:FindFirstChild("X") and ((GetBP("Rumble-Rumble"))["AwakenedMoves"]:FindFirstChild("C") and ((GetBP("Rumble-Rumble"))["AwakenedMoves"]:FindFirstChild("V") and (GetBP("Rumble-Rumble"))["AwakenedMoves"]:FindFirstChild("F")))) then
 					_G["SelectChip"] = nil
 					_G["Raiding"] = false
 					_G["Auto_Awakener"] = false
@@ -10648,10 +10861,7 @@ spawn(function()
 					if not workspace["Enemies"]:FindFirstChild("Darkbeard") then
 						_tp(CFrame["new"](3677.08203125, 62.751937866211, -3144.8332519531))
 					elseif GetConnectionEnemies("Darkbeard") and GetBP("Fist of Darkness") >= 1 then
-						repeat
-							wait()
-							_tp(CFrame["new"](-5719.3637695312, 48.505905151367, -782.97595214844))
-						until not _G["DarkBladev3"] or Root["Position"] == (CFrame["new"](-5719.3637695312, 48.505905151367, -782.97595214844))["Position"]
+						L_1_["GoNear"](CFrame["new"](-5719.3637695312, 48.505905151367, -782.97595214844), "DarkBladev3", 20, 10)
 						fireclickdetector(workspace["Map"]["GraveIsland"]["Mountain"]["Rocks"]["Button"]["ClickDetector"])
 					end
 				else
@@ -10780,9 +10990,7 @@ spawn(function()
 									if not L_1_[45]["Backpack"]:FindFirstChild(FruitStore) then
 										L_1_[18]["Remotes"]["CommF_"]:InvokeServer("LoadFruit", tostring(L_918_[3]))
 									else
-										L_1_[18]["Remotes"]["CommF_"]:InvokeServer("TalkTrevor", "1")
-										L_1_[18]["Remotes"]["CommF_"]:InvokeServer("TalkTrevor", "2")
-										L_1_[18]["Remotes"]["CommF_"]:InvokeServer("TalkTrevor", "3")
+										L_1_["TalkTrevorThrottled"]()
 									end
 								end
 							end
@@ -11537,66 +11745,38 @@ spawn(function()
 	while wait(Sec) do
 		pcall(function()
 			if _G["Auto_SuperHuman"] then
-				local L_988_ = {}
-				L_988_[2] = L_1_[45]["Data"]["Beli"]["Value"]
-				L_988_[1] = L_1_[45]["Data"]["Fragments"]["Value"]
-				if L_1_[45]:FindFirstChild("WeaponAssetCache") then
-					if not GetBP("Superhuman") then
-						if not GetBP("Black Leg") then
-							if L_988_[2] >= 150000 then
-								L_1_[18]["Remotes"]["CommF_"]:InvokeServer("BuyBlackLeg")
-							end
-						elseif GetBP("Black Leg") and (GetBP("Black Leg"))["Level"]["Value"] < 299 then
-							_G["Level"] = true
-						elseif GetBP("Black Leg") and (GetBP("Black Leg"))["Level"]["Value"] >= 300 then
-							_G["Level"] = false
+				if GetBP("Superhuman") then
+					L_1_["StopTraining"]("Level", true)
+				else
+					local beli = plr["Data"]["Beli"]["Value"]
+					local frag = plr["Data"]["Fragments"]["Value"]
+					local specs = {
+						{ name = "Black Leg", beli = 150000, buy = function() return L_1_["SafeCommF"]("BuyBlackLeg") end },
+						{ name = "Electro", beli = 500000, buy = function() return L_1_["SafeCommF"]("BuyElectro") end },
+						{ name = "Fishman Karate", beli = 750000, buy = function() return L_1_["SafeCommF"]("BuyFishmanKarate") end },
+						{ name = "Dragon Claw", frag = 1500, buy = function() return L_1_["SafeCommF"]("BlackbeardReward", "DragonClaw", "2") end },
+					}
+					local training = nil
+					for _, sp in ipairs(specs) do
+						local tool = GetBP(sp.name)
+						if not tool then
+							if (sp.beli and beli >= sp.beli) or (sp.frag and frag >= sp.frag) then sp.buy() end
+							tool = GetBP(sp.name)
 						end
-						if not GetBP("Electro") then
-							if L_988_[2] >= 500000 then
-								L_1_[18]["Remotes"]["CommF_"]:InvokeServer("BuyElectro")
-							end
-						elseif GetBP("Electro") and (GetBP("Electro"))["Level"]["Value"] < 299 then
-							_G["Level"] = true
-						elseif GetBP("Electro") and (GetBP("Electro"))["Level"]["Value"] >= 300 then
-							_G["Level"] = false
+						if tool and L_1_["GetToolMastery"](sp.name) < 300 then
+							training = sp.name -- FIRST incomplete style wins; later styles NEVER overwrite _G.Level=false
+							break
 						end
-						if not GetBP("Fishman Karate") then
-							if L_988_[2] >= 750000 then
-								L_1_[18]["Remotes"]["CommF_"]:InvokeServer("BuyFishmanKarate")
-							end
-						elseif GetBP("Fishman Karate") and (GetBP("Fishman Karate"))["Level"]["Value"] < 299 then
-							_G["Level"] = true
-						elseif GetBP("Fishman Karate") and (GetBP("Fishman Karate"))["Level"]["Value"] >= 300 then
-							_G["Level"] = false
-						end
-						if not GetBP("Dragon Claw") then
-							if L_988_[1] >= 1500 then
-								L_1_[18]["Remotes"]["CommF_"]:InvokeServer("BlackbeardReward", "DragonClaw", "2")
-							end
-						elseif GetBP("Dragon Claw") and (GetBP("Dragon Claw"))["Level"]["Value"] < 299 then
-							_G["Level"] = true
-						elseif GetBP("Dragon Claw") and (GetBP("Dragon Claw"))["Level"]["Value"] >= 300 then
-							_G["Level"] = false
-						end
-						L_1_[18]["Remotes"]["CommF_"]:InvokeServer("BuySuperhuman")
+					end
+					if training then
+						L_1_["TrainWithWeapon"](training, "Level", "Auto_SuperHuman")
+					else
+						L_1_["StopTraining"]("Level", true)
+						L_1_["SafeCommF"]("BuySuperhuman")
 					end
 				end
 			end
 		end)
-	end
-end)
-DeathStep = L_1_[93]["Quests"]:AddToggle({
-	["Name"] = "Auto DeathStep",
-	["Description"] = "",
-	["Default"] = false,
-	["Callback"] = function(L_989_arg0)
-		local L_990_ = {}
-		L_990_[1] = L_989_arg0
-		_G["AutoDeathStep"] = L_990_[1]
-	end
-})
-spawn(function()
-	while wait(Sec) do
 		if _G["AutoDeathStep"] then
 			pcall(function()
 				if L_1_[45]:FindFirstChild("WeaponAssetCache") then
@@ -11605,19 +11785,16 @@ spawn(function()
 							L_1_[18]["Remotes"]["CommF_"]:InvokeServer("BuyBlackLeg")
 						end
 						if GetBP("Black Leg") and (GetBP("Black Leg"))["Level"]["Value"] >= 400 then
-							L_1_[18]["Remotes"]["CommF_"]:InvokeServer("BuyDeathStep")
-							_G["Level"] = false
-						elseif GetBP("Black Leg") and (GetBP("Black Leg"))["Level"]["Value"] < 399 then
-							_G["Level"] = true
+							L_1_["SafeCommF"]("BuyDeathStep")
+							L_1_["StopTraining"]("Level", true)
+						elseif GetBP("Black Leg") and L_1_["GetToolMastery"]("Black Leg") < 400 then
+							L_1_["TrainWithWeapon"]("Black Leg", "Level", "AutoDeathStep")
 						end
-						if GetBP("Black Leg") or (GetBP("Black Leg"))["Level"]["Value"] >= 400 then
+						if GetBP("Black Leg") and L_1_["GetToolMastery"]("Black Leg") >= 400 then
 							if workspace["Map"]["IceCastle"]["Hall"]["LibraryDoor"]["PhoeyuDoor"]["Transparency"] == 0 then
 								if GetBP("Library Key") then
-									repeat
-										wait()
-										_tp(CFrame["new"](6371.2001953125, 296.63433837891, -6841.1811523438))
-									until not _G["AutoDeathStep"] or Root["Position"] == (CFrame["new"](6371.2001953125, 296.63433837891, -6841.1811523438))["Position"]
-									if Root["CFrame"] == CFrame["new"](6371.2001953125, 296.63433837891, -6841.1811523438) then
+									L_1_["GoNear"](CFrame["new"](6371.2001953125, 296.63433837891, -6841.1811523438), "AutoDeathStep", 20, 10)
+									if Root and L_1_["NearPos"](Root["Position"], CFrame["new"](6371.2001953125, 296.63433837891, -6841.1811523438)["Position"], 12) then
 										L_1_[18]["Remotes"]["CommF_"]:InvokeServer("BuyDeathStep")
 									end
 								elseif not GetBP("Library Key") then
@@ -11660,19 +11837,16 @@ spawn(function()
 							L_1_[18]["Remotes"]["CommF_"]:InvokeServer("BuyFishmanKarate")
 						end
 						if GetBP("Fishman Karate") and (GetBP("Fishman Karate"))["Level"]["Value"] >= 400 then
-							L_1_[18]["Remotes"]["CommF_"]:InvokeServer("BuySharkmanKarate")
-							_G["Level"] = false
-						elseif GetBP("Fishman Karate") and (GetBP("Fishman Karate"))["Level"]["Value"] < 399 then
-							_G["Level"] = true
+							L_1_["SafeCommF"]("BuySharkmanKarate")
+							L_1_["StopTraining"]("Level", true)
+						elseif GetBP("Fishman Karate") and L_1_["GetToolMastery"]("Fishman Karate") < 400 then
+							L_1_["TrainWithWeapon"]("Fishman Karate", "Level", "Auto_SharkMan_Karate")
 						end
-						if GetBP("Fishman Karate") or (GetBP("Fishman Karate"))["Level"]["Value"] >= 400 then
+						if GetBP("Fishman Karate") and L_1_["GetToolMastery"]("Fishman Karate") >= 400 then
 							if GetBP("Water Key") then
-								if string["find"](L_1_[18]["Remotes"]["CommF_"]:InvokeServer("BuySharkmanKarate"), "keys") then
+								if string["find"](tostring(L_1_["SafeCommF"]("BuySharkmanKarate", true)), "keys", 1, true) then
 									if GetBP("Water Key") then
-										repeat
-											wait()
-											_tp(CFrame["new"](-2604.6958, 239.432526, -10315.1982, .0425701365, 0, -0.999093413, 0, 1, 0, .999093413, 0, .0425701365))
-										until not _G["Auto_SharkMan_Karate"] or Root["Position"] == (CFrame["new"](-2604.6958, 239.432526, -10315.1982, .0425701365, 0, -0.999093413, 0, 1, 0, .999093413, 0, .0425701365))["Position"]
+										L_1_["GoNear"](CFrame["new"](-2604.6958, 239.432526, -10315.1982, .0425701365, 0, -0.999093413, 0, 1, 0, .999093413, 0, .0425701365), "Auto_SharkMan_Karate", 20, 10)
 										L_1_[18]["Remotes"]["CommF_"]:InvokeServer("BuySharkmanKarate")
 									end
 								end
@@ -11696,129 +11870,101 @@ spawn(function()
 	end
 end)
 ElectricClaw = L_1_[93]["Quests"]:AddToggle({
-	["Name"] = "Auto ElectricClaw",
-	["Description"] = "",
-	["Default"] = false,
-	["Callback"] = function(L_995_arg0)
-		local L_996_ = {}
-		L_996_[2] = L_995_arg0
-		_G["Auto_Electric_Claw"] = L_996_[2]
-	end
+	["Name"] = "Auto ElectricClaw", ["Description"] = "", ["Default"] = false,
+	["Callback"] = function(v) _G["Auto_Electric_Claw"] = v if not v then L_1_["StopTraining"]("AutoFarm_Bone", true) end end
 })
-spawn(function()
-	while wait(Sec) do
+DragonTalon = L_1_[93]["Quests"]:AddToggle({
+	["Name"] = "Auto DragonTalon"; ["Description"] = "", ["Default"] = false,
+	["Callback"] = function(v) _G["AutoDragonTalon"] = v if not v then L_1_["StopTraining"]("AutoFarm_Bone", true) end end
+})
+task["spawn"](function()
+	while task["wait"](Sec) do
 		if _G["Auto_Electric_Claw"] then
 			pcall(function()
-				if L_1_[45]:FindFirstChild("WeaponAssetCache") then
-					if not GetBP("Electro") then
-						L_1_[18]["Remotes"]["CommF_"]:InvokeServer("BuyElectro")
+				if GetWP("Electric Claw") then
+					L_1_["StopTraining"]("AutoFarm_Bone", true)
+					return
+				end
+				if not World3 then L_1_["TravelSea"]("TravelZou") return end
+				if not GetBP("Electro") then L_1_["SafeCommF"]("BuyElectro") end
+				if L_1_["GetToolMastery"]("Electro") >= 400 then
+					L_1_["StopTraining"]("AutoFarm_Bone", true)
+					local st = L_1_["SafeCommF"]("BuyElectricClaw", "Start")
+					if st == nil then
+						local loc = workspace["_WorldOrigin"]["Locations"]:FindFirstChild("Previous Island")
+						local cf = loc and loc["CFrame"] or CFrame["new"](-12548, 337, -7481)
+						L_1_["GoNear"](cf * CFrame["new"](0, 15, 0), "Auto_Electric_Claw", 25, 15)
 					end
-					if GetBP("Electro") and (GetBP("Electro"))["Level"]["Value"] >= 400 then
-						if L_1_[18]["Remotes"]["CommF_"]:InvokeServer("BuyElectricClaw", "Start") == nil then
-							notween(CFrame["new"](-12548, 337, -7481))
-						end
-						L_1_[18]["Remotes"]["CommF_"]:InvokeServer("BuyElectricClaw")
-					elseif GetBP("Electro") and (GetBP("Electro"))["Level"]["Value"] < 400 then
-						repeat
-							_G["AutoFarm_Bone"] = true
-							wait()
-						until not _G["Auto_Electric_Claw"] or GetBP("Electric Claw")
-						_G["AutoFarm_Bone"] = false
+					if (plr["Data"]["Fragments"]["Value"] or 0) >= 3000 and (plr["Data"]["Beli"]["Value"] or 0) >= 3000000 then
+						L_1_["SafeCommF"]("BuyElectricClaw")
 					end
+				elseif GetBP("Electro") then
+					L_1_["TrainWithWeapon"]("Electro", "AutoFarm_Bone", "Auto_Electric_Claw")
 				end
 			end)
 		end
-	end
-end)
-DragonTalon = L_1_[93]["Quests"]:AddToggle({
-	["Name"] = "Auto DragonTalon";
-	["Description"] = "";
-	["Default"] = false;
-	["Callback"] = function(L_997_arg0)
-		local L_998_ = {}
-		L_998_[1] = L_997_arg0
-		_G["AutoDragonTalon"] = L_998_[1]
-	end
-})
-spawn(function()
-	while wait(Sec) do
 		if _G["AutoDragonTalon"] then
 			pcall(function()
-				if L_1_[45]:FindFirstChild("WeaponAssetCache") then
-					if not GetBP("Dragon Claw") then
-						L_1_[18]["Remotes"]["CommF_"]:InvokeServer("BlackbeardReward", "DragonClaw", "2")
+				if GetWP("Dragon Talon") then
+					L_1_["StopTraining"]("AutoFarm_Bone", true)
+					return
+				end
+				if not World3 then L_1_["TravelSea"]("TravelZou") return end
+				if not GetBP("Dragon Claw") then L_1_["SafeCommF"]("BlackbeardReward", "DragonClaw", "2") end
+				if L_1_["GetToolMastery"]("Dragon Claw") >= 400 then
+					L_1_["StopTraining"]("AutoFarm_Bone", true)
+					if not L_1_["OwnsItem"]("Fire Essence") and GetBoneCount() >= 50 and (os.clock() - (L_1_["_lastBoneRoll"] or 0) >= 3) then
+						L_1_["_lastBoneRoll"] = os.clock()
+						L_1_["SafeCommF"]("Bones", "Buy", 1, 1)
 					end
-					if GetBP("Dragon Claw") and (GetBP("Dragon Claw"))["Level"]["Value"] >= 400 then
-						L_1_[18]["Remotes"]["CommF_"]:InvokeServer("Bones", "Buy", 1, 1)
-						L_1_[18]["Remotes"]["CommF_"]:InvokeServer("BuyDragonTalon")
-					elseif GetBP("Dragon Claw") and (GetBP("Dragon Claw"))["Level"]["Value"] < 400 then
-						repeat
-							_G["AutoFarm_Bone"] = true
-							wait()
-						until not _G["AutoDragonTalon"] or GetBP("Dragon Talon")
-						_G["AutoFarm_Bone"] = false
+					if L_1_["OwnsItem"]("Fire Essence") and (plr["Data"]["Fragments"]["Value"] or 0) >= 5000 and (plr["Data"]["Beli"]["Value"] or 0) >= 3000000 then
+						L_1_["SafeCommF"]("BuyDragonTalon")
 					end
+				elseif GetBP("Dragon Claw") then
+					L_1_["TrainWithWeapon"]("Dragon Claw", "AutoFarm_Bone", "AutoDragonTalon")
 				end
 			end)
 		end
 	end
 end)
 Godhuman = L_1_[93]["Quests"]:AddToggle({
-	["Name"] = "Auto Godhuman",
-	["Description"] = "";
-	["Default"] = false;
-	["Callback"] = function(L_999_arg0)
-		local L_1000_ = {}
-		L_1000_[2] = L_999_arg0
-		_G["Auto_God_Human"] = L_1000_[2]
+	["Name"] = "Auto Godhuman", ["Description"] = "Farms missing materials in Sea 2/3 then buys Godhuman (requires 400+ on prerequisites)", ["Default"] = false,
+	["Callback"] = function(v)
+		_G["Auto_God_Human"] = v
+		if not v then
+			(getgenv())["AutoMaterial"] = false
+			L_1_["StopTraining"]("Level", true)
+		end
 	end
 })
-spawn(function()
-	while wait() do
-		pcall(function()
-			if _G["Auto_God_Human"] then
-				if L_1_[18]["Remotes"]["CommF_"]:InvokeServer("BuyGodhuman", true) == L_1_[2]({
-					"Bring me 20 Fish Tai";
-					"ls, 20 Magma Ore, 10",
-					" Dragon Scales and 1",
-					"0 Mystic Droplets."
-				}) then
-					if GetM("Dragon Scale") == false or GetM("Dragon Scale") < 10 then
-						if World3 then
-							Lv = 1575
-							_G["Level"] = true
-						else
-							L_1_[18]["Remotes"]["CommF_"]:InvokeServer("TravelZou")
-						end
-					elseif GetM("Fish Tail") == false or GetM("Fish Tail") < 20 then
-						if World3 then
-							Lv = 1775
-							_G["Level"] = true
-						else
-							L_1_[18]["Remotes"]["CommF_"]:InvokeServer("TravelZou")
-						end
-					elseif GetM("Mystic Droplet") == false or GetM("Mystic Droplet") < 10 then
-						if World2 then
-							Lv = 1425
-							_G["Level"] = true
-						else
-							L_1_[18]["Remotes"]["CommF_"]:InvokeServer("TravelDressrosa")
-						end
-					elseif GetM("Magma Ore") == false or GetM("Magma Ore") < 20 then
-						if World2 then
-							Lv = 1175
-							_G["Level"] = true
-						else
-							L_1_[18]["Remotes"]["CommF_"]:InvokeServer("TravelDressrosa")
-						end
-					end
-				elseif L_1_[18]["Remotes"]["CommF_"]:InvokeServer("BuyGodhuman", true) == 3 then
-					return nil
-				else
-					L_1_[18]["Remotes"]["CommF_"]:InvokeServer("BuyGodhuman")
+task["spawn"](function()
+	while task["wait"](0.5) do
+		if _G["Auto_God_Human"] then
+			pcall(function()
+				if GetWP("Godhuman") then
+					(getgenv())["AutoMaterial"] = false
+					return
 				end
-			end
-		end)
+				local need = nil
+				if GetM("Dragon Scale") < 10 then need = { mat = "Dragon Scale", sea = 3 }
+				elseif GetM("Fish Tail") < 20 then need = { mat = "Fish Tail", sea = 3 }
+				elseif GetM("Mystic Droplet") < 10 then need = { mat = "Mystic Droplet", sea = 2 }
+				elseif GetM("Magma Ore") < 20 then need = { mat = "Magma Ore", sea = 2 }
+				end
+				if need then
+					if (need.sea == 3 and not World3) then L_1_["TravelSea"]("TravelZou") return end
+					if (need.sea == 2 and not World2) then L_1_["TravelSea"]("TravelDressrosa") return end
+					if (getgenv())["SelectMaterial"] ~= need.mat then (getgenv())["SelectMaterial"] = need.mat end
+					(getgenv())["AutoMaterial"] = true
+				else
+					(getgenv())["AutoMaterial"] = false
+					if not World3 then L_1_["TravelSea"]("TravelZou") return end
+					if (plr["Data"]["Fragments"]["Value"] or 0) >= 5000 and (plr["Data"]["Beli"]["Value"] or 0) >= 5000000 then
+						L_1_["SafeCommF"]("BuyGodhuman")
+					end
+				end
+			end)
+		end
 	end
 end)
 SanguineArt = L_1_[93]["Quests"]:AddToggle({
@@ -11862,7 +12008,7 @@ spawn(function()
 								_tp(CFrame["new"](-6041.2924804688, 6.4027109146118, -1304.6333007812))
 							end
 						else
-							L_1_[18]["Remotes"]["CommF_"]:InvokeServer("TravelDressrosa")
+							L_1_["TravelSea"]("")
 						end
 					end
 					if GetM("Vampire Fang") >= 20 and GetM("Demonic Wisp") <= 19 then
@@ -11878,7 +12024,7 @@ spawn(function()
 								_tp(CFrame["new"](-9495.6806640625, 453.58624267578, 5977.3486328125))
 							end
 						else
-							L_1_[18]["Remotes"]["CommF_"]:InvokeServer("TravelZou")
+							L_1_["TravelSea"]("")
 						end
 					end
 					if GetM("Vampire Fang") >= 20 and (GetM("Demonic Wisp") >= 20 and GetM("Dark Fragment") <= 1) then
@@ -11894,7 +12040,7 @@ spawn(function()
 								_tp(CFrame["new"](3798.4575195313, 13.826690673828, -3399.806640625))
 							end
 						else
-							L_1_[18]["Remotes"]["CommF_"]:InvokeServer("TravelDressrosa")
+							L_1_["TravelSea"]("")
 						end
 					end
 				else
@@ -12656,7 +12802,7 @@ spawn(function()
 					"Reborn Skeleton";
 					"Living Zombie";
 					"Demonic Soul";
-					"Posessed Mummy"
+					"Possessed Mummy"
 				}
 				for L_1070_forvar0 = 1, #L_1069_[2], 1 do
 					if (L_1_[45]["Character"]:FindFirstChild("RaceEnergy"))["Value"] == 1 then
@@ -13102,18 +13248,21 @@ checkQuesta = function()
 		}
 	}
 	L_1100_[1] = nil
-	pcall(function()
-		local L_1101_ = {}
-		L_1101_[1] = {
-			[1] = {
-				["Context"] = "RequestQuest"
-			}
-		};
-		((((game:GetService("ReplicatedStorage")):WaitForChild("Modules")):WaitForChild("Net")):WaitForChild("RF/DragonHunter")):InvokeServer(unpack(L_1101_[1]))
-	end)
-	L_1100_[8], L_1100_[4] = pcall(function()
-		L_1100_[1] = ((((game:GetService("ReplicatedStorage")):WaitForChild("Modules")):WaitForChild("Net")):WaitForChild("RF/DragonHunter")):InvokeServer(unpack(L_1100_[3]))
-	end)
+	local dhRemote = replicated:FindFirstChild("Modules") and replicated["Modules"]:FindFirstChild("Net") and replicated["Modules"]["Net"]:FindFirstChild("RF/DragonHunter")
+	if dhRemote then
+		local okC, resC = pcall(function() return dhRemote:InvokeServer({ ["Context"] = "Check" }) end)
+		if okC then L_1100_[1] = resC end
+		if not (L_1100_[1] and L_1100_[1]["Text"] and L_1100_[1]["Text"] ~= "") then
+			-- Only request a new quest when none is active, near the Dojo trainer, max once per 3s
+			local hrp = plr["Character"] and plr["Character"]:FindFirstChild("HumanoidRootPart")
+			if hrp and L_1_["NearPos"](hrp["Position"], Vector3["new"](5814.4, 1208.3, 884.6), 60) and (os.clock() - (L_1_["_lastDojoReq"] or 0) >= 3) then
+				L_1_["_lastDojoReq"] = os.clock()
+				pcall(function() dhRemote:InvokeServer({ ["Context"] = "RequestQuest" }) end)
+				local okC2, resC2 = pcall(function() return dhRemote:InvokeServer({ ["Context"] = "Check" }) end)
+				if okC2 then L_1100_[1] = resC2 end
+			end
+		end
+	end
 	L_1100_[6] = false
 	if L_1100_[1] then
 		if L_1100_[1]["Text"] then
@@ -13416,32 +13565,14 @@ spawn(function()
 				if workspace["Map"]:FindFirstChild("DracoTrial") then
 					L_1_[18]["Remotes"]["DracoTrial"]:InvokeServer()
 					wait(.5)
-					repeat
-						wait()
-						_tp(CFrame["new"](-39934.9765625, 10685.359375, 22999.34375))
-					until not _G["Relic123"] or Root["Position"] == (CFrame["new"](-39934.9765625, 10685.359375, 22999.34375))["Position"]
-					repeat
-						wait()
-						_tp(CFrame["new"](-40511.25390625, 9376.4013671875, 23458.37890625))
-					until not _G["Relic123"] or Root["Position"] == (CFrame["new"](-40511.25390625, 9376.4013671875, 23458.37890625))["Position"]
+					L_1_["GoNear"](CFrame["new"](-39934.9765625, 10685.359375, 22999.34375), "Relic123", 20, 10)
+					L_1_["GoNear"](CFrame["new"](-40511.25390625, 9376.4013671875, 23458.37890625), "Relic123", 20, 10)
 					wait(2.5)
-					repeat
-						wait()
-						_tp(CFrame["new"](-39914.65625, 10685.384765625, 23000.177734375))
-					until not _G["Relic123"] or Root["Position"] == (CFrame["new"](-39914.65625, 10685.384765625, 23000.177734375))["Position"]
-					repeat
-						wait()
-						_tp(CFrame["new"](-40045.83203125, 9376.3984375, 22791.287109375))
-					until not _G["Relic123"] or Root["Position"] == (CFrame["new"](-40045.83203125, 9376.3984375, 22791.287109375))["Position"]
+					L_1_["GoNear"](CFrame["new"](-39914.65625, 10685.384765625, 23000.177734375), "Relic123", 20, 10)
+					L_1_["GoNear"](CFrame["new"](-40045.83203125, 9376.3984375, 22791.287109375), "Relic123", 20, 10)
 					wait(2.5)
-					repeat
-						wait()
-						_tp(CFrame["new"](-39908.5, 10685.405273438, 22990.04296875))
-					until not _G["Relic123"] or Root["Position"] == (CFrame["new"](-39908.5, 10685.405273438, 22990.04296875))["Position"]
-					repeat
-						wait()
-						_tp(CFrame["new"](-39609.5, 9376.400390625, 23472.94335975))
-					until not _G["Relic123"] or Root["Position"] == (CFrame["new"](-39609.5, 9376.400390625, 23472.94335975))["Position"]
+					L_1_["GoNear"](CFrame["new"](-39908.5, 10685.405273438, 22990.04296875), "Relic123", 20, 10)
+					L_1_["GoNear"](CFrame["new"](-39609.5, 9376.400390625, 23472.94335975), "Relic123", 20, 10)
 				else
 					local L_1135_ = {}
 					L_1135_[1] = workspace["Map"]["PrehistoricIsland"]:FindFirstChild("TrialTeleport")
@@ -15147,81 +15278,56 @@ L_1_[93]["SeaEvent"]:AddToggle({
 		_G["tweenShrine"] = L_1304_[1]
 	end
 })
-spawn(function()
-	while wait(.1) do
+task["spawn"](function()
+	while task["wait"](0.15) do
 		if _G["tweenShrine"] then
 			pcall(function()
-				local L_1305_ = {}
-				L_1305_[1] = workspace["Map"]:FindFirstChild("KitsuneIsland") or game["Workspace"]["_WorldOrigin"]["Locations"]:FindFirstChild("Kitsune Island")
-				L_1305_[2] = L_1305_[1]:FindFirstChild("ShrineActive")
-				if L_1305_[2] then
-					for L_1306_forvar0, L_1307_forvar1 in next, L_1305_[2]:GetDescendants() do
-						local L_1308_ = {}
-						L_1308_[1], L_1308_[2] = L_1306_forvar0, L_1307_forvar1
-						if L_1308_[2]:IsA("BasePart") and L_1308_[2]["Name"]:find("NeonShrinePart") then
-							(L_1_[18]["Modules"]["Net"]:FindFirstChild(L_1_[2]({
-								"RE/TouchKitsuneStatu",
-								"e"
-							}))):FireServer()
-							repeat
-								wait()
-								_tp(L_1308_[2]["CFrame"] * CFrame["new"](0, 2, 0))
-							until _G["tweenShrine"] == false or not L_1305_[1]
+				local isl = workspace["Map"]:FindFirstChild("KitsuneIsland")
+				local loc = workspace["_WorldOrigin"]["Locations"]:FindFirstChild("Kitsune Island")
+				local shrine = isl and (isl:FindFirstChild("ShrineActive", true) or isl:FindFirstChild("KitsuneShrine", true))
+				if shrine then
+					local hrp = plr["Character"] and plr["Character"]:FindFirstChild("HumanoidRootPart")
+					if hrp and not L_1_["NearPos"](hrp["Position"], shrine:GetPivot()["Position"], 200) then
+						_tp(shrine:GetPivot() * CFrame["new"](0, 8, 8), true)
+					else
+						local net = replicated["Modules"]["Net"]:FindFirstChild("RE/TouchKitsuneStatue")
+						if net and os.clock() - (L_1_["_lastKitTouch"] or 0) >= 1 then
+							L_1_["_lastKitTouch"] = os.clock()
+							net:FireServer()
 						end
 					end
-				else
-					_tp((workspace["_WorldOrigin"]["Locations"]:FindFirstChild("Kitsune Island"))["CFrame"] * CFrame["new"](0, 500, 0))
+				elseif loc then
+					_tp(loc["CFrame"] * CFrame["new"](0, 300, 0), true)
 				end
 			end)
 		end
-	end
-end)
-L_1_[93]["SeaEvent"]:AddToggle({
-	["Name"] = L_1_[2]({
-		"Auto Collect Azure E";
-		"mber"
-	});
-	["Description"] = "";
-	["Default"] = false;
-	["Callback"] = function(L_1309_arg0)
-		local L_1310_ = {}
-		L_1310_[1] = L_1309_arg0
-		_G["Collect_Ember"] = L_1310_[1]
-	end
-})
-spawn(function()
-	while wait(.1) do
 		if _G["Collect_Ember"] then
 			pcall(function()
-				if workspace:WaitForChild("AttachedAzureEmber") or workspace:WaitForChild("EmberTemplate") then
-					notween(((workspace:WaitForChild("EmberTemplate")):FindFirstChild("Part"))["CFrame"])
+				-- Was workspace:WaitForChild("EmberTemplate") with NO timeout -> froze thread forever!
+				local ember = workspace:FindFirstChild("AttachedAzureEmber") or workspace:FindFirstChild("EmberTemplate")
+				local epart = ember and (ember:FindFirstChild("Part") or ember:FindFirstChildWhichIsA("BasePart", true))
+				if epart then
+					L_1_["Move"].ArriveDist = 1.5
+					_tp(epart["CFrame"], true)
 				else
-					_tp((workspace["_WorldOrigin"]["Locations"]:FindFirstChild("Kitsune Island"))["CFrame"] * CFrame["new"](0, 500, 0))
-					L_1_[18]["Modules"]["Net"]["RF/KitsuneStatuePray"]:InvokeServer()
+					local loc = workspace["_WorldOrigin"]["Locations"]:FindFirstChild("Kitsune Island")
+					if loc then _tp(loc["CFrame"] * CFrame["new"](0, 200, 0), true) end
 				end
 			end)
 		end
-	end
-end)
-L_1_[93]["SeaEvent"]:AddToggle({
-	["Name"] = L_1_[2]({
-		"Auto Trade Azure Emb",
-		"er"
-	}),
-	["Description"] = "";
-	["Default"] = false;
-	["Callback"] = function(L_1311_arg0)
-		local L_1312_ = {}
-		L_1312_[2] = L_1311_arg0
-		_G["Trade_Ember"] = L_1312_[2]
-	end
-})
-spawn(function()
-	while wait(.1) do
 		if _G["Trade_Ember"] then
 			pcall(function()
-				if workspace["_WorldOrigin"]["Locations"]:FindFirstChild("Kitsune Island", true) then
-					(L_1_[18]["Modules"]["Net"]:FindFirstChild("RF/KitsuneStatuePray")):InvokeServer()
+				if os.clock() - (L_1_["_lastKitPray"] or 0) < 2 then return end
+				L_1_["_lastKitPray"] = os.clock()
+				local isl = workspace["Map"]:FindFirstChild("KitsuneIsland")
+				local shrine = isl and (isl:FindFirstChild("ShrineActive", true) or isl:FindFirstChild("KitsuneShrine", true))
+				if shrine then
+					local cf = shrine:GetPivot()
+					if L_1_["NearPos"](plr["Character"]["HumanoidRootPart"]["Position"], cf["Position"], 30) then
+						replicated["Modules"]["Net"]["RF/KitsuneStatuePray"]:InvokeServer()
+					else
+						_tp(cf * CFrame["new"](0, 5, 6), true)
+					end
 				end
 			end)
 		end
@@ -15402,8 +15508,8 @@ EspPly = function()
 		local L_1329_ = {}
 		L_1329_[1], L_1329_[2] = L_1327_forvar0, L_1328_forvar1
 		pcall(function()
-			if not isnil(L_1329_[2]["Character"]) then
-				if PlayerEsp then
+		if L_1329_[2] ~= plr and not isnil(L_1329_[2]["Character"]) then
+			if PlayerEsp then
 					if not isnil(L_1329_[2]["Character"]["Head"]) and not L_1329_[2]["Character"]["Head"]:FindFirstChild("NameEsp" .. Number) then
 						local L_1330_ = {}
 						L_1330_[1] = Instance["new"]("BillboardGui", L_1329_[2]["Character"]["Head"])
@@ -15417,7 +15523,7 @@ EspPly = function()
 						L_1330_[3]["TextSize"] = 14
 						L_1330_[3]["TextWrapped"] = true
 						L_1330_[3]["Text"] = L_1329_[2]["Name"] .. (" \
-" .. (L_1_[67]((L_1_[23]["Character"]["Head"]["Position"] - L_1329_[2]["Character"]["Head"]["Position"])["Magnitude"] / 3) .. " M"))
+" .. (L_1_[67]((L_1_[23]["Character"]["Head"]["Position"] - L_1329_[2]["Character"]["Head"]["Position"])["Magnitude"]  / 5) .. " M"))
 						L_1330_[3]["Size"] = UDim2["new"](1, 0, 1, 0)
 						L_1330_[3]["TextYAlignment"] = Enum.TextYAlignment.Top
 						L_1330_[3][L_1_[2]({
@@ -15428,14 +15534,14 @@ EspPly = function()
 							"TextStrokeTransparen",
 							"cy"
 						})] = .5
-						if L_1329_[2]["Team"] == L_1_[86] then
-							L_1330_[3]["TextColor3"] = Color3["new"](0, 0, 254)
-						else
-							L_1330_[3]["TextColor3"] = Color3["new"](255, 0, 0)
-						end
+					if L_1329_[2]["Team"] == plr["Team"] then
+						L_1330_[3]["TextColor3"] = Color3["fromRGB"](0, 140, 255)
+					else
+						L_1330_[3]["TextColor3"] = Color3["fromRGB"](255, 60, 60)
+					end
 					else
 						if L_1329_[2]["Character"]["Head"]:FindFirstChild("NameEsp" .. Number) then
-							L_1329_[2]["Character"]["Head"]["NameEsp" .. Number]["TextLabel"]["Text"] = L_1329_[2]["Name"] .. (" | " .. (L_1_[67]((L_1_[23]["Character"]["Head"]["Position"] - L_1329_[2]["Character"]["Head"]["Position"])["Magnitude"] / 3) .. (" M\
+							L_1329_[2]["Character"]["Head"]["NameEsp" .. Number]["TextLabel"]["Text"] = L_1329_[2]["Name"] .. (" | " .. (L_1_[67]((L_1_[23]["Character"]["Head"]["Position"] - L_1329_[2]["Character"]["Head"]["Position"])["Magnitude"]  / 5) .. (" M\
 Health : " .. (L_1_[67]((L_1329_[2]["Character"]["Humanoid"]["Health"] * 100) / L_1329_[2]["Character"]["Humanoid"]["MaxHealth"]) .. "%"))))
 						end
 					end
@@ -15479,10 +15585,10 @@ LocationEsp = function()
 						})] = .5
 						L_1334_[3]["TextColor3"] = Color3["fromRGB"](98, 252, 252)
 						L_1334_[3]["Text"] = L_1333_[2]["Name"] .. ("   \
-" .. (L_1_[67]((L_1_[23]["Character"]["Head"]["Position"] - L_1333_[2]["Position"])["Magnitude"] / 3) .. " M"))
+" .. (L_1_[67]((L_1_[23]["Character"]["Head"]["Position"] - L_1333_[2]["Position"])["Magnitude"]  / 5) .. " M"))
 					else
 						L_1333_[2]["NameEsp"]["TextLabel"]["Text"] = L_1333_[2]["Name"] .. ("   \
-" .. (L_1_[67]((L_1_[23]["Character"]["Head"]["Position"] - L_1333_[2]["Position"])["Magnitude"] / 3) .. " M"))
+" .. (L_1_[67]((L_1_[23]["Character"]["Head"]["Position"] - L_1333_[2]["Position"])["Magnitude"]  / 5) .. " M"))
 					end
 				end
 			else
@@ -15524,10 +15630,10 @@ DevEsp = function()
 						})] = .5
 						L_1338_[3]["TextColor3"] = Color3["fromRGB"](255, 255, 255)
 						L_1338_[3]["Text"] = L_1337_[3]["Name"] .. (" \
-" .. (L_1_[67]((L_1_[23]["Character"]["Head"]["Position"] - L_1337_[3]["Handle"]["Position"])["Magnitude"] / 3) .. " M"))
+" .. (L_1_[67]((L_1_[23]["Character"]["Head"]["Position"] - L_1337_[3]["Handle"]["Position"])["Magnitude"]  / 5) .. " M"))
 					else
 						L_1337_[3]["Handle"]["NameEsp" .. Number]["TextLabel"]["Text"] = "[" .. (L_1337_[3]["Name"] .. ("]" .. ("   \
-" .. (L_1_[67]((L_1_[23]["Character"]["Head"]["Position"] - L_1337_[3]["Handle"]["Position"])["Magnitude"] / 3) .. " M"))))
+" .. (L_1_[67]((L_1_[23]["Character"]["Head"]["Position"] - L_1337_[3]["Handle"]["Position"])["Magnitude"]  / 5) .. " M"))))
 					end
 				end
 			else
@@ -15570,14 +15676,14 @@ flowerEsp = function()
 						L_1342_[1]["TextColor3"] = Color3["fromRGB"](88, 214, 252)
 						if L_1341_[1]["Name"] == "Flower1" then
 							L_1342_[1]["Text"] = "Blue Flower" .. (" \
-" .. (L_1_[67]((L_1_[23]["Character"]["Head"]["Position"] - L_1341_[1]["Position"])["Magnitude"] / 3) .. " M"))
+" .. (L_1_[67]((L_1_[23]["Character"]["Head"]["Position"] - L_1341_[1]["Position"])["Magnitude"]  / 5) .. " M"))
 						elseif L_1341_[1]["Name"] == "Flower2" then
 							L_1342_[1]["Text"] = "Red Flower" .. (" \
-" .. (L_1_[67]((L_1_[23]["Character"]["Head"]["Position"] - L_1341_[1]["Position"])["Magnitude"] / 3) .. " M"))
+" .. (L_1_[67]((L_1_[23]["Character"]["Head"]["Position"] - L_1341_[1]["Position"])["Magnitude"]  / 5) .. " M"))
 						end
 					else
 						L_1341_[1]["NameEsp" .. Number]["TextLabel"]["Text"] = L_1341_[1]["Name"] .. ("   \
-" .. (L_1_[67]((L_1_[23]["Character"]["Head"]["Position"] - L_1341_[1]["Position"])["Magnitude"] / 3) .. " M"))
+" .. (L_1_[67]((L_1_[23]["Character"]["Head"]["Position"] - L_1341_[1]["Position"])["Magnitude"]  / 5) .. " M"))
 					end
 				else
 					if L_1341_[1]:FindFirstChild("NameEsp" .. Number) then
@@ -15619,10 +15725,10 @@ EventIslandEsp = function()
 						})] = .5
 						L_1346_[2]["TextColor3"] = Color3["fromRGB"](80, 245, 245)
 						L_1346_[2]["Text"] = L_1345_[1]["Name"] .. ("   \
-" .. (L_1_[67]((L_1_[23]["Character"]["Head"]["Position"] - L_1345_[1]["Position"])["Magnitude"] / 3) .. " M"))
+" .. (L_1_[67]((L_1_[23]["Character"]["Head"]["Position"] - L_1345_[1]["Position"])["Magnitude"]  / 5) .. " M"))
 					else
 						L_1345_[1]["NameEsp"]["TextLabel"]["Text"] = L_1345_[1]["Name"] .. ("   \
-" .. (L_1_[67]((L_1_[23]["Character"]["Head"]["Position"] - L_1345_[1]["Position"])["Magnitude"] / 3) .. " M"))
+" .. (L_1_[67]((L_1_[23]["Character"]["Head"]["Position"] - L_1345_[1]["Position"])["Magnitude"]  / 5) .. " M"))
 					end
 				end
 			else
@@ -15664,10 +15770,10 @@ gearEsp = function()
 						})] = .5
 						L_1350_[1]["TextColor3"] = Color3["fromRGB"](80, 245, 245)
 						L_1350_[1]["Text"] = "Gear" .. ("   \
-" .. (L_1_[67]((L_1_[23]["Character"]["Head"]["Position"] - L_1349_[1]["Position"])["Magnitude"] / 3) .. " M"))
+" .. (L_1_[67]((L_1_[23]["Character"]["Head"]["Position"] - L_1349_[1]["Position"])["Magnitude"]  / 5) .. " M"))
 					else
 						L_1349_[1]["NameEsp"]["TextLabel"]["Text"] = "Gear" .. ("   \
-" .. (L_1_[67]((L_1_[23]["Character"]["Head"]["Position"] - L_1349_[1]["Position"])["Magnitude"] / 3) .. " M"))
+" .. (L_1_[67]((L_1_[23]["Character"]["Head"]["Position"] - L_1349_[1]["Position"])["Magnitude"]  / 5) .. " M"))
 					end
 				end
 			else
@@ -15721,10 +15827,10 @@ AdvanFruitEsp = function()
 						})] = .5
 						L_1354_[2]["TextColor3"] = Color3["fromRGB"](80, 245, 245)
 						L_1354_[2]["Text"] = L_1353_[1]["Name"] .. ("   \
-" .. (L_1_[67]((L_1_[23]["Character"]["Head"]["Position"] - L_1353_[1]["HumanoidRootPart"]["Position"])["Magnitude"] / 3) .. " M"))
+" .. (L_1_[67]((L_1_[23]["Character"]["Head"]["Position"] - L_1353_[1]["HumanoidRootPart"]["Position"])["Magnitude"]  / 5) .. " M"))
 					else
 						Adv["NameEsp"]["TextLabel"]["Text"] = L_1353_[1]["Name"] .. ("   \
-" .. (L_1_[67]((L_1_[23]["Character"]["Head"]["Position"] - L_1353_[1]["HumanoidRootPart"]["Position"])["Magnitude"] / 3) .. " M"))
+" .. (L_1_[67]((L_1_[23]["Character"]["Head"]["Position"] - L_1353_[1]["HumanoidRootPart"]["Position"])["Magnitude"]  / 5) .. " M"))
 					end
 				end
 			end
@@ -15775,10 +15881,10 @@ HakiClorEsp = function()
 						})] = .5
 						L_1358_[2]["TextColor3"] = Color3["fromRGB"](80, 245, 245)
 						L_1358_[2]["Text"] = L_1357_[1]["Name"] .. ("   \
-" .. (L_1_[67]((L_1_[23]["Character"]["Head"]["Position"] - L_1357_[1]["HumanoidRootPart"]["Position"])["Magnitude"] / 3) .. " M"))
+" .. (L_1_[67]((L_1_[23]["Character"]["Head"]["Position"] - L_1357_[1]["HumanoidRootPart"]["Position"])["Magnitude"]  / 5) .. " M"))
 					else
 						Gay["NameEsp"]["TextLabel"]["Text"] = L_1357_[1]["Name"] .. ("   \
-" .. (L_1_[67]((L_1_[23]["Character"]["Head"]["Position"] - L_1357_[1]["HumanoidRootPart"]["Position"])["Magnitude"] / 3) .. " M"))
+" .. (L_1_[67]((L_1_[23]["Character"]["Head"]["Position"] - L_1357_[1]["HumanoidRootPart"]["Position"])["Magnitude"]  / 5) .. " M"))
 					end
 				end
 			end
@@ -15832,10 +15938,10 @@ LegenSword = function()
 						})] = .5
 						L_1362_[1]["TextColor3"] = Color3["fromRGB"](80, 245, 245)
 						L_1362_[1]["Text"] = L_1361_[2]["Name"] .. ("   \
-" .. (L_1_[67]((L_1_[23]["Character"]["Head"]["Position"] - L_1361_[2]["HumanoidRootPart"]["Position"])["Magnitude"] / 3) .. " M"))
+" .. (L_1_[67]((L_1_[23]["Character"]["Head"]["Position"] - L_1361_[2]["HumanoidRootPart"]["Position"])["Magnitude"]  / 5) .. " M"))
 					else
 						Lgd["NameEsp"]["TextLabel"]["Text"] = L_1361_[2]["Name"] .. ("   \
-" .. (L_1_[67]((L_1_[23]["Character"]["Head"]["Position"] - L_1361_[2]["HumanoidRootPart"]["Position"])["Magnitude"] / 3) .. " M"))
+" .. (L_1_[67]((L_1_[23]["Character"]["Head"]["Position"] - L_1361_[2]["HumanoidRootPart"]["Position"])["Magnitude"]  / 5) .. " M"))
 					end
 				end
 			end
@@ -17034,9 +17140,38 @@ L_1_[93]["Raids"]:AddToggle({
 spawn(function()
 	while wait(Sec) do
 		pcall(function()
-			if _G["Auto_Awakener"] then
-				L_1_[55]["Remotes"]["CommF_"]:InvokeServer("Awakener", "Check")
-				L_1_[55]["Remotes"]["CommF_"]:InvokeServer("Awakener", "Awaken")
+			if _G["Auto_Awakener"] and not IsRaidActive() then
+				local map = workspace:FindFirstChild("Map")
+				local church = map and (map:FindFirstChild("l'Église de Prophétie") or map:FindFirstChild("l'Ã‰glise de Prophétie", true))
+				local inChurch = false
+				if church then
+					local okD, d = pcall(function() return plr:DistanceFromCharacter(church:GetPivot()["Position"]) end)
+					inChurch = okD and d <= 150
+				else
+					local hrp = plr["Character"] and plr["Character"]:FindFirstChild("HumanoidRootPart")
+					inChurch = hrp ~= nil and hrp["Position"]["Y"] > 250 and L_1_["NearPos"](hrp["Position"], Vector3["new"](-5373, 315, -3053), 200)
+				end
+				if not inChurch then
+					if os.clock() - (L_1_["_lastAwkTp"] or 0) >= 2 then
+						L_1_["_lastAwkTp"] = os.clock()
+						L_1_["SafeCommF"]("Awakener", "Teleport")
+					end
+				else
+					local chk = L_1_["SafeCommF"]("Awakener", "Check")
+					if type(chk) ~= "table" then
+						if chk ~= 0 and chk ~= nil then L_1_["SafeCommF"]("Awakener", "Teleport") end
+					else
+						local cost = tonumber(chk["Cost"]) or 0
+						local frags = plr["Data"]["Fragments"]["Value"] or 0
+						if frags < cost then
+							L_1_["SafeCommF"]("Awakener", "Teleport")
+						else
+							L_1_["SafeCommF"]("Awakener", "Awaken")
+							task["wait"](0.4)
+							L_1_["SafeCommF"]("Awakener", "Teleport")
+						end
+					end
+				end
 			end
 		end)
 	end
@@ -17049,16 +17184,16 @@ L_1_[93]["Raids"]:AddToggle({
 		L_1510_[1] = L_1509_arg0
 		_G["TpLab"] = L_1510_[1]
 		StopTween(_G["TpLab"])
-		while _G["TpLab"] do
-			wait()
-			if _G["TpLab"] then
-				if World2 and _G["TpLab"] then
-					topos(CFrame["new"](-6438.73535, 250.645355, -4501.50684))
-				elseif World3 and _G["TpLab"] then
-					topos(CFrame["new"](-5017.40869, 314.844055, -2823.0127, -0.925743818, 4.48217499e-08, -0.378151238, 4.55503146e-09, 1, 1.07377559e-07, .378151238, 9.7681621e-08, -0.925743818))
+		task["spawn"](function()
+			while _G["TpLab"] and not L_1_["Move"].Closed do
+				if World2 then
+					_tp(CFrame["new"](-6438.73535, 250.645355, -4501.50684), true)
+				elseif World3 then
+					_tp(CFrame["new"](-5017.40869, 314.844055, -2823.0127, -0.925743818, 4.48217499e-08, -0.378151238, 4.55503146e-09, 1, 1.07377559e-07, .378151238, 9.7681621e-08, -0.925743818), true)
 				end
+				task["wait"](0.2)
 			end
-		end
+		end)
 	end
 })
 L_1_[93]["Raids"]:AddSection({
@@ -18001,7 +18136,7 @@ GoIsland = L_1_[93]["Travel"]:AddToggle({
 					repeat
 						wait()
 						_tp(L_1657_[3]["CFrame"] * CFrame["new"](0, 30, 0))
-					until not _G["Teleport"] or Root["CFrame"] == L_1657_[3]["CFrame"]
+					until not _G["Teleport"] or (Root and L_1_["NearPos"](Root["Position"], L_1657_[3]["CFrame"]["Position"], 12))
 				end
 			end
 		end
@@ -18856,7 +18991,8 @@ rtxM = L_1_[93]["Misc"]:AddToggle({
 		if not _G["RTXMode"] then
 			return
 		end
-		while _G["RTXMode"] do
+		task["spawn"](function()
+		while _G["RTXMode"] and not L_1_["Move"].Closed do
 			wait()
 			L_1707_[1]["Ambient"] = Color3["fromRGB"](33, 33, 33)
 			L_1707_[1]["Brightness"] = .3
@@ -18871,18 +19007,22 @@ rtxM = L_1_[93]["Misc"]:AddToggle({
 				L_1708_[2]["Range"] = 15
 				L_1708_[2]["Color"] = Color3["fromRGB"](217, 145, 57)
 			end
-			if not _G["RTXMode"] then
-				L_1707_[1]["Ambient"] = OldAmbient
-				L_1707_[1]["Brightness"] = OldBrightness
-				L_1707_[1]["ColorShift_Top"] = OldColorShift_Top
-				L_1707_[2]["Contrast"] = OldContrastc
-				L_1707_[2]["Brightness"] = OldBrightnessc
-				L_1707_[2]["TintColor"] = OldTintColorc
-				L_1707_[3]["TintColor"] = OldTintColore
-				game["Lighting"]["FogEnd"] = 2500;
-				(L_1_[42]["Character"]["HumanoidRootPart"]:FindFirstChild("PointLight")):Destroy()
-			end
 		end
+		-- Restore AFTER loop exits (was inside `while _G.RTXMode` -> unreachable dead code; screen stayed dark forever!)
+		pcall(function()
+			L_1707_[1]["Ambient"] = OldAmbient
+			L_1707_[1]["Brightness"] = OldBrightness
+			L_1707_[1]["ColorShift_Top"] = OldColorShift_Top
+			L_1707_[2]["Contrast"] = OldContrastc
+			L_1707_[2]["Brightness"] = OldBrightnessc
+			L_1707_[2]["TintColor"] = OldTintColorc
+			L_1707_[3]["TintColor"] = OldTintColore
+			game["Lighting"]["FogEnd"] = 2500
+			local hrpR = L_1_[42]["Character"] and L_1_[42]["Character"]:FindFirstChild("HumanoidRootPart")
+			local plR = hrpR and hrpR:FindFirstChild("PointLight")
+			if plR then plR:Destroy() end
+		end)
+		end)
 	end
 })
 L_1_[93]["Misc"]:AddButton({
@@ -19193,71 +19333,48 @@ pcall(function()
 	if CameraShakerR and CameraShakerR.Stop then CameraShakerR:Stop() end
 end)
 get_Monster = function()
-	for L_1754_forvar0, L_1755_forvar1 in pairs(workspace["Enemies"]:GetChildren()) do
-		local L_1756_ = {}
-		L_1756_[1], L_1756_[4] = L_1754_forvar0, L_1755_forvar1
-		L_1756_[3] = L_1756_[4]:FindFirstChild("UpperTorso") or L_1756_[4]:FindFirstChild("Head")
-		if L_1756_[4]:FindFirstChild("HumanoidRootPart", true) and L_1756_[3] then
-			if (L_1756_[4]["Head"]["Position"] - L_1_[42]["Character"]["HumanoidRootPart"]["Position"])["Magnitude"] <= 50 then
-				return true, L_1756_[3]["Position"]
-			end
+	local hrp = plr["Character"] and plr["Character"]:FindFirstChild("HumanoidRootPart")
+	if not hrp then return false, nil, nil end
+	local myPos = hrp["Position"]
+	local bestPart, bestD = nil, 65
+	local function consider(m)
+		if not m or not m["Parent"] or L_1_["GetEnemyHP"](m) <= 0 then return end
+		local r = L_1_["GetEnemyRoot"](m)
+		if r then
+			local d = (r["Position"] - myPos)["Magnitude"]
+			if d < bestD then bestD, bestPart = d, r end
 		end
 	end
-	for L_1757_forvar0, L_1758_forvar1 in pairs(workspace["SeaBeasts"]:GetChildren()) do
-		local L_1759_ = {}
-		L_1759_[2], L_1759_[3] = L_1757_forvar0, L_1758_forvar1
-		if L_1759_[3]:FindFirstChild("HumanoidRootPart") and (L_1759_[3]:FindFirstChild("Health") and L_1759_[3]["Health"]["Value"] > 0) then
-			return true, L_1759_[3]["HumanoidRootPart"]["Position"]
-		end
-	end
-	for L_1760_forvar0, L_1761_forvar1 in pairs(workspace["Enemies"]:GetChildren()) do
-		local L_1762_ = {}
-		L_1762_[1], L_1762_[2] = L_1760_forvar0, L_1761_forvar1
-		if L_1762_[2]:FindFirstChild("Health") and (L_1762_[2]["Health"]["Value"] > 0 and L_1762_[2]:FindFirstChild("VehicleSeat")) then
-			return true, L_1762_[2]["Engine"]["Position"]
-		end
-	end
+	for _, m in ipairs(workspace["Enemies"]:GetChildren()) do consider(m) end
+	local sbs = workspace:FindFirstChild("SeaBeasts")
+	if sbs then for _, m in ipairs(sbs:GetChildren()) do consider(m) end end
+	return bestPart ~= nil, bestPart and bestPart["Position"] or nil, bestPart
 end
-Actived = function()
-	local L_1763_ = {}
-	local char = plr["Character"]
-	L_1763_[1] = char and char:FindFirstChildOfClass("Tool")
-	if not L_1763_[1] or type(getconnections) ~= "function" then return end
-	for L_1764_forvar0, L_1765_forvar1 in next, getconnections(L_1763_[1]["Activated"]) do
-		local L_1766_ = {}
-		L_1766_[2], L_1766_[3] = L_1764_forvar0, L_1765_forvar1
-		if typeof(L_1766_[3]["Function"]) == "function" then
-			getupvalues(L_1766_[3]["Function"])
-		end
-	end
-end
+
 task["spawn"](function()
 	RunSer["Heartbeat"]:Connect(function()
+		if not _G["Seriality"] or L_1_["Move"].Closed then return end
 		pcall(function()
-			local L_1767_ = {}
-			if not _G["Seriality"] then
-				return
-			end
 			AttackNoCoolDown()
 			local char = plr["Character"]
-			L_1767_[2] = char and char:FindFirstChildOfClass("Tool")
-			if not L_1767_[2] then return end
-			L_1767_[5] = L_1767_[2]["ToolTip"]
-			L_1767_[1], L_1767_[3] = get_Monster()
-			if L_1767_[5] == "Blox Fruit" then
-				if L_1767_[1] then
-					local L_1768_ = {}
-					L_1768_[2] = L_1767_[2]:FindFirstChild("LeftClickRemote")
-					if L_1768_[2] then
-						Actived()
-						L_1768_[2]:FireServer(Vector3["new"](.01, -500, .01), 1, true)
-						L_1768_[2]:FireServer(false)
-					end
-				end
+			local tool = char and char:FindFirstChildOfClass("Tool")
+			if not tool or tool["ToolTip"] ~= "Blox Fruit" then return end
+			if tool:FindFirstChild("EatRemote", true) then return end -- NEVER Activate a physical fruit (eats/drops it!)
+			if not getgenv()["OnFarm"] and not _G["SerialityAlwaysM1"] then return end
+			local hasMob, mPos, mPart = get_Monster()
+			if hasMob and mPos then
+				L_1_["SetAimTarget"](mPos, mPart)
+				local now = os.clock()
+				if now - (L_1_["_lastFruitTap"] or 0) < 0.15 then return end
+				L_1_["_lastFruitTap"] = now
+				-- Modern client v4623 fruit M1: Tool:Activate() -> TAP move reads require(RS.Mouse).Hit (silent-aimed)
+				pcall(function() tool:Activate() end)
+				task["delay"](0.05, function()
+					if tool and tool["Parent"] then pcall(function() tool:Deactivate() end) end
+				end)
 			end
 		end)
 	end)
 end)
-
 
 -- [Nexus Stella] Removed 5 stray trailing 'end' tokens from decompiled output

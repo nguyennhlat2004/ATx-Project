@@ -108,6 +108,34 @@ Cross-referenced against **Redz Hub's latest update** (`rz_Functions` / `SeaMana
   - **Auto Start Raid:** flies within 25 studs of `RaidSummon2.Button.Main` before firing `ProximityPrompt` / `ClickDetector` (`FindFirstChild`-safe).
 - **Coroutine-leak fixes:** replaced per-frame `spawn(function() _tp(...) end)` in Fishman V3 Sea Beast trial (also uses true sea surface) and Prehistoric Volcano bamboo tree with direct stream `_tp(..., true)`.
 
+## v3.4 — All-Function Audit (72 global functions + 14 tabs, patches #83–#125)
+
+- **Weapon selection & training (critical overwrites fixed):**
+  - Removed Bã Mía's 0.5s `ChooseWP` polling loop (defaulted to `"Melee"` at boot) that overwrote `_G.SelectWeapon` every 0.5s — wiping Sword/Gun/Fruit picks and fighting style training. Dropdown changes now pick the highest-mastery tool of the chosen type once, event-driven.
+  - `EnsureAnyWeapon` no longer overwrites `_G.SelectWeapon` when the user's chosen weapon is already equipped in `Character` (not in `Backpack`).
+  - `EquipWeapon` / `weaponSc`: single best-mastery tool per type, honors user's explicit `_G.SelectWeapon` first, no-op when already holding it, 0.15s equip debounce (never equips all swords in one tick).
+  - `TrainWithWeapon` / `StopTraining`: Superhuman / Death Step / Sharkman / Electric Claw / Dragon Talon / Godhuman / Pole V2 equip the style actually being trained and restore the user's weapon when done, when parent toggle turns OFF, or on `OnClose`. Fixed `or`→`and` mastery gates and `299/399` off-by-one thresholds.
+- **Skills, Mastery & Combat:**
+  - `Useskills(nil/"nil", "Y")` works for Race V4, supports `F` key, real key-down/key-up hold via `PressKey`, 0.14s per-skill debounce.
+  - Fruit/Gun mastery: configurable `MasteryHealthPct` (default 70%) — Melee/Sword above threshold, Blox Fruit/Gun finisher below; `FireGunM1` uses validator + `tool:Activate()` with silent aim (never clicks pixel `0,0`).
+  - `GetConnectionEnemies` returns the **nearest alive** matching mob; `get_Monster` Fast Attack tail requires `HP > 0` and `<= 65m` (no map-wide Sea Beast M1 trigger).
+- **Quests, Bosses, Materials & Travel:**
+  - `QuestCheck` reads live `plr.Team` (not boot-cached `TeamSelf`), Farm Level auto-selects Pirates, non-sticky Lv2600 Submerged latch, whole-word `QuestHasMob`.
+  - `QuestB` / `QuestCheck` / `MaterialMon` clear stale globals on target switch; `FarmBoss` first-tick `not bMon` deadlock fixed; `AutoMaterial` flies to nearest single spawn (no multi-spawn ping-pong).
+  - All 16 exact `Root.Position/CFrame ==` travel deadlocks replaced with bounded `NearPos`/`GoNear`; `TravelDressrosa`/`TravelZou` 6s debounce; 9x `"Posessed Mummy"` → `"Possessed Mummy"`; 7x `"Rumble Fruit"` → `"Rumble-Rumble"`.
+  - **AutoZou / Trevor (Don Swan access):** removed 7 bogus `"F_"` remote prefixes (`InvokeServer("F_", ...)` was ignored by server), matched stored `"Quake-Quake"` to physical `"Quake Fruit"` / `OriginalName` (was infinite `LoadFruit` loop), 2s `LoadFruit` / 4s `TalkTrevor` throttles; removed unbreakable `until Check == 1` loop.
+- **Chests, Fruits, Server Hop:**
+  - `AutoFarmChest` flies into actual `TouchInterest` contact (`ArriveDist = 0.8`) and blacklists uncollected chests after 1.2s contact / 15s travel for 12s; `AutoChestBP` single worker; `Stop Items` syncs UI toggles.
+  - `StoreFruit` fallback `RealFruitName` (`"Kitsune Fruit"` → `"Kitsune-Kitsune"`) when `OriginalName` is missing; `GetWP` accepts Guns as well as Swords.
+  - **`Hop()`:** skips own `game.JobId`, 0-player and full (12/12) servers, stops after first teleport, and uses the game's own **`__ServerBrowser:InvokeServer("teleport", JobId)`** (Sea 3 rejects client `TeleportToPlaceInstance` with `Secure within universe`).
+  - Boot & movement never shrink or reposition `Map["WaterBase-Plane"]` (true sea top = `Y + Size.Y/2`).
+- **Haki, Soul Guitar, Race, Dojo, Awakener, Kitsune, Fishing, ESP & UI:**
+  - `VaildColor` returns explicit `false` (fixes `AutoUnHaki` `nil == false` never-branch); `HakiCalculate` maps `Really red` → `Pure Red`; Observation 1.2s throttle.
+  - Soul Guitar Lv2300+/Full Moon gating + `AutoMatSoul` 250 Bones / 500 Ectoplasm + real `soulGuitarBuy`; Race V3 cancelable & V4 skips when transformed.
+  - Awakener full church sequence: outside `l'Église de Prophétie` (>150m) → `Awakener.Teleport` in → `Check` → fragments gate → `Awaken` → `Teleport` out (never fired from Raid Lab before).
+  - Kitsune `Collect_Ember` `WaitForChild` permanent freeze fixed (bounded marker flight + direct stream when `EmberTemplate` spawns); Fishing state-driven reel polling with timeout.
+  - `EspPly` skips LocalPlayer's own head, uses live `plr.Team` + `Color3.fromRGB`, distance in meters (`/5`); Auto Teleport To Lab & RTXMode moved off UI callback thread; `OnClose` restores training weapon and cleans all ESP/hitbox leftovers.
+
 ## Files
 
 - `../NexusStella.lua` — main hub (58 prior verified source patches + v3 movement/sea/farm patches).
@@ -122,8 +150,8 @@ Cross-referenced against **Redz Hub's latest update** (`rz_Functions` / `SeaMana
 ## Validation
 
 - `luau-compile --null`: clean on both `NexusStella.lua` and `NexusStella/RedzUI.lua`.
-- `luau-analyze`: zero analyzer diagnostics referencing any v3/v3.1/v3.2/v3.3 movement/farm/sea/raid/combat symbols.
+- `luau-analyze`: zero analyzer diagnostics referencing any v3–v3.4 movement/farm/sea/raid/combat symbols (decompiled 19K-line monolith exceeds whole-file type-inference budget).
 - Headless Roblox/executor mock runtime (virtual-clock scheduler where `task.wait()` resumes with elapsed `dt` so all background `while task.wait(...)` loops actually execute, synced `BasePart.Position`/`CFrame`, translation-consistent `CFrame:Inverse()`, `VehicleSeat:Sit()`, `Animator:GetPlayingAnimationTracks()`, and `BuyBoat` allowlist simulation):
-  - **146/146** assertions passed on vendored Redz (`EXIT=0`).
-  - **137/137** assertions passed on official Redz fallback (`EXIT=0`).
-  - Covers mobile `Touch` drag (logo + window), Heartbeat flight distance/snap, farm-flag start/stop, zero player `Highlight`, `FlyToAndWait`, Manual Fly, Walk on Sea, `EquipWeapon` → `Kill` → configurable hover height, `LockedMobs`, `BringEnemy`/`PinMagnetMobs`, `Enum.KeyCode` coercion, own-boat isolation/seated drive/`AutoBoatHeight`, sticky-flag stream timeout, instant UI toggle-off stop, one-shot continuation + cancel, `FlyToAndWait` predicate abort, weaponless `Kill` flight, seated frame-1 unsit, true-nearest NPC selection over far bosses/sharks, `CFrameWalk` movement, Bone count (string Count, missing Type, empty inventory, remote-error fallback), Auto Raid (nearest mob, cross-island pursuit, monotonic waiting-spawn travel, `IslandRaiding` attribute + OR all timers, stale-marker rejection, 8s stuck-watch relocate), v3.3 PrimaryPart/Health-Value enemies, true sea surface, Submerged Island Y safety, hitbox grow/restore, all 5 Terrorshark dodge signals + dive hysteresis, auto boat buy fallback → `AllowSit` boarding → whole-boat `PivotTo` sail → fight → boat lift → toggle-off cleanup, user-intent protection against background flag resets, enemy boat above-deck hover, and full `OnClose` disconnection for clean re-execution.
+  - **183/183** assertions passed on vendored Redz (`EXIT=0`).
+  - **174/174** assertions passed on official Redz fallback (`EXIT=0`).
+  - Covers mobile `Touch` drag (logo + window), Heartbeat flight distance/snap, farm-flag start/stop, zero player `Highlight`, `FlyToAndWait`, Manual Fly, Walk on Sea, `EquipWeapon` → `Kill` → configurable hover height, `LockedMobs`, `BringEnemy`/`PinMagnetMobs`, `Enum.KeyCode` coercion, own-boat isolation/seated drive/`AutoBoatHeight`, sticky-flag stream timeout, instant UI toggle-off stop, one-shot continuation + cancel, `FlyToAndWait` predicate abort, weaponless `Kill` flight, seated frame-1 unsit, true-nearest NPC selection over far bosses/sharks, `CFrameWalk` movement, Bone count (string Count, missing Type, empty inventory, remote-error fallback), Auto Raid (nearest mob, cross-island pursuit, monotonic waiting-spawn travel, `IslandRaiding` attribute + OR all timers, stale-marker rejection, 8s stuck-watch relocate), v3.3 PrimaryPart/Health-Value enemies, true sea surface, Submerged Island Y safety, hitbox grow/restore, all 5 Terrorshark dodge signals + dive hysteresis, auto boat buy fallback → `AllowSit` boarding → whole-boat `PivotTo` sail → fight → boat lift → toggle-off cleanup, user-intent protection against background flag resets, enemy boat above-deck hover, full `OnClose` disconnection for clean re-execution, and v3.4 all-function regression suite F1–F22 (single-tool `weaponSc`/`SelectWeapon`, `ChooseWP` non-overwrite, `Useskills` Y/F debounce, nearest `GetConnectionEnemies`, live-team `QuestCheck` + NaN clear, `QuestBeta` stale-quest clear, first-tick `FarmBoss`, nearest `AutoMaterial`, `VaildColor`/`HakiCalculate`, 70% mastery switch + `FireGunM1` `Activate()`, Superhuman/`TrainWithWeapon` restore, Godhuman material gate, Awakener church sequence, Kitsune no-freeze, zero `"F_"`/exact-`==`/`Posessed Mummy` in source, `get_Monster` 65m alive filter, chest 0.8m contact + 1.2s skip, `WaterBase-Plane` preservation, `RealFruitName`/`GetWP` Gun, `EspPly` skip-self, `Hop()` `__ServerBrowser.teleport`).
