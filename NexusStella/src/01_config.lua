@@ -694,7 +694,7 @@ local CFG = {
 
 -- THE BUILD (user, 2026-10-07: "did you really push it?"): printed at load,
 -- on the panel's title, and in the hop carry - bumped with every change.
-local P = { running = false, config = CFG, handsOff = false, build = "Nexus Stella v4.0-p1 (BFF 2026-12-03.1 core)" }
+local P = { running = false, config = CFG, handsOff = false, build = "Nexus Stella v4.0 (BFF 2026-12-03.1 core + Nexus Extras)" }
 _G.BFF = P
 
 -- NEXUS STELLA: all modes & hunts open locally (no key server, no pack locks).

@@ -13,6 +13,33 @@ Rebranded, bug-fixed edition of the uploaded decompiled Blox Fruits hub source, 
 loadstring(game:HttpGet("https://raw.githubusercontent.com/nguyennhlat2004/ATx-Project/main/NexusStella.lua"))()
 ```
 
+## v4.0 — Clean Modular Rebuild (branch `v4-rebuild`, not yet promoted to `main`)
+
+`main/NexusStella.lua` is intentionally left untouched (live v3.3; v3.4 checkpoint lives on `backup/baimia-v3.4` / tag `baimia-v3.4-checkpoint`). The v4 rewrite is generated from `NexusStella/src/*.lua` into **`NexusStella.v4.lua`**:
+
+```bash
+python3 NexusStella/bundle_v4.py                 # sorted src/*.lua (skips _*), 13_boot_tail.lua stays last
+luau-compile --null NexusStella.v4.lua           # syntax / register-limit check
+python3 /home/user/tools/nexus/run_v4_test.py && luau /tmp/nexus_v4_test.luau
+python3 /home/user/tools/nexus/run_v4_test.py --official && luau /tmp/nexus_v4_official_test.luau
+```
+
+- **Phase 1 (checkpoint `baimia-v4.0-p1-checkpoint`):**
+  - Clean `ff_fast_farm.lua` core (`2026-12-03.1`) split into `00`–`13` engine modules + `11_redz_ui.lua` (all 14 Redz V5 tabs, patched vendored Redz first, official Redz V5 + `MinimizeBtn` shim fallback).
+  - Zero key gates: all 12 primary modes / hunts (`circuit`, `raid`, `seaevents`, `levi`, `prehistoric`, `pvp`, `fruit`, `berry`, `recipe`, `flower`, `ember`, `halloween`) report `packState == "open"`.
+  - Per-mode **Fight With** single-weapon lock & **Mastery Goal** (`CFG.FightWith[mode]`, `CFG.FightGoal[mode]`, `CFG.MasteryStop`) at the top of `Tabs.Combat`, plus `RS.Mouse` silent aim hooked only while casting.
+- **Phase 2 (`src/10b_nexus_extras.lua`, exported as `P.extras` / `_G.NexusExtras`):**
+  - **Abortable job registry:** every job owns an abort token checked at most every `0.1s` in `NX.wait`; crashed jobs clear their flag/toggle and release the BFF engine instead of leaving stuck flags.
+  - **Single farm driver:** chains borrow BFF through `NX.claimFarm` / `NX.parkFarm` / `NX.releaseFarm`, snapshot & restore the user's original `MasteryWeapon` / `MasteryStop`, claim `U.activePrimary` + `NX.uiOwner` so stale async Redz `SetToggle(false)` callbacks cannot wipe fresh flags, and yield (even while parked between steps) when the user switches primary mode or closes the UI.
+  - **Fighting-style & Soul Guitar chains:** Superhuman, Death Step (Library Key), Sharkman Karate (Water Key), Electric Claw, Dragon Talon (Fire Essence via Bones), Godhuman (all V2 ≥ 400 + Dragon Scale / Fish Tail / Mystic Droplet / Magma Ore), Sanguine Art (Leviathan Heart / Vampire Fang / Demonic Wisp / Dark Fragment) and Soul Guitar materials + Full-Moon puzzle remotes — driving BFF Farm Level quest with a single mastery weapon when a prerequisite needs levels.
+  - **Auto Material:** Sea 1/2/3 material → mob / sea / `requestEntrance` table (`getInventory` count with `Bone` ↔ `Bones` alias).
+  - **Fishing:** `FishReplicated.FishingRequest` state machine (`StartCasting` → `CastLineAtLocation` on water height, `Catching` with Reel-Bar GUI reading when present → `Catch`), bait craft & Angler / FinishQuest / SellFish helpers; sets `P.toolHold` so BFF `equip()` never tugs the rod back into `Backpack`, with mandatory loop back-off so an early-exiting controller can never spin without yielding.
+  - **Shop / Craft / Stats / Raid / Codes:** exact `CommF_` v4623 commands for abilities, styles, weapons, accessories, Fragment/Race/Bones/Gravestone/Candy shops, `CraftItem` sea & volcano crafts (plus `Modules.Net RF/Craft` Volcanic Magnet & bait), bulk even-split `AddPoint` stats, `Awakener` Check → Awaken (only when `Fragments >= Cost`) → Teleport, Law chip + summon & Order farm, `ChangeBusoStage`, and 56 deduplicated `Remotes.Redeem` gift codes.
+  - **ESP & World / Prehistoric / Travel:** skip-self team-colored `BillboardGui` ESP (`studs / 5` meters: Player, Fruit, Chest, Island, Flower, Berry, Mirage) destroyed completely when off / on `OnClose`; Travel Sea 1/2/3 + SetSpawn + island/NPC/player TP & spectate; Dojo / Uzoth / Draco / Race V2–V4 / Mirage / Spy / Kitsune / boat shortcuts.
+  - **Movement & Visuals:** Manual Fly (`BodyVelocity`, yields completely while BFF farm runs), NoClip restoring original `CanCollide`, Infinite Jump, WalkSpeed / JumpPower when idle, No VFX / No Fog / Full Bright with restore, Low CPU that **never touches `WaterBase-Plane`**, and a one-click **PANIC** stop button.
+  - **UI hygiene:** weapon dropdown refresh is debounced (`0.25s`), signature-gated and per-dropdown deduplicated across `Backpack` + `Character` add/remove so rapid equip/unequip never accumulates duplicate Redz options or Tween storms.
+- **Verification:** 15 modules (~1.286 MB), `luau-compile --null` clean; **98/98** headless mock assertions (V1–V23, including multi-return `tonumber((task.wait()))`, early-exit back-off, rod tug-of-war, parked/active handoff, ESP leak, NoClip restore, Fly yield and `WaterBase-Plane` safety) pass on both vendored and `--official` Redz V5.
+
 ## v3 — Pvp-And-Sea Movement, Farm & Sea Fixes
 
 - **Unified CFrame Heartbeat movement (`getgenv().NexusMove` / `NexusStella.Move`):**

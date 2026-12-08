@@ -116,7 +116,13 @@ do
     -- flags (farmLevel & circuit both drive CFG.Circuit/CFG.Quests): only the current
     -- owner may apply(false).
     U.activePrimary = nil
-    function U.clearPrimary(exceptId)
+    function U.clearPrimary(exceptId, fromExtras)
+        local nx = P.extras
+        if exceptId ~= nil and not fromExtras and nx and nx.releaseConflicting then
+            -- A real user switch to another primary yields any NX chain driving the farm;
+            -- async Redz SetToggle(true) echoing NX's own uiOwner must NOT kill that chain.
+            if nx.uiOwner ~= exceptId then pcall(nx.releaseConflicting) end
+        end
         U.syncing = true
         for id, entry in pairs(U.modeCtrls) do
             if id ~= exceptId then
@@ -388,6 +394,11 @@ do
                         U.activePrimary = id
                         applyFn(true)
                     else
+                        -- Manual click turning OFF the exact primary a chain borrowed also stops that chain
+                        -- (async Set(false) from clearPrimary runs after activePrimary changed / syncing).
+                        if U.activePrimary == id and not U.syncing and P.extras and P.extras.uiOwner == id and P.extras.releaseConflicting then
+                            pcall(P.extras.releaseConflicting)
+                        end
                         if U.activePrimary == id or U.activePrimary == nil then
                             if U.activePrimary == id then U.activePrimary = nil end
                             applyFn(false)
@@ -587,15 +598,6 @@ do
         end
 
         -- ---------------- FISH ----------------
-        do
-            local t = Tabs.Fish
-            t:AddSection("Fishing (Phase 2)")
-            t:AddParagraph({
-                Title = "Đang port lên nền mới ở Giai đoạn 2",
-                Desc = "Minigame câu cá sẽ được viết lại thành 1 job hủy được (Abort Epoch) dùng thanh reel thật thay vì vòng lặp chờ mù của nền cũ. Phase 1 ưu tiên lõi Farm Level / Raid / Mastery / Sea.",
-            })
-        end
-
         -- ---------------- QUESTS & ITEMS ----------------
         do
             local t = Tabs.Quests
@@ -646,10 +648,6 @@ do
                 "Đập bí ngô (ưu tiên Cursed Pumpkin Seed), gõ cửa, đánh quái từ cửa của bạn, nhặt kẹo.",
                 function() return CFG.Hunt and CFG.HuntKind == "halloween" end,
                 function(v) P.setHunt(v, "halloween") end)
-            t:AddParagraph({
-                Title = "Chuỗi Võ & Kiếm Nexus (Phase 2)",
-                Desc = "Superhuman → Godhuman / Sanguine, CDK, Tushita/Yama, Soul Guitar, Pole V2, Draco V4 Trial & Dojo Belts đã có logic vá ở backup v3.4 sẽ được port thành các job hủy được trên engine này ở Giai đoạn 2.",
-            })
         end
 
         -- ---------------- SEA EVENT ----------------
@@ -782,11 +780,6 @@ do
                     t:AddToggle({ Name = "News: " .. key, Default = CFG.NewsShow[key] == true, Callback = function(v) CFG.NewsShow[key] = v end })
                 end
             end
-            t:AddSection("ESP (Phase 2)")
-            t:AddParagraph({
-                Title = "ESP Player / Fruit / Island / Chest",
-                Desc = "Sẽ port lại từ bản vá v3.4 (skip-self, fromRGB theo team, khoảng cách mét /5, dọn sạch khi OnClose) lên vòng quản lý tập trung ở Giai đoạn 2.",
-            })
         end
 
         -- ---------------- FRUIT & RAID ----------------
@@ -945,11 +938,6 @@ do
             t:AddButton({ Name = "Restore Rotated Weapon (Trả lại vũ khí ban đầu)", Callback = function() task.spawn(P.rotRestore) end })
             t:AddButton({ Name = "Re-Probe Best M1 Method (RegisterHit / Fruit TAP / Key)", Callback = function() task.spawn(P.reprobe) end })
             t:AddButton({ Name = "Apply Light Mode Now (Fast Mode + Mute + No Shake)", Callback = function() task.spawn(P.lightRun) end })
-            t:AddSection("NPC Shop Shortcuts (Phase 2)")
-            t:AddParagraph({
-                Title = "Mua Võ / Haki / Trái / Phụ kiện",
-                Desc = "Các nút mua nhanh qua CommF_ (Black Leg, Electro, Fishman Karate, Dragon Claw, Buso/Ken, Random Fruit, Race Reroll...) sẽ nối vào tab này ở Giai đoạn 2.",
-            })
         end
 
         -- ---------------- MISC ----------------
@@ -989,6 +977,12 @@ do
             })
         end
 
+        -- Extended Phase-2 tabs & sections (Shop, ESP, Fishing, Style/Soul Guitar chains, Movement/Visuals, World/Codes)
+        if P.extras and type(P.extras.buildUI) == "function" then
+            local okX, errX = xpcall(function() P.extras.buildUI(Tabs, U, cleanNum) end, function(e) return debug.traceback(tostring(e), 1) end)
+            if not okX then warn("[NexusStella] extras UI error: " .. tostring(errX)) end
+        end
+
         -- Logo + RightControl + OnClose + live status updater
         U.createLogo()
         table.insert(U.uiConns, UserInputService.InputBegan:Connect(function(input, processed)
@@ -996,6 +990,7 @@ do
         end))
 
         local function shutdown()
+            if P.extras then pcall(P.extras.shutdown) end
             pcall(function() P.setHunt(false) end)
             CFG.LeviFight, CFG.Volcano, CFG.Pvp = false, false, false
             pcall(P.pvpSet, false)
@@ -1023,19 +1018,50 @@ do
             SetVisible = U.setVisible,
             ToggleUI = U.toggleUI,
             UsingPatchedRedz = function() return U.usingPatchedRedz end,
-            Version = "4.0-p1",
+            Version = "4.0",
         }
 
-        -- Refresh weapon dropdowns whenever backpack/character tools change
-        local function refreshWeapons()
-            if not U.weaponDDs then return end
+        -- Refresh weapon dropdowns whenever backpack/character tools change.
+        -- Debounced + signature-guarded + per-dropdown dedup: rapid Equip/Unequip must never
+        -- append duplicate Redz options (which previously snowballed into hundreds of Tween tasks).
+        local lastWeaponSig = table.concat(U.carriedList(), "\n")
+        local weaponRefreshQueued = false
+        local function doRefreshWeapons()
+            weaponRefreshQueued = false
+            if gui == nil or not U.weaponDDs then return end
             local list = U.carriedList()
+            local sig = table.concat(list, "\n")
+            if sig == lastWeaponSig then return end
+            lastWeaponSig = sig
             for _, dd in ipairs(U.weaponDDs) do
-                for i = 2, #list do pcall(function() dd:Add(list[i]) end) end
+                local added = rawget(dd, "_nexusAdded")
+                if type(added) ~= "table" then added = {} rawset(dd, "_nexusAdded", added) end
+                for i = 2, #list do
+                    local nm = list[i]
+                    if type(nm) == "string" and not added[nm] then
+                        local okAdd = pcall(function() dd:Add(nm) end)
+                        if okAdd then added[nm] = true end
+                    end
+                end
             end
         end
-        local bp = player:FindFirstChildOfClass("Backpack")
-        if bp then table.insert(U.uiConns, bp.ChildAdded:Connect(function() task.defer(refreshWeapons) end)) end
+        local function queueRefreshWeapons()
+            if weaponRefreshQueued then return end
+            weaponRefreshQueued = true
+            task.delay(0.25, doRefreshWeapons)
+        end
+        local function watchToolContainer(container)
+            if not container then return end
+            table.insert(U.uiConns, container.ChildAdded:Connect(queueRefreshWeapons))
+            table.insert(U.uiConns, container.ChildRemoved:Connect(queueRefreshWeapons))
+        end
+        watchToolContainer(player:FindFirstChildOfClass("Backpack"))
+        watchToolContainer(player.Character)
+        table.insert(U.uiConns, player.CharacterAdded:Connect(function(ch)
+            lastWeaponSig = ""
+            watchToolContainer(ch)
+            queueRefreshWeapons()
+        end))
 
         U.building = false
         U.syncGlobals()

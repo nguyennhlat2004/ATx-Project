@@ -246,6 +246,8 @@ local function usedWeapons()
 end
 
 local function equip(name)
+    -- When an extras job (Auto Fishing) owns the held tool, never tug-of-war it back into Backpack.
+    if P.toolHold and name ~= P.toolHold then return false end
     local held = heldTool()
     if held and held.Name == name then return true end
     local tool = findTool(name)
