@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Glory Bot chess.com autopilot
 // @namespace    glory-bot
-// @version      9.2
-// @description  Glory Bot v9.2
+// @version      9.3
+// @description  Glory Bot v9.3
 // @author       Glory Bot
 // @match        https://www.chess.com/*
 // @match        https://chess.com/*
@@ -1732,7 +1732,7 @@
             (document.body || document.documentElement).appendChild(bx);
         } catch (e) {}
     }
-    window.__gloryVer = "9.2";
+    window.__gloryVer = "9.3";
     window.__bootWarn = bootWarn;
     if (window.__covnAuto) {
         if (document.getElementById("covnAp")) {
@@ -3597,9 +3597,9 @@
     '</div>' +
     '<div id="apTabSet" style="display:none">' +
     '<button id="apHact" title="Bật = ẨN UI toàn bộ (chỉ hiện lại khi tải lại trang). Khi ẩn: bấm 3 lần trong 1 giây = đi nước ngay; 4 lần trong 1 giây = đi ngay nhưng nước hơi thiếu chính xác (không đồng nghĩa thua)" style="width:100%;padding:6px 8px;margin-bottom:6px;border:1px solid #332f29;border-radius:8px;background:transparent;color:#b7afa2;cursor:pointer;font-size:12px;pointer-events:auto;display:flex;align-items:center;gap:6px">' + ic('eye', 13) + '<b style="color:#f2efe9;font-size:11.5px">Human Action</b><span style="flex:1"></span><span class="covnSw" style="transform:scale(.9)"></span></button>' +
-    '<select id="apHactMode" title="Default: bấm 3 lần = bot đi luôn · Sound: bấm 3 lần = bot ĐỌC nước bằng giọng nói (Hậu E6… Nhập thành… Phong hậu) để bạn tự đi" style="width:100%;background:#141210;border:1px solid #332f29;color:#f2efe9;border-radius:8px;padding:6px 8px;font-size:12px;outline:none;pointer-events:auto">' +
+    '<select id="apHactMode" title="Default: bấm 3 lần = bot đi luôn · Sound: bấm 3 lần = bot ĐỌC nước TỐT NHẤT CỦA BẠN (Hậu E6… Nhập thành… Phong hậu). Ván chưa có nước: 3 lần = bạn trắng, 4 lần = bạn đen" style="width:100%;background:#141210;border:1px solid #332f29;color:#f2efe9;border-radius:8px;padding:6px 8px;font-size:12px;outline:none;pointer-events:auto">' +
     '<option value="default">Chế độ: Default (đi luôn)</option><option value="sound">Chế độ: Sound (đọc nước)</option></select>' +
-    '<div style="font-size:10.5px;color:#8a8177;margin-top:6px;line-height:1.45">Bật = ẩn UI (tải lại trang để hiện). Ẩn rồi:<br>· bấm 3 lần / 1s → đi nước ngay<br>· bấm 4 lần / 1s → đi nước hơi sai (không hẳn thua)<br>Sound: thay vì đi, đọc to nước tốt nhất.</div>' +
+    '<div style="font-size:10.5px;color:#8a8177;margin-top:6px;line-height:1.45">Bật = ẩn UI (tải lại trang để hiện). Ẩn rồi:<br>· bấm 3 lần / 1s → đi nước ngay<br>· bấm 4 lần / 1s → đi nước hơi sai (không hẳn thua)<br>Sound: đọc to nước TỐT NHẤT CỦA BẠN thay vì đi.<br>· Ván chưa có nước nào: bấm 3 lần = bạn cầm TRẮNG (ngay nước trắng), 4 lần = bạn cầm ĐEN (chờ trắng đi).<br>· Đã có nước rồi (trắng đi trước 1 nước…) — máy tự hiểu bên tới lượt là bạn.</div>' +
     '</div></div>';
     (document.body || document.documentElement).appendChild(panel);
     clampPanel();
@@ -3774,13 +3774,31 @@
             return (names[ap - 1] || "") + " " + to;
         } catch (e) { return san; }
     }
-    function hactAct(sloppy) {
+    function hactAct(n) {
         try {
             var st = null;
             try { st = readState(); } catch (e) {}
             if (!st || !st.fen) return;
-            window.__sloppyOnce = !!sloppy;
-            if (window.__hactMode === "sound") {
+            var parts = String(st.fen).split(/\s+/);
+            var turn = parts[1] || "w";
+            var startPlace = String(C.START_FEN).split(/\s+/)[0];
+            var atStart = parts[0] === startPlace && turn === "w";
+            var sound = window.__hactMode === "sound";
+            if (atStart && window.__hactColor) window.__hactColor = null;
+            if (!window.__hactColor) {
+                if (atStart) {
+                    window.__hactColor = n >= 4 ? "b" : "w";
+                    if (n >= 4 && sound) { speakVi("Bạn cầm đen — chờ trắng đi nước đầu, rồi bấm 3 lần để nghe nước của bạn"); return; }
+                } else {
+                    window.__hactColor = turn;
+                }
+            }
+            if (sound) {
+                if (turn !== window.__hactColor) {
+                    speakVi("Chưa tới lượt bạn — bên " + (turn === "w" ? "trắng" : "đen") + " đang đi");
+                    return;
+                }
+                window.__sloppyOnce = n >= 4;
                 pickMove(st, window.__botLevel || 9, function(out) {
                     window.__sloppyOnce = false;
                     if (!out || !out.move) return;
@@ -3788,6 +3806,7 @@
                     speakVi(sanViText(out.move, san));
                 });
             } else {
+                window.__sloppyOnce = n >= 4;
                 moveNow();
             }
         } catch (e) {}
@@ -3983,7 +4002,7 @@
             clickTs = [];
             if (n < 3) return;
             if (window.__hact) {
-                hactAct(n >= 4);
+                hactAct(n);
             } else if (panel.style.display === "none") {
                 panel.style.display = "";
                 clampPanel();
