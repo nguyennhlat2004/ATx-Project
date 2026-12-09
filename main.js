@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Glory Bot chess.com autopilot
 // @namespace    glory-bot
-// @version      9.0
-// @description  Glory Bot v9.0
+// @version      9.2
+// @description  Glory Bot v9.2
 // @author       Glory Bot
 // @match        https://www.chess.com/*
 // @match        https://chess.com/*
@@ -1732,7 +1732,7 @@
             (document.body || document.documentElement).appendChild(bx);
         } catch (e) {}
     }
-    window.__gloryVer = "9.0";
+    window.__gloryVer = "9.2";
     window.__bootWarn = bootWarn;
     if (window.__covnAuto) {
         if (document.getElementById("covnAp")) {
@@ -1795,7 +1795,9 @@
         engine: "sf",
         nnueSize: "big",
         pz: false,
-        pzB: false
+        pzB: false,
+        hact: false,
+        hactMode: "default"
     };
     cfg.level = 9;
     try {
@@ -1891,6 +1893,8 @@
     window.__evalOn = !!cfg.evalOn;
     window.__pzSolve = !!cfg.pz;
     window.__pzB = !!cfg.pzB;
+    window.__hact = !!cfg.hact;
+    window.__hactMode = cfg.hactMode || "default";
     window.__talOn = !!cfg.tal;
     var NNUE_CDNS = ["https://unpkg.com/stockfish@19.0.1/bin/", "https://cdn.jsdelivr.net/npm/stockfish@19.0.1/bin/"];
     var NNUE_FILES = {
@@ -2555,7 +2559,7 @@
         }
         return null;
     }
-    function computeBest(fen, level) {
+    function computeBest(fen, level, rem) {
         var g = new C.Chess(fen);
         g.trackKeys = false;
         var place = String(fen).split(/\s+/)[0];
@@ -2569,6 +2573,7 @@
         if (bp) return { move: bp, book: true, fen: fen };
         var lv = LV[level - 1] || LV[8];
         var dep = lv.depth, capms = Math.min(lv.cap, 4600), mg = lv.margin;
+        if (rem != null && rem > 0) capms = Math.max(250, Math.min(capms, rem));
         if (window.__humanOn) {
             mg = Math.round(Math.max(mg, HM_M[level - 1] || 30) * humanForm);
         }
@@ -2582,6 +2587,25 @@
             aggr: window.__talOn ? 2.5 : 1
         });
         if (!r || !r.move) return null;
+        if (window.__sloppyOnce) {
+            window.__sloppyOnce = false;
+            try {
+                if (r.scored && r.scored.length > 1) {
+                    var slC = [];
+                    for (var si = 1; si < r.scored.length; si++) {
+                        var gapSl = r.scored[0].sc - r.scored[si].sc;
+                        if (gapSl >= 5 && gapSl <= 90) slC.push(r.scored[si]);
+                    }
+                    if (slC.length) {
+                        var pick = slC[Math.floor(Math.random() * slC.length)];
+                        r.move = pick.m;
+                        r.score = pick.sc;
+                        r.mate = null;
+                        r.sloppy = true;
+                    }
+                }
+            } catch (e) {}
+        }
         if (window.__humanOn && r.scored && r.scored.length > 1) {
             var sc0 = r.scored[0].sc, sc1 = r.scored[1].sc;
             var gap0 = sc0 - sc1;
@@ -2656,7 +2680,7 @@
         if (e.mate != null) return e.mate > 0 ? 100000 - e.mate : -100000 - e.mate;
         return e.cp;
     }
-    function sfPick(fen, level, done) {
+    function sfPick(fen, level, done, rem) {
         var g = new C.Chess(fen);
         g.trackKeys = false;
         var place = String(fen).split(/\s+/)[0];
@@ -2666,11 +2690,27 @@
         var lv = Math.max(1, Math.min(9, level));
         var t0 = Date.now();
         nnSetOpts({ skill: SFT_SKILL[lv - 1], multi: 1 }).then(function() {
-            return nnGo(fen, { depth: SFT_DEPTH[lv - 1], movetime: SFT_MS[lv - 1] });
+            var mt = SFT_MS[lv - 1];
+            if (rem != null && rem > 0) mt = Math.max(250, Math.min(mt, rem - 100));
+            return nnGo(fen, { depth: SFT_DEPTH[lv - 1], movetime: mt });
         }).then(function(r) {
             var mv = nnMapMove(g, r.best);
             if (!mv) { done({ err: "không map được nước " + r.best }); return; }
             var top = r.list[0] || {};
+            var sloppy = false;
+            if (window.__sloppyOnce) {
+                window.__sloppyOnce = false;
+                try {
+                    var alts = (r.list || []).slice(1);
+                    for (var ai = 0; ai < alts.length; ai++) {
+                        var dcp = (top.cp != null && alts[ai].cp != null) ? (top.cp - alts[ai].cp) : 999;
+                        if (dcp >= 5 && dcp <= 100) {
+                            var mv2 = nnMapMove(g, alts[ai].uci);
+                            if (mv2) { mv = mv2; sloppy = true; break; }
+                        }
+                    }
+                } catch (e) {}
+            }
             var cp = top.cp == null ? null : (r.stmB ? -top.cp : top.cp);
             var mate = null;
             if (top.mate != null) {
@@ -2686,20 +2726,23 @@
                 nodes: r.nodes,
                 mate: mate,
                 san: g.san(mv),
+                sloppy: sloppy,
                 sf: true,
                 ms: Date.now() - t0
             });
         }).catch(function(e) { done({ err: String(e && e.message || e) }); });
     }
-    function hybridPick(fen, level, done) {
-        var out = computeBest(fen, level);
+    function hybridPick(fen, level, done, rem) {
+        var out = computeBest(fen, level, rem != null && rem > 0 ? Math.max(250, Math.round(rem * .55)) : undefined);
         if (!out || out.notStarted || !out.move || out.book) { done(out); return; }
         var lv = Math.max(1, Math.min(9, level));
         var g = new C.Chess(fen);
         g.trackKeys = false;
         var myUci = C.uciOf(out.move);
         nnSetOpts({ multi: 6, skill: 20 }).then(function() {
-            return nnGo(fen, { depth: HYB_DEPTH[lv - 1], movetime: HYB_MS[lv - 1] });
+            var hm = HYB_MS[lv - 1];
+            if (rem != null && rem > 0) hm = Math.max(250, Math.min(hm, rem - 100));
+            return nnGo(fen, { depth: HYB_DEPTH[lv - 1], movetime: hm });
         }).then(function(r) {
             var top = r.list && r.list[0];
             if (!top) { out.sfCheck = null; done(out); return; }
@@ -2753,9 +2796,9 @@
             done(out);
         });
     }
-    function pickMove(st, level, withOut) {
+    function pickMove(st, level, withOut, rem) {
         var mode = window.__engineMode || "js";
-        if (mode === "js") { withOut(computeBest(st.fen, level)); return; }
+        if (mode === "js") { withOut(computeBest(st.fen, level, rem)); return; }
         var settled = false;
         var once = function(out) {
             if (settled) return;
@@ -2768,22 +2811,22 @@
             fn(st.fen, level, function(out) {
                 clearTimeout(to);
                 if (out && out.err) {
-                    var fb = computeBest(st.fen, level);
+                    var fb = computeBest(st.fen, level, rem);
                     if (fb) fb.nnFallback = out.err;
                     once(fb);
                     return;
                 }
                 if (!out) {
-                    var fb2 = computeBest(st.fen, level);
+                    var fb2 = computeBest(st.fen, level, rem);
                     if (fb2) fb2.nnFallback = "NNUE quá giờ";
                     once(fb2);
                     return;
                 }
                 once(out);
-            });
+            }, rem);
         }).catch(function(e) {
             clearTimeout(to);
-            var fb3 = computeBest(st.fen, level);
+            var fb3 = computeBest(st.fen, level, rem);
             if (fb3) fb3.nnFallback = String(e && e.message || e);
             once(fb3);
         });
@@ -3083,11 +3126,11 @@
         } catch (e) {}
         if (legal <= 1) return Math.round(400 + Math.random() * 500);
         var t;
-        if (fm <= 10) t = 1200 + Math.random() * 1600; else if (chk) t = 2e3 + Math.random() * 2e3; else t = 2800 + Math.random() * 4200;
-        if (Math.random() < .08) t = 9e3 + Math.random() * 5e3;
-        return Math.round(t);
+        if (fm <= 10) t = 1200 + Math.random() * 1000; else if (chk) t = 1800 + Math.random() * 1400; else t = 2200 + Math.random() * 1600;
+        if (Math.random() < .08) t = 3800 + Math.random() * 400;
+        return Math.round(Math.min(t, 4200));
     }
-    function moveNow(budget) {
+    function moveNow(budget, tStart) {
         var st = null;
         try {
             st = readState();
@@ -3122,10 +3165,11 @@
                     busy = false;
                     return;
                 }
-                var tc0 = Date.now();
+                var tc0 = tStart || Date.now();
+                var rem0 = budget != null && budget > 0 ? Math.max(300, budget - (Date.now() - tc0) - 400) : null;
                 var withOut = function(out) {
                     try {
-                    var rem = budget != null && budget > 0 ? Math.max(0, budget - (Date.now() - tc0) - (window.__humanOn ? 1100 : 0)) : 0;
+                    var rem = budget != null && budget > 0 ? Math.max(0, budget - (Date.now() - tc0) - 250) : 0;
                     if (!out || out.notStarted) {
                         status(out && out.notStarted ? ic("hourglass") + " Ván chưa bắt đầu — bấm New Game/Play!" : ic("alert") + " Không tính được nước — bấm Báo lỗi!", "#d9a521");
                         busy = false;
@@ -3153,7 +3197,7 @@
                         var played = playOnChesscom(out.move);
                         if (played) {
                             try {
-                                moveLog.push({ i: moveLog.length + 1, uci: uci, san: san, sc: out.score, d: out.depth, eng: (window.__engineMode || "js") === "js" && window.__humanOn ? "js+hm" : window.__engineMode || "js", fix: !!out.sfFix, fb: out.nnFallback || null, t: new Date().toTimeString().slice(0, 8) });
+                                moveLog.push({ i: moveLog.length + 1, uci: uci, san: san, sc: out.score, d: out.depth, eng: (window.__engineMode || "js") === "js" && window.__humanOn ? "js+hm" : window.__engineMode || "js", fix: !!out.sfFix, fb: out.nnFallback || null, sloppy: !!out.sloppy, t: new Date().toTimeString().slice(0, 8) });
                                 if (moveLog.length > 150) moveLog.shift();
                             } catch (e) {}
                             awaiting = true;
@@ -3194,7 +3238,7 @@
                         busy = false;
                     }
                 };
-                pickMove(st2, window.__botLevel || 9, withOut);
+                pickMove(st2, window.__botLevel || 9, withOut, rem0);
             } catch (e) {
                 saveErr("tính & đi nước", e);
                 status(ic("alert") + " Lỗi: " + (e && e.message || e) + " — bấm Báo lỗi!", "#d9a521");
@@ -3222,7 +3266,7 @@
             if (!st2 || st2.fen !== fen0) {
                 return;
             }
-            moveNow(ms);
+            moveNow(ms, answeredAt);
         }, 60);
     }
     var evalBusy = false;
@@ -3468,6 +3512,8 @@
             evalOn: window.__evalOn,
             pz: window.__pzSolve,
             pzB: window.__pzB,
+            hact: window.__hact,
+            hactMode: window.__hactMode,
             awaiting: awaiting,
             step: DBG.step,
             error: DBG.err,
@@ -3501,7 +3547,7 @@
     }
     var panel = document.createElement("div");
     panel.id = "covnAp";
-    panel.setAttribute("style", "position:fixed;right:14px;bottom:14px;z-index:2147483000;width:min(292px,calc(100vw - 20px));" + "background:linear-gradient(180deg,#211e1a,#1b1916);border:1px solid rgba(226,177,60,.45);border-radius:14px;color:#f2efe9;" + "font:13px/1.5 system-ui,Segoe UI,Arial,sans-serif;box-shadow:0 12px 36px rgba(0,0,0,.55);" + "padding:10px 12px 12px;user-select:none;");
+    panel.setAttribute("style", "position:fixed;right:14px;bottom:14px;z-index:2147483000;width:min(292px,calc(100vw - 20px));" + "background:linear-gradient(180deg,#211e1a,#1b1916);border:1px solid rgba(226,177,60,.45);border-radius:14px;color:#f2efe9;" + "font:13px/1.5 system-ui,Segoe UI,Arial,sans-serif;box-shadow:0 12px 36px rgba(0,0,0,.55);" + "padding:8px 10px 10px;user-select:none;");
     panel.innerHTML =
     '<div id="apHead" style="display:flex;align-items:center;gap:7px;cursor:grab;touch-action:none;padding:2px 0 7px">' +
     '<span style="display:flex;align-items:center;justify-content:center;width:26px;height:26px;border-radius:8px;background:linear-gradient(145deg,#f3ca63,#c8901f);color:#221a06;flex:none">' + ic('crown', 15) + '</span>' +
@@ -3511,27 +3557,29 @@
     '<button id="apMin" title="Thu nhỏ / mở rộng" style="background:none;border:0;color:#a49c8f;cursor:pointer;padding:3px 5px;display:flex;align-items:center">' + ic('minus', 13) + '</button>' +
     '<button id="apX" title="Đóng" style="background:none;border:0;color:#a49c8f;cursor:pointer;padding:3px 5px;display:flex;align-items:center">' + ic('x', 13) + '</button></div>' +
     '<div id="apBody">' +
-    '<div style="display:flex;gap:6px;margin:2px 0 8px">' +
+    '<div style="display:flex;gap:5px;margin:2px 0 6px">' +
     '<button id="apTabBtnMain" class="apTab on">Main</button>' +
-    '<button id="apTabBtnPz" class="apTab">Puzzle</button></div>' +
+    '<button id="apTabBtnPz" class="apTab">Puzzle</button>' +
+    '<button id="apTabBtnSet" class="apTab">Setting</button></div>' +
     '<div id="apTabMain">' +
-    '<div id="apStat" style="margin:4px 0 8px;font-size:12.5px;color:#b7afa2;min-height:18px">Đang tìm bàn cờ…</div>' +
-    '<label id="apAutoRow" style="display:flex;align-items:center;gap:8px;padding:7px;margin-bottom:8px;border:1px solid #332f29;border-radius:8px;cursor:pointer;pointer-events:auto;font-size:12.5px;color:#b7afa2">' +
-    '<input type="checkbox" id="apAuto" style="display:none">' + ic('play', 14) + '<b style="color:#f2efe9;font-size:12px">Tự đi</b><span style="flex:1"></span><span class="covnSw"></span></label>' +
-    '<div style="margin-bottom:8px">' +
-    '<select id="apEngine" title="Động cơ tính nước: JS = Glory v7.1 như cũ · Lai = JS tìm nước, NNUE đính chính nước lệch lớn · NNUE = SF19 tính trực tiếp (Elo chưa đo)" style="width:100%;background:#141210;border:1px solid #332f29;color:#f2efe9;border-radius:8px;padding:7px;font-size:12.5px;outline:none;pointer-events:auto">' +
-    '<option value="js">Động cơ: JS (Glory)</option><option value="hybrid">Động cơ: Lai (JS+NNUE)</option><option value="sf">Động cơ: NNUE (SF19)</option></select></div>' +
-    '<div style="margin-bottom:8px">' +
-    '<select id="apDelay" title="Độ trễ trước khi đi (như người)" style="width:100%;background:#141210;border:1px solid #332f29;color:#f2efe9;border-radius:8px;padding:7px;font-size:12.5px;outline:none;pointer-events:auto">' +
-    '<option value="0">Giây: 0s (tức thì)</option><option value="1">Giây: 2-4s</option>' +
+    '<div id="apStat" style="margin:2px 0 6px;font-size:12px;color:#b7afa2;min-height:17px">Đang tìm bàn cờ…</div>' +
+    '<div style="display:flex;gap:6px;margin-bottom:6px;align-items:stretch">' +
+    '<label id="apAutoRow" style="flex:1;display:flex;align-items:center;gap:7px;padding:6px 8px;border:1px solid #332f29;border-radius:8px;cursor:pointer;pointer-events:auto;font-size:12px;color:#b7afa2;min-width:0">' +
+    '<input type="checkbox" id="apAuto" style="display:none">' + ic('play', 13) + '<b style="color:#f2efe9;font-size:11.5px">Tự đi</b><span style="flex:1"></span><span class="covnSw"></span></label>' +
+    '<button id="apGo" style="padding:6px 10px;border:0;border-radius:8px;cursor:pointer;background:linear-gradient(180deg,#f0c55a,#d9a32e);color:#221a06;font-weight:700;font-size:12px;pointer-events:auto;display:flex;align-items:center;gap:5px;flex:none">' + ic('play', 12) + 'Đi ngay</button></div>' +
+    '<div style="display:flex;gap:6px;margin-bottom:6px">' +
+    '<select id="apEngine" title="Động cơ tính nước: JS = Glory v7.1 như cũ · Lai = JS tìm nước, NNUE đính chính nước lệch lớn · NNUE = SF19 tính trực tiếp" style="flex:1.35;background:#141210;border:1px solid #332f29;color:#f2efe9;border-radius:8px;padding:6px 8px;font-size:12px;outline:none;pointer-events:auto">' +
+    '<option value="js">Động cơ: JS (Glory)</option><option value="hybrid">Động cơ: Lai (JS+NNUE)</option><option value="sf">Động cơ: NNUE (SF19)</option></select>' +
+    '<select id="apDelay" title="Độ trễ trước khi đi (như người)" style="flex:1;background:#141210;border:1px solid #332f29;color:#f2efe9;border-radius:8px;padding:6px 8px;font-size:12px;outline:none;pointer-events:auto">' +
+    '<option value="0">Giây: 0s</option><option value="1">Giây: 2-4s</option>' +
     '<option value="2" selected>Giây: 3-5s</option><option value="3">Giây: 5-7s</option></select></div>' +
-    '<div id="apNnStat" style="margin:-3px 0 8px;font-size:11px;color:#8a8177;min-height:14px"></div>' +
-    '<button id="apHuman" title="Suy nghĩ + chọn nước + rê chuột như người thật (mức MAX d14)" style="width:100%;padding:7px;margin-bottom:8px;border:1px solid #332f29;border-radius:8px;background:transparent;color:#b7afa2;cursor:pointer;font-size:12.5px;pointer-events:auto;display:flex;align-items:center;gap:7px">' + ic('user', 14) + '<b style="color:#f2efe9;font-size:12px">Human Move</b><span style="flex:1"></span><span id="apHumanLv" style="font-size:10.5px;color:#8a8177"></span><span id="apHumanState" style="font-weight:700;font-size:11px;color:#8a8177;letter-spacing:.5px">TẮT</span><span class="covnSw" style="margin-left:6px"></span></button>' +
-    '<button id="apTal" title="Lối đánh Mikhail Tal: khai cuộc Sicilian / King Indian / Benoni, thí quân trừng phạt sự tham lam và mọi sai lầm (engine kiểm chứng vẫn thắng mới thí)" style="width:100%;padding:7px;margin-bottom:8px;border:1px solid #332f29;border-radius:8px;background:transparent;color:#b7afa2;cursor:pointer;font-size:12.5px;pointer-events:auto;display:flex;align-items:center;gap:7px">' + ic('swords', 14) + '<b style="color:#f2efe9;font-size:12px">Tal Mode</b><span style="flex:1"></span><span id="apTalState" style="font-weight:700;font-size:11px;color:#8a8177;letter-spacing:.5px">TẮT</span><span class="covnSw" style="margin-left:6px"></span></button>' +
-    '<button id="apEval" title="Tự đánh giá nước đi của BẠN và ĐỐI THỦ sau mỗi nước bằng SF19 NNUE (chính xác như analysis web): icon đúng bộ Game Review chess.com (!! ⭐ 👍 ✓ sách ?! ? X ??) gắn góc phải trên quân vừa đi — chuẩn Expected Points, sync liên tục mỗi frame" style="width:100%;padding:7px;margin-bottom:8px;border:1px solid #332f29;border-radius:8px;background:transparent;color:#b7afa2;cursor:pointer;font-size:12.5px;pointer-events:auto;display:flex;align-items:center;gap:7px">' + ic('bulb', 14) + '<b style="color:#f2efe9;font-size:12px">Đánh giá nước đi</b><span style="flex:1"></span><span id="apEvalState" style="font-weight:700;font-size:11px;color:#8a8177;letter-spacing:.5px">TẮT</span><span class="covnSw" style="margin-left:6px"></span></button>' +
-    '<div style="display:flex;gap:6px">' +
-    '<button id="apGo" style="flex:1.4;padding:9px;border:0;border-radius:8px;cursor:pointer;background:linear-gradient(180deg,#f0c55a,#d9a32e);color:#221a06;font-weight:700;font-size:12.5px;pointer-events:auto;display:flex;align-items:center;justify-content:center;gap:7px">' + ic('play', 13) + 'Đi ngay</button>' +
-    '<button id="apDbg" title="Copy TOÀN BỘ dữ liệu ván cờ từ đầu đến cuối: danh sách nước (SAN + tọa độ), FEN từng nước, mọi nước bot đi kèm điểm/sâu/động cơ, lịch sử trạng thái, cấu hình, chẩn đoán engine" style="flex:1;padding:9px;border:1px solid #332f29;border-radius:8px;background:transparent;color:#b7afa2;cursor:pointer;font-size:12.5px;pointer-events:auto;display:flex;align-items:center;justify-content:center;gap:7px">' + ic('clipboard', 13) + 'Báo lỗi</button></div>' +
+    '<div style="display:flex;gap:6px;margin-bottom:6px">' +
+    '<button id="apHuman" title="Suy nghĩ + chọn nước + rê chuột như người thật (mức MAX d14)" style="flex:1;padding:6px 8px;border:1px solid #332f29;border-radius:8px;background:transparent;color:#b7afa2;cursor:pointer;font-size:12px;pointer-events:auto;display:flex;align-items:center;gap:6px;min-width:0">' + ic('user', 13) + '<b style="color:#f2efe9;font-size:11.5px">Human Move</b><span style="flex:1"></span><span class="covnSw" style="transform:scale(.9)"></span></button>' +
+    '<button id="apTal" title="Lối đánh Mikhail Tal: khai cuộc Sicilian / King Indian / Benoni, thí quân trừng phạt sự tham lam (engine kiểm chứng vẫn thắng mới thí)" style="flex:1;padding:6px 8px;border:1px solid #332f29;border-radius:8px;background:transparent;color:#b7afa2;cursor:pointer;font-size:12px;pointer-events:auto;display:flex;align-items:center;gap:6px;min-width:0">' + ic('swords', 13) + '<b style="color:#f2efe9;font-size:11.5px">Tal Mode</b><span style="flex:1"></span><span class="covnSw" style="transform:scale(.9)"></span></button></div>' +
+    '<div style="display:flex;gap:6px;margin-bottom:6px">' +
+    '<button id="apEval" title="Tự đánh giá nước đi của BẠN và ĐỐI THỦ sau mỗi nước bằng SF19 NNUE: icon đúng bộ Game Review chess.com (!! ⭐ 👍 ✓ sách ?! ? X ??) gắn góc phải trên quân vừa đi — chuẩn Expected Points" style="flex:1;padding:6px 8px;border:1px solid #332f29;border-radius:8px;background:transparent;color:#b7afa2;cursor:pointer;font-size:12px;pointer-events:auto;display:flex;align-items:center;gap:6px;min-width:0">' + ic('bulb', 13) + '<b style="color:#f2efe9;font-size:11.5px">Đánh giá nước đi</b><span style="flex:1"></span><span class="covnSw" style="transform:scale(.9)"></span></button>' +
+    '<button id="apDbg" title="Copy TOÀN BỘ dữ liệu ván cờ: danh sách nước (SAN + tọa độ), FEN từng nước, mọi nước bot đi kèm điểm/sâu/động cơ, lịch sử trạng thái, cấu hình, chẩn đoán engine" style="padding:6px 9px;border:1px solid #332f29;border-radius:8px;background:transparent;color:#b7afa2;cursor:pointer;font-size:12px;pointer-events:auto;display:flex;align-items:center;gap:5px;flex:none">' + ic('clipboard', 12) + 'Báo lỗi</button></div>' +
+    '<div id="apNnStat" style="margin:-2px 0 4px;font-size:10.5px;color:#8a8177;min-height:13px"></div>' +
     '<select id="apLevel" style="display:none">' +
     '<option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option>' +
     '<option value="5">5</option><option value="6">6</option><option value="7">7</option><option value="8">8</option>' +
@@ -3539,13 +3587,19 @@
     '<select id="apColor" style="display:none">' +
     '<option value="auto">Màu quân: Tự nhận</option><option value="w">Màu quân: Trắng</option><option value="b">Màu quân: Đen</option></select>' +
     '<select id="apNSize" style="display:none">' +
-    '<option value="lite">lite</option><option value="big">big</option></select>' +
+    '<option value="lite">NNUE: Nhỏ 1.8MB</option><option value="big">NNUE: Lớn 95MB</option></select>' +
     '</div>' +
     '<div id="apTabPuzzle" style="display:none">' +
-    '<div id="apPzStat" style="margin:4px 0 8px;font-size:12.5px;color:#b7afa2;min-height:18px">Puzzle: chờ</div>' +
-    '<button id="apPzSolve" title="Vào chess.com/puzzles bật lên — bot tự tìm nước giải tối ưu mỗi thế cờ (đánh giá nhanh, thế cờ đổi liên tục không cần nghĩ lâu)" style="width:100%;padding:7px;margin-bottom:8px;border:1px solid #332f29;border-radius:8px;background:transparent;color:#b7afa2;cursor:pointer;font-size:12.5px;pointer-events:auto;display:flex;align-items:center;gap:7px">' + ic('bulb', 14) + '<b style="color:#f2efe9;font-size:12px">Auto Giải Puzzle</b><span style="flex:1"></span><span id="apPzSolveState" style="font-weight:700;font-size:11px;color:#8a8177;letter-spacing:.5px">TẮT</span><span class="covnSw" style="margin-left:6px"></span></button>' +
-    '<button id="apPzBattle" title="Như Auto Giải nhưng MẠNH HƠN: nghĩ sâu hơn (d16) và đi tức thì 0s — dùng khi đấu Puzzle Fight/Rush cần nhanh và chính xác" style="width:100%;padding:7px;margin-bottom:8px;border:1px solid #332f29;border-radius:8px;background:transparent;color:#b7afa2;cursor:pointer;font-size:12.5px;pointer-events:auto;display:flex;align-items:center;gap:7px">' + ic('swords', 14) + '<b style="color:#f2efe9;font-size:12px">Đấu Puzzle (mạnh hơn)</b><span style="flex:1"></span><span id="apPzBattleState" style="font-weight:700;font-size:11px;color:#8a8177;letter-spacing:.5px">TẮT</span><span class="covnSw" style="margin-left:6px"></span></button>' +
-    '<div style="font-size:11px;color:#8a8177">Vào chess.com/puzzles — tới lượt bạn (bên vừa bị đi xong) bot tự đi nước giải.</div>' +
+    '<div id="apPzStat" style="margin:2px 0 6px;font-size:12px;color:#b7afa2;min-height:17px">Puzzle: chờ</div>' +
+    '<button id="apPzSolve" title="Vào chess.com/puzzles bật lên — bot tự tìm nước giải tối ưu mỗi thế cờ (đánh giá nhanh, thế cờ đổi liên tục không cần nghĩ lâu)" style="width:100%;padding:6px 8px;margin-bottom:6px;border:1px solid #332f29;border-radius:8px;background:transparent;color:#b7afa2;cursor:pointer;font-size:12px;pointer-events:auto;display:flex;align-items:center;gap:6px">' + ic('bulb', 13) + '<b style="color:#f2efe9;font-size:11.5px">Auto Giải Puzzle</b><span style="flex:1"></span><span class="covnSw" style="transform:scale(.9)"></span></button>' +
+    '<button id="apPzBattle" title="Như Auto Giải nhưng MẠNH HƠN: nghĩ sâu hơn (d16) và đi tức thì 0s — dùng khi đấu Puzzle Fight/Rush" style="width:100%;padding:6px 8px;margin-bottom:6px;border:1px solid #332f29;border-radius:8px;background:transparent;color:#b7afa2;cursor:pointer;font-size:12px;pointer-events:auto;display:flex;align-items:center;gap:6px">' + ic('swords', 13) + '<b style="color:#f2efe9;font-size:11.5px">Đấu Puzzle (mạnh hơn)</b><span style="flex:1"></span><span class="covnSw" style="transform:scale(.9)"></span></button>' +
+    '<div style="font-size:10.5px;color:#8a8177">Vào chess.com/puzzles — tới lượt bạn (bên vừa bị đi xong) bot tự đi nước giải.</div>' +
+    '</div>' +
+    '<div id="apTabSet" style="display:none">' +
+    '<button id="apHact" title="Bật = ẨN UI toàn bộ (chỉ hiện lại khi tải lại trang). Khi ẩn: bấm 3 lần trong 1 giây = đi nước ngay; 4 lần trong 1 giây = đi ngay nhưng nước hơi thiếu chính xác (không đồng nghĩa thua)" style="width:100%;padding:6px 8px;margin-bottom:6px;border:1px solid #332f29;border-radius:8px;background:transparent;color:#b7afa2;cursor:pointer;font-size:12px;pointer-events:auto;display:flex;align-items:center;gap:6px">' + ic('eye', 13) + '<b style="color:#f2efe9;font-size:11.5px">Human Action</b><span style="flex:1"></span><span class="covnSw" style="transform:scale(.9)"></span></button>' +
+    '<select id="apHactMode" title="Default: bấm 3 lần = bot đi luôn · Sound: bấm 3 lần = bot ĐỌC nước bằng giọng nói (Hậu E6… Nhập thành… Phong hậu) để bạn tự đi" style="width:100%;background:#141210;border:1px solid #332f29;color:#f2efe9;border-radius:8px;padding:6px 8px;font-size:12px;outline:none;pointer-events:auto">' +
+    '<option value="default">Chế độ: Default (đi luôn)</option><option value="sound">Chế độ: Sound (đọc nước)</option></select>' +
+    '<div style="font-size:10.5px;color:#8a8177;margin-top:6px;line-height:1.45">Bật = ẩn UI (tải lại trang để hiện). Ẩn rồi:<br>· bấm 3 lần / 1s → đi nước ngay<br>· bấm 4 lần / 1s → đi nước hơi sai (không hẳn thua)<br>Sound: thay vì đi, đọc to nước tốt nhất.</div>' +
     '</div></div>';
     (document.body || document.documentElement).appendChild(panel);
     clampPanel();
@@ -3559,6 +3613,7 @@
     var elAuto = panel.querySelector("#apAuto");
     var elEngine = panel.querySelector("#apEngine");
     var elNSize = panel.querySelector("#apNSize");
+    var elHactMode = panel.querySelector("#apHactMode");
     elEngine.value = window.__engineMode || "js";
     elNSize.value = window.__nnueSize || "lite";
     elLevel.value = String(cfg.level);
@@ -3634,11 +3689,12 @@
             return wrap;
         } catch (e) { return null; }
     }
-    mkDD(elDelay, "");
-    mkDD(elEngine, "");
+    mkDD(elDelay, "1");
+    mkDD(elEngine, "1.35");
+    mkDD(elHactMode, "");
     try {
         var swCss = document.createElement("style");
-        swCss.textContent = "#covnAp .covnSw{width:40px;height:24px;border-radius:12px;background:#3a352d;position:relative;flex:none;display:inline-block;transition:background .18s}#covnAp .covnSw:after{content:'';position:absolute;top:2px;left:2px;width:20px;height:20px;border-radius:50%;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.4);transition:left .18s}#covnAp .covnOn .covnSw{background:#34c759}#covnAp .covnOn .covnSw:after{left:18px}#covnAp .apTab{flex:1;padding:6px;border:1px solid #332f29;border-radius:8px;background:transparent;color:#8a8177;cursor:pointer;font-size:12px;font-weight:700;pointer-events:auto}#covnAp .apTab.on{color:#f0c55a;border-color:rgba(226,177,60,.55);background:rgba(226,177,60,.10)}";
+        swCss.textContent = "#covnAp .covnSw{width:36px;height:22px;border-radius:11px;background:#3a352d;position:relative;flex:none;display:inline-block;transition:background .18s}#covnAp .covnSw:after{content:'';position:absolute;top:2px;left:2px;width:18px;height:18px;border-radius:50%;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.4);transition:left .18s}#covnAp .covnOn .covnSw{background:#34c759}#covnAp .covnOn .covnSw:after{left:16px}#covnAp .apTab{flex:1;padding:6px;border:1px solid #332f29;border-radius:8px;background:transparent;color:#8a8177;cursor:pointer;font-size:12px;font-weight:700;pointer-events:auto}#covnAp .apTab.on{color:#f0c55a;border-color:rgba(226,177,60,.55);background:rgba(226,177,60,.10)}";
         (document.head || document.documentElement).appendChild(swCss);
     } catch (e) {}
     function syncSwitches() {
@@ -3649,21 +3705,25 @@
             panel.querySelector("#apEval").classList.toggle("covnOn", !!window.__evalOn);
             panel.querySelector("#apPzSolve").classList.toggle("covnOn", !!window.__pzSolve);
             panel.querySelector("#apPzBattle").classList.toggle("covnOn", !!window.__pzB);
+            panel.querySelector("#apHact").classList.toggle("covnOn", !!window.__hact);
         } catch (e) {}
     }
     setInterval(syncSwitches, 400);
     syncSwitches();
-    var tabMainB = panel.querySelector("#apTabBtnMain"), tabPzBtn = panel.querySelector("#apTabBtnPz");
+    var tabMainB = panel.querySelector("#apTabBtnMain"), tabPzBtn = panel.querySelector("#apTabBtnPz"), tabSetBtn = panel.querySelector("#apTabBtnSet");
     function showTab(name) {
         try {
             panel.querySelector("#apTabMain").style.display = name === "main" ? "block" : "none";
             panel.querySelector("#apTabPuzzle").style.display = name === "pz" ? "block" : "none";
+            panel.querySelector("#apTabSet").style.display = name === "set" ? "block" : "none";
             tabMainB.classList.toggle("on", name === "main");
             tabPzBtn.classList.toggle("on", name === "pz");
+            tabSetBtn.classList.toggle("on", name === "set");
         } catch (e) {}
     }
     tabMainB.addEventListener("click", function() { showTab("main"); });
     tabPzBtn.addEventListener("click", function() { showTab("pz"); });
+    tabSetBtn.addEventListener("click", function() { showTab("set"); });
     panel.querySelector("#apPzSolve").addEventListener("click", function() {
         window.__pzSolve = !window.__pzSolve;
         cfg.pz = window.__pzSolve;
@@ -3676,17 +3736,62 @@
         saveCfg();
         renderPz();
     });
-    function renderPz() {
-        try {
-            var s1 = panel.querySelector("#apPzSolveState"), s2 = panel.querySelector("#apPzBattleState");
-            s1.textContent = window.__pzSolve ? "BẬT" : "TẮT";
-            s1.style.color = window.__pzSolve ? "#f0c55a" : "#8a8177";
-            s2.textContent = window.__pzB ? "BẬT" : "TẮT";
-            s2.style.color = window.__pzB ? "#f0c55a" : "#8a8177";
-        } catch (e) {}
-        syncSwitches();
-    }
+    function renderPz() { syncSwitches(); }
     renderPz();
+    var elHact = panel.querySelector("#apHact");
+    elHact.addEventListener("click", function() {
+        window.__hact = !window.__hact;
+        cfg.hact = window.__hact;
+        saveCfg();
+        syncSwitches();
+        if (window.__hact) panel.style.display = "none";
+    });
+    elHactMode.value = window.__hactMode || "default";
+    elHactMode.addEventListener("change", function(e) {
+        window.__hactMode = e.target.value || "default";
+        cfg.hactMode = window.__hactMode;
+        saveCfg();
+    });
+    function speakVi(text) {
+        try {
+            if (typeof speechSynthesis === "undefined") { console.log("GLORY: " + text); return; }
+            var u = new SpeechSynthesisUtterance(text);
+            u.lang = "vi-VN";
+            u.rate = 1;
+            try { speechSynthesis.cancel(); } catch (e) {}
+            speechSynthesis.speak(u);
+        } catch (e) { console.log("GLORY: " + text); }
+    }
+    function sanViText(mv, san) {
+        try {
+            if (/^O-O-O/.test(san)) return "Nhập thành xa";
+            if (/^O-O/.test(san)) return "Nhập thành";
+            var names = ["Tốt", "Mã", "Tượng", "Xe", "Hậu", "Vua"];
+            var to = C.uciOf(mv).slice(2, 4);
+            if (mv.promo) return "Phong " + (names[mv.promo - 1] || "hậu") + " " + to;
+            var ap = Math.abs(mv.p);
+            if (ap === 1) return to;
+            return (names[ap - 1] || "") + " " + to;
+        } catch (e) { return san; }
+    }
+    function hactAct(sloppy) {
+        try {
+            var st = null;
+            try { st = readState(); } catch (e) {}
+            if (!st || !st.fen) return;
+            window.__sloppyOnce = !!sloppy;
+            if (window.__hactMode === "sound") {
+                pickMove(st, window.__botLevel || 9, function(out) {
+                    window.__sloppyOnce = false;
+                    if (!out || !out.move) return;
+                    var san = out.san || C.uciOf(out.move);
+                    speakVi(sanViText(out.move, san));
+                });
+            } else {
+                moveNow();
+            }
+        } catch (e) {}
+    }
     function pzStat(msg) {
         try { panel.querySelector("#apPzStat").textContent = "Puzzle: " + msg; } catch (e) {}
     }
@@ -3842,16 +3947,7 @@
         copyText(getDebug());
     });
     var elHuman = panel.querySelector("#apHuman");
-    var elHumanState = panel.querySelector("#apHumanState");
-    var elHumanLv = panel.querySelector("#apHumanLv");
-    function renderHuman() {
-        var on = !!window.__humanOn;
-        var lv = window.__botLevel || 9;
-        elHumanState.textContent = on ? "BẬT" : "TẮT";
-        elHumanState.style.color = on ? "#f0c55a" : "#8a8177";
-        elHuman.style.borderColor = on ? "rgba(226,177,60,.55)" : "#332f29";
-        elHumanLv.textContent = on ? "mức " + lv + " · " + (HM_ELO[lv - 1] || "~2550") + " Elo" : "";
-    }
+    function renderHuman() { syncSwitches(); }
     renderHuman();
     elHuman.addEventListener("click", function() {
         window.__humanOn = !window.__humanOn;
@@ -3861,13 +3957,7 @@
         status(window.__humanOn ? "Human Move BẬT — mức " + (window.__botLevel || 9) + " (" + (HM_ELO[(window.__botLevel || 9) - 1] || "~2550") + ")" : "Human Move TẮT", "#d9a521");
     });
     var elTal = panel.querySelector("#apTal");
-    var elTalState = panel.querySelector("#apTalState");
-    function renderTal() {
-        var on = !!window.__talOn;
-        elTalState.textContent = on ? "BẬT" : "TẮT";
-        elTalState.style.color = on ? "#e05656" : "#8a8177";
-        elTal.style.borderColor = on ? "rgba(224,86,86,.55)" : "#332f29";
-    }
+    function renderTal() { syncSwitches(); }
     renderTal();
     elTal.addEventListener("click", function() {
         window.__talOn = !window.__talOn;
@@ -3881,26 +3971,27 @@
         clickTs = [];
     });
     var clickTs = [];
+    var clickTimer = null;
     document.addEventListener("click", function() {
         var now = Date.now();
         clickTs.push(now);
         clickTs = clickTs.filter(function(t) { return t > now - 1000; });
-        if (clickTs.length >= 3) {
+        if (clickTimer) clearTimeout(clickTimer);
+        clickTimer = setTimeout(function() {
+            clickTimer = null;
+            var n = clickTs.length;
             clickTs = [];
-            if (panel.style.display === "none") {
+            if (n < 3) return;
+            if (window.__hact) {
+                hactAct(n >= 4);
+            } else if (panel.style.display === "none") {
                 panel.style.display = "";
                 clampPanel();
             }
-        }
+        }, 550);
     });
     var elEval = panel.querySelector("#apEval");
-    var elEvalState = panel.querySelector("#apEvalState");
-    function renderEval() {
-        var on = !!window.__evalOn;
-        elEvalState.textContent = on ? "BẬT" : "TẮT";
-        elEvalState.style.color = on ? "#f0c55a" : "#8a8177";
-        elEval.style.borderColor = on ? "rgba(226,177,60,.55)" : "#332f29";
-    }
+    function renderEval() { syncSwitches(); }
     renderEval();
     elEval.addEventListener("click", function() {
         window.__evalOn = !window.__evalOn;
