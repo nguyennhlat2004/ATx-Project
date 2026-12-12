@@ -1,6 +1,5 @@
 local Players = game:GetService("Players")
 local Workspace = game:GetService("Workspace")
-
 local LocalPlayer = Players.LocalPlayer
 
 local Fluent = loadstring(game:HttpGet(
@@ -28,33 +27,42 @@ local Map = Physical:WaitForChild("Map")
 local Floor = Map:WaitForChild("Floor")
 local Outdoors = Floor:WaitForChild("Outdoors")
 
+local PAGE_SIZE = 40
+local SCAN_BATCH = 100
+local REFRESH_DELAY = 0.2
+local EMPTY_ITEMS = "(Khong tim thay Items)"
+local EMPTY_CONSTRUCTION = "(Khong tim thay Construction)"
+
 local ItemsDropdown
 local ConstructionDropdown
 
--- Cache chi luu target, khong luu/quet toan bo descendant cua map.
-local itemTargets = {} -- [label] = Instance
-local itemTargetLabels = {} -- [Instance] = label
-local itemTargetContainers = {} -- [Instance] = Items container
-local constructionTargets = {} -- [label] = Instance
-local constructionTargetLabels = {} -- [Instance] = label
-
-local shelfStates = {} -- [Middle_ShelfFull] = state
-local containerStates = {} -- [Items Folder/Model] = state
+local itemTargets = {}
+local itemTargetLabels = {}
+local itemTargetContainers = {}
+local constructionTargets = {}
+local constructionTargetLabels = {}
+local shelfStates = {}
+local containerStates = {}
 local usedItemLabels = {}
 local usedConstructionLabels = {}
+local itemSortedLabels = {}
+local constructionSortedLabels = {}
+
 local shelfCounter = 0
-
-local selectedItem
-local selectedConstruction
-
-local EMPTY_ITEMS = "(Khong tim thay Items)"
-local EMPTY_CONSTRUCTION = "(Khong tim thay Construction)"
-local REFRESH_DELAY = 0.25
-
+local itemSortedDirty = true
+local constructionSortedDirty = true
 local itemsDirty = false
 local constructionsDirty = false
 local itemsRefreshQueued = false
 local constructionsRefreshQueued = false
+local itemsInitializing = true
+local constructionsInitializing = true
+local itemPage = 1
+local constructionPage = 1
+local itemQuery = ""
+local constructionQuery = ""
+local selectedItem
+local selectedConstruction
 
 local function Notify(title, content)
     Fluent:Notify({
@@ -78,113 +86,157 @@ end
 local function MakeUniqueLabel(baseLabel, usedLabels)
     local count = (usedLabels[baseLabel] or 0) + 1
     usedLabels[baseLabel] = count
-
     if count == 1 then
         return baseLabel
     end
-
     return string.format("%s #%d", baseLabel, count)
 end
 
-local function UpdateDropdown(dropdown, labels, targets, oldTarget, emptyLabel)
-    table.sort(labels)
+local function GetFilteredLabels(sortedLabels, query)
+    local filtered = {}
+    local needle = string.lower(query)
+    for _, label in ipairs(sortedLabels) do
+        if needle == "" or string.find(string.lower(label), needle, 1, true) then
+            table.insert(filtered, label)
+        end
+    end
+    return filtered
+end
 
-    local values = labels
-    if #values == 0 then
-        values = {emptyLabel}
+local function RenderPagedDropdown(dropdown, targets, reverseLabels, sortedLabels, query, page, selectedTarget, emptyLabel)
+    local filtered = GetFilteredLabels(sortedLabels, query)
+    local pageCount = math.max(1, math.ceil(#filtered / PAGE_SIZE))
+    if page < 1 then
+        page = 1
+    elseif page > pageCount then
+        page = pageCount
     end
 
-    dropdown:SetValues(values)
+    local values = {}
+    local firstIndex = (page - 1) * PAGE_SIZE + 1
+    local lastIndex = math.min(firstIndex + PAGE_SIZE - 1, #filtered)
+    for index = firstIndex, lastIndex do
+        table.insert(values, filtered[index])
+    end
 
-    local labelToSelect = values[1]
-    if oldTarget then
-        for label, target in pairs(targets) do
-            if target == oldTarget then
-                labelToSelect = label
+    local selectedLabel = selectedTarget and reverseLabels[selectedTarget]
+    local selectedOnPage = false
+    if selectedLabel then
+        for _, label in ipairs(values) do
+            if label == selectedLabel then
+                selectedOnPage = true
                 break
             end
         end
     end
-
-    dropdown:SetValue(labelToSelect)
-    return targets[labelToSelect]
-end
-
-local function RefreshItemsDropdown()
-    local labels = {}
-    for label in pairs(itemTargets) do
-        table.insert(labels, label)
+    if not selectedOnPage then
+        selectedLabel = values[1]
     end
 
-    selectedItem = UpdateDropdown(
+    if #values == 0 then
+        values = {emptyLabel}
+        selectedLabel = emptyLabel
+    end
+
+    dropdown:SetValues(values)
+    dropdown:SetValue(selectedLabel)
+    return targets[selectedLabel], page, #filtered, pageCount
+end
+
+local function GetItemSortedLabels()
+    if itemSortedDirty then
+        table.clear(itemSortedLabels)
+        for label in pairs(itemTargets) do
+            table.insert(itemSortedLabels, label)
+        end
+        table.sort(itemSortedLabels)
+        itemSortedDirty = false
+    end
+    return itemSortedLabels
+end
+
+local function GetConstructionSortedLabels()
+    if constructionSortedDirty then
+        table.clear(constructionSortedLabels)
+        for label in pairs(constructionTargets) do
+            table.insert(constructionSortedLabels, label)
+        end
+        table.sort(constructionSortedLabels)
+        constructionSortedDirty = false
+    end
+    return constructionSortedLabels
+end
+
+local function RefreshItemsView()
+    local total = #GetItemSortedLabels()
+    local filteredCount
+    local pageCount
+    selectedItem, itemPage, filteredCount, pageCount = RenderPagedDropdown(
         ItemsDropdown,
-        labels,
         itemTargets,
+        itemTargetLabels,
+        itemSortedLabels,
+        itemQuery,
+        itemPage,
         selectedItem,
         EMPTY_ITEMS
     )
     itemsDirty = false
-
-    return #labels
+    return total, filteredCount, pageCount
 end
 
-local function RefreshConstructionsDropdown()
-    local labels = {}
-    for label in pairs(constructionTargets) do
-        table.insert(labels, label)
-    end
-
-    selectedConstruction = UpdateDropdown(
+local function RefreshConstructionsView()
+    local total = #GetConstructionSortedLabels()
+    local filteredCount
+    local pageCount
+    selectedConstruction, constructionPage, filteredCount, pageCount = RenderPagedDropdown(
         ConstructionDropdown,
-        labels,
         constructionTargets,
+        constructionTargetLabels,
+        constructionSortedLabels,
+        constructionQuery,
+        constructionPage,
         selectedConstruction,
         EMPTY_CONSTRUCTION
     )
     constructionsDirty = false
-
-    return #labels
+    return total, filteredCount, pageCount
 end
 
--- Gom nhieu add/remove lien tiep thanh mot lan cap nhat Dropdown.
 local function QueueItemsRefresh()
     itemsDirty = true
-    if itemsRefreshQueued then
+    itemSortedDirty = true
+    if itemsInitializing or itemsRefreshQueued then
         return
     end
-
     itemsRefreshQueued = true
     task.delay(REFRESH_DELAY, function()
         itemsRefreshQueued = false
         if itemsDirty then
-            RefreshItemsDropdown()
+            RefreshItemsView()
         end
     end)
 end
 
 local function QueueConstructionsRefresh()
     constructionsDirty = true
-    if constructionsRefreshQueued then
+    constructionSortedDirty = true
+    if constructionsInitializing or constructionsRefreshQueued then
         return
     end
-
     constructionsRefreshQueued = true
     task.delay(REFRESH_DELAY, function()
         constructionsRefreshQueued = false
         if constructionsDirty then
-            RefreshConstructionsDropdown()
+            RefreshConstructionsView()
         end
     end)
 end
 
 local function AddItemTarget(item, container)
-    if not IsTeleportTarget(item)
-        or IsItemsContainer(item)
-        or itemTargetLabels[item]
-    then
+    if not IsTeleportTarget(item) or IsItemsContainer(item) or itemTargetLabels[item] then
         return
     end
-
     local containerState = containerStates[container]
     local shelfState = containerState and shelfStates[containerState.shelf]
     if not containerState or not shelfState then
@@ -198,7 +250,6 @@ local function AddItemTarget(item, container)
         containerState.index
     )
     local label = MakeUniqueLabel(baseLabel, usedItemLabels)
-
     itemTargets[label] = item
     itemTargetLabels[item] = label
     itemTargetContainers[item] = container
@@ -211,7 +262,6 @@ local function RemoveItemTarget(item)
     if not label then
         return
     end
-
     itemTargetLabels[item] = nil
     itemTargets[label] = nil
 
@@ -221,19 +271,16 @@ local function RemoveItemTarget(item)
     if containerState then
         containerState.items[item] = nil
     end
-
     if selectedItem == item then
         selectedItem = nil
     end
-
     QueueItemsRefresh()
 end
 
-local function RegisterContainer(container, shelf)
+local function RegisterContainer(container, shelf, batch)
     if containerStates[container] then
         return
     end
-
     local shelfState = shelfStates[shelf]
     if not shelfState then
         return
@@ -245,11 +292,11 @@ local function RegisterContainer(container, shelf)
         index = shelfState.containerCounter,
         items = {},
         connections = {},
+        scanned = 0,
     }
     containerStates[container] = state
     shelfState.containers[container] = true
 
-    -- Chi lang nghe con truc tiep cua Items, khong lang nghe part ben trong item.
     table.insert(state.connections, container.ChildAdded:Connect(function(item)
         AddItemTarget(item, container)
     end))
@@ -258,7 +305,16 @@ local function RegisterContainer(container, shelf)
     end))
 
     for _, item in ipairs(container:GetChildren()) do
+        if containerStates[container] ~= state then
+            return
+        end
         AddItemTarget(item, container)
+        if batch then
+            state.scanned += 1
+            if state.scanned % SCAN_BATCH == 0 then
+                task.wait()
+            end
+        end
     end
 end
 
@@ -267,12 +323,11 @@ local function UnregisterContainer(container)
     if not state then
         return
     end
-
     for _, connection in ipairs(state.connections) do
         connection:Disconnect()
     end
-
     containerStates[container] = nil
+
     local shelfState = shelfStates[state.shelf]
     if shelfState then
         shelfState.containers[container] = nil
@@ -285,27 +340,26 @@ local function UnregisterContainer(container)
     for _, item in ipairs(items) do
         RemoveItemTarget(item)
     end
-
     QueueItemsRefresh()
 end
 
-local function RegisterShelf(shelf)
+local function RegisterShelf(shelf, batch)
     if shelfStates[shelf] then
         return
     end
-
     shelfCounter += 1
     local state = {
         index = shelfCounter,
         containerCounter = 0,
         containers = {},
         connections = {},
+        scanned = 0,
     }
     shelfStates[shelf] = state
 
     table.insert(state.connections, shelf.ChildAdded:Connect(function(child)
         if IsItemsContainer(child) then
-            RegisterContainer(child, shelf)
+            RegisterContainer(child, shelf, false)
         end
     end))
     table.insert(state.connections, shelf.ChildRemoved:Connect(function(child)
@@ -315,13 +369,20 @@ local function RegisterShelf(shelf)
         end
     end))
 
-    -- Dung GetChildren o dung cap Items thay vi GetDescendants toan bo shelf.
     for _, child in ipairs(shelf:GetChildren()) do
+        if shelfStates[shelf] ~= state then
+            return
+        end
         if IsItemsContainer(child) then
-            RegisterContainer(child, shelf)
+            RegisterContainer(child, shelf, batch)
+        end
+        if batch then
+            state.scanned += 1
+            if state.scanned % SCAN_BATCH == 0 then
+                task.wait()
+            end
         end
     end
-
     QueueItemsRefresh()
 end
 
@@ -330,7 +391,6 @@ local function UnregisterShelf(shelf)
     if not state then
         return
     end
-
     shelfStates[shelf] = nil
     for _, connection in ipairs(state.connections) do
         connection:Disconnect()
@@ -343,17 +403,13 @@ local function UnregisterShelf(shelf)
     for _, container in ipairs(containers) do
         UnregisterContainer(container)
     end
-
     QueueItemsRefresh()
 end
 
 local function AddConstructionTarget(construction)
-    if not IsTeleportTarget(construction)
-        or constructionTargetLabels[construction]
-    then
+    if not IsTeleportTarget(construction) or constructionTargetLabels[construction] then
         return
     end
-
     local label = MakeUniqueLabel(construction.Name, usedConstructionLabels)
     constructionTargets[label] = construction
     constructionTargetLabels[construction] = label
@@ -365,17 +421,19 @@ local function RemoveConstructionTarget(construction)
     if not label then
         return
     end
-
     constructionTargetLabels[construction] = nil
     constructionTargets[label] = nil
     if selectedConstruction == construction then
         selectedConstruction = nil
     end
-
     QueueConstructionsRefresh()
 end
 
 local function RebuildItemsCache()
+    if itemsInitializing then
+        return 0
+    end
+    itemsInitializing = true
     local shelves = {}
     for shelf in pairs(shelfStates) do
         table.insert(shelves, shelf)
@@ -388,53 +446,66 @@ local function RebuildItemsCache()
     itemTargetLabels = {}
     itemTargetContainers = {}
     usedItemLabels = {}
+    itemSortedDirty = true
     shelfCounter = 0
 
     for _, shelf in ipairs(Floor:GetChildren()) do
         if shelf.Name == "Middle_ShelfFull" then
-            RegisterShelf(shelf)
+            RegisterShelf(shelf, false)
         end
     end
-
-    return RefreshItemsDropdown()
+    itemsInitializing = false
+    return RefreshItemsView()
 end
 
 local function RebuildConstructionsCache()
+    if constructionsInitializing then
+        return 0
+    end
+    constructionsInitializing = true
     constructionTargets = {}
     constructionTargetLabels = {}
     usedConstructionLabels = {}
+    constructionSortedDirty = true
 
     for _, construction in ipairs(Outdoors:GetChildren()) do
         AddConstructionTarget(construction)
     end
+    constructionsInitializing = false
+    return RefreshConstructionsView()
+end
 
-    return RefreshConstructionsDropdown()
+local function ChangeItemPage(delta)
+    itemPage += delta
+    local _, filteredCount, pageCount = RefreshItemsView()
+    Notify("Items", "Trang " .. itemPage .. "/" .. pageCount .. " | " .. filteredCount .. " ket qua")
+end
+
+local function ChangeConstructionPage(delta)
+    constructionPage += delta
+    local _, filteredCount, pageCount = RefreshConstructionsView()
+    Notify("Construction", "Trang " .. constructionPage .. "/" .. pageCount .. " | " .. filteredCount .. " ket qua")
 end
 
 local function GetTargetInfo(target)
     if not target or not target.Parent then
         return nil
     end
-
     if target:IsA("BasePart") then
         return target.Position, target.Size.Y / 2
     end
-
     if target:IsA("Model") then
         local ok, boundingCFrame, size = pcall(function()
             return target:GetBoundingBox()
         end)
-
         if ok and boundingCFrame and size and size.Magnitude > 0 then
             return boundingCFrame.Position, size.Y / 2
         end
     end
-
     local part = target:FindFirstChildWhichIsA("BasePart", true)
     if part then
         return part.Position, part.Size.Y / 2
     end
-
     return nil
 end
 
@@ -443,10 +514,8 @@ local function TeleportTo(target, targetType)
         Notify("Teleport", "Hay chon mot " .. targetType .. " hop le truoc.")
         return
     end
-
     local character = LocalPlayer.Character
     local rootPart = character and character:FindFirstChild("HumanoidRootPart")
-
     if not character or not rootPart then
         Notify("Teleport", "Khong tim thay nhan vat hoac HumanoidRootPart.")
         return
@@ -457,25 +526,21 @@ local function TeleportTo(target, targetType)
         Notify("Teleport", "Target khong co BasePart de xac dinh vi tri.")
         return
     end
-
     local destination = position + Vector3.new(0, (halfHeight or 0) + 4, 0)
-
     local ok, err = pcall(function()
         character:PivotTo(CFrame.new(destination))
         rootPart.AssemblyLinearVelocity = Vector3.zero
     end)
-
     if not ok then
         Notify("Teleport", "Khong the teleport: " .. tostring(err))
         return
     end
-
     Notify("Teleport thanh cong", targetType .. ": " .. target.Name)
 end
 
 MainTab:AddParagraph({
     Title = "Teleport",
-    Content = "Cache + ChildAdded/ChildRemoved. Left Ctrl de thu nho/mo UI.",
+    Content = "40 muc moi trang. Tim trong cache, dung ChildAdded/ChildRemoved. Left Ctrl de thu nho/mo UI.",
 })
 
 ItemsDropdown = MainTab:AddDropdown("ItemsDropdown", {
@@ -484,23 +549,48 @@ ItemsDropdown = MainTab:AddDropdown("ItemsDropdown", {
     Multi = false,
     Default = 1,
 })
-
 ItemsDropdown:OnChanged(function(value)
     selectedItem = itemTargets[value]
 end)
 
+local ItemsSearch = MainTab:AddInput("ItemsSearch", {
+    Title = "Search Cached Items",
+    Default = "",
+    Placeholder = "Pallet...",
+    Numeric = false,
+    Finished = false,
+})
+ItemsSearch:OnChanged(function(value)
+    itemQuery = tostring(value or "")
+    itemPage = 1
+    RefreshItemsView()
+end)
+
 MainTab:AddButton({
     Title = "Teleport To Items Selected",
-    Description = "Teleport toi item dang duoc chon",
     Callback = function()
         TeleportTo(selectedItem, "Item")
     end,
 })
-
+MainTab:AddButton({
+    Title = "Items Previous Page",
+    Callback = function()
+        ChangeItemPage(-1)
+    end,
+})
+MainTab:AddButton({
+    Title = "Items Next Page",
+    Callback = function()
+        ChangeItemPage(1)
+    end,
+})
 MainTab:AddButton({
     Title = "Refresh Items",
-    Description = "Rebuild cache o dung cap Middle_ShelfFull/Items",
     Callback = function()
+        if itemsInitializing then
+            Notify("Items", "Dang khoi tao cache.")
+            return
+        end
         local count = RebuildItemsCache()
         Notify("Items", "Da cache " .. count .. " item.")
     end,
@@ -512,73 +602,99 @@ ConstructionDropdown = MainTab:AddDropdown("ConstructionDropdown", {
     Multi = false,
     Default = 1,
 })
-
 ConstructionDropdown:OnChanged(function(value)
     selectedConstruction = constructionTargets[value]
 end)
 
+local ConstructionSearch = MainTab:AddInput("ConstructionSearch", {
+    Title = "Search Cached Construction",
+    Default = "",
+    Placeholder = "Construction...",
+    Numeric = false,
+    Finished = false,
+})
+ConstructionSearch:OnChanged(function(value)
+    constructionQuery = tostring(value or "")
+    constructionPage = 1
+    RefreshConstructionsView()
+end)
+
 MainTab:AddButton({
     Title = "Teleport To Construction Selected",
-    Description = "Teleport toi construction dang duoc chon",
     Callback = function()
         TeleportTo(selectedConstruction, "Construction")
     end,
 })
-
+MainTab:AddButton({
+    Title = "Construction Previous Page",
+    Callback = function()
+        ChangeConstructionPage(-1)
+    end,
+})
+MainTab:AddButton({
+    Title = "Construction Next Page",
+    Callback = function()
+        ChangeConstructionPage(1)
+    end,
+})
 MainTab:AddButton({
     Title = "Refresh Construction",
-    Description = "Rebuild cache construction trong Outdoors",
     Callback = function()
+        if constructionsInitializing then
+            Notify("Construction", "Dang khoi tao cache.")
+            return
+        end
         local count = RebuildConstructionsCache()
         Notify("Construction", "Da cache " .. count .. " construction.")
     end,
 })
 
--- Event o cap Floor/Outdoors, khong hook DescendantAdded tren Workspace.
 Floor.ChildAdded:Connect(function(child)
     if child.Name == "Middle_ShelfFull" then
-        RegisterShelf(child)
+        RegisterShelf(child, false)
     end
 end)
-
 Floor.ChildRemoved:Connect(function(child)
     if shelfStates[child] then
         UnregisterShelf(child)
     end
 end)
-
 Outdoors.ChildAdded:Connect(function(construction)
     AddConstructionTarget(construction)
 end)
-
 Outdoors.ChildRemoved:Connect(function(construction)
     RemoveConstructionTarget(construction)
 end)
 
--- Khoi tao cache mot lan; cac thay doi sau do di qua event.
-for _, shelf in ipairs(Floor:GetChildren()) do
-    if shelf.Name == "Middle_ShelfFull" then
-        RegisterShelf(shelf)
-    end
-end
-
-for _, construction in ipairs(Outdoors:GetChildren()) do
-    AddConstructionTarget(construction)
-end
-
-local itemCount = RefreshItemsDropdown()
-local constructionCount = RefreshConstructionsDropdown()
-
 Window:SelectTab(1)
 
--- Bo comment dong duoi neu muon UI tu thu nho ngay khi chay:
--- Window:Minimize()
+task.defer(function()
+    local scannedShelves = 0
+    for _, shelf in ipairs(Floor:GetChildren()) do
+        if shelf.Name == "Middle_ShelfFull" then
+            RegisterShelf(shelf, true)
+            scannedShelves += 1
+            if scannedShelves % SCAN_BATCH == 0 then
+                task.wait()
+            end
+        end
+    end
+    itemsInitializing = false
+    local itemCount = RefreshItemsView()
 
-Notify(
-    "Teleport Hub",
-    string.format(
-        "Da cache %d Items va %d Construction.",
-        itemCount,
-        constructionCount
+    local scannedConstructions = 0
+    for _, construction in ipairs(Outdoors:GetChildren()) do
+        AddConstructionTarget(construction)
+        scannedConstructions += 1
+        if scannedConstructions % SCAN_BATCH == 0 then
+            task.wait()
+        end
+    end
+    constructionsInitializing = false
+    local constructionCount = RefreshConstructionsView()
+
+    Notify(
+        "Teleport Hub",
+        string.format("Da cache %d Items va %d Construction.", itemCount, constructionCount)
     )
-)
+end)
