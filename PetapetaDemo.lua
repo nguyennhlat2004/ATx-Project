@@ -55,7 +55,7 @@ local initialized, initError = pcall(function()
 
     local Main = Window:AddTab({ Title = "Chapter 1", Icon = "home" })
     local Chapter2 = Window:AddTab({ Title = "Chapter 2", Icon = "book-open" })
-    local Farm = Window:AddTab({ Title = "Farm", Icon = "wheat" })
+    local Farm = Window:AddTab({ Title = "Farm", Icon = "coins" })
     local alive = true
     local itemFolder
     local itemFolderConnections = {}
@@ -345,7 +345,8 @@ local initialized, initError = pcall(function()
     local farmEnabled = false
     local farmGeneration = 0
     local farmFlying = false
-    local farmFloorY
+    local farmMap
+    local farmVisited = setmetatable({}, { __mode = "k" })
     local farmAttempts = setmetatable({}, { __mode = "k" })
     local instantEnabled = false
     local instantPrompts = {}
@@ -586,7 +587,7 @@ local initialized, initError = pcall(function()
         return cf.Position + cf.LookVector * side * 3, cf.Position
     end
 
-    teleportTo = function(target, verticalOffset, absoluteY)
+    teleportTo = function(target, verticalOffset, absoluteY, travelSpeed, landingTime)
         if flyActive then
             error("Đang bay tới mục tiêu khác.")
         end
@@ -631,7 +632,7 @@ local initialized, initError = pcall(function()
             length = length + (waypoint.point - previous).Magnitude
             previous = waypoint.point
         end
-        local duration = math.clamp(length / 450, 0.12, 3)
+        local duration = math.clamp(length / (travelSpeed or 450), 0.12, 3)
         flyActive = true
         flySerial = flySerial + 1
         local serial = flySerial
@@ -664,7 +665,7 @@ local initialized, initError = pcall(function()
                 local from = root.Position
                 local segment = (waypoint.point - from).Magnitude
                 local segmentTime = math.max(0.01, duration * segment / math.max(length, 1))
-                if waypointIndex == #waypoints then segmentTime = math.max(segmentTime, 0.4) end
+                if waypointIndex == #waypoints then segmentTime = math.max(segmentTime, landingTime or 0.4) end
                 local elapsed = 0
                 while elapsed < segmentTime do
                     if not alive or serial ~= flySerial or not root.Parent or Players.LocalPlayer.Character ~= character or (humanoid and humanoid.Health <= 0) then
@@ -1599,12 +1600,7 @@ local initialized, initError = pcall(function()
             end
             farmEnabled = value
             farmGeneration = farmGeneration + 1
-            if value then
-                local character = Players.LocalPlayer.Character
-                local root = character and character:FindFirstChild("HumanoidRootPart")
-                farmFloorY = root and root.Position.Y or nil
-                farmAttempts = setmetatable({}, { __mode = "k" })
-            else
+            if not value then
                 if farmFlying then flySerial = flySerial + 1 end
                 for prompt in pairs(farmHolds) do releaseHold(prompt, "farm") end
             end
@@ -1632,11 +1628,12 @@ local initialized, initError = pcall(function()
         local seenZeni = {}
         local function addJob(category, object, prompt)
             if not prompt or not prompt.Parent or not prompt.Enabled then return end
-            if farmAttempts[object] and os.clock() - farmAttempts[object] < 20 then return end
+            if farmVisited[object] then return end
+            local attempt = farmAttempts[object]
+            if attempt and (attempt.count >= 3 or os.clock() - attempt.time < 1.5) then return end
             local position = promptPosition(prompt)
             if not position then return end
-            local floorRank = farmFloorY and math.abs(position.Y - farmFloorY) > 15 and 1 or 0
-            table.insert(jobs, { category = category, object = object, prompt = prompt, floor = floorRank, distance = (position - root.Position).Magnitude })
+            table.insert(jobs, { category = category, object = object, prompt = prompt, distance = (position - root.Position).Magnitude })
         end
         if itemFolder then
             for _, item in ipairs(itemFolder:GetChildren()) do
@@ -1651,11 +1648,13 @@ local initialized, initError = pcall(function()
                 if farmZeniObject(object) and not seenZeni[object] then
                     local parent = object.Parent
                     local inside = false
+                    local openedDrawer = false
                     while parent and parent ~= mapFolder do
+                        if parent.Name:match("^tana[123]$") and farmVisited[parent] then openedDrawer = true end
                         if parent.Name == "Shelf" or parent.Name == "Zabuton" or parent.Name == "Chabudai" then inside = true break end
                         parent = parent.Parent
                     end
-                    if not inside then addJob(1, object, farmZeniPrompt(object)) end
+                    if not inside or openedDrawer then addJob(1, object, farmZeniPrompt(object)) end
                 elseif object.Name == "Shelf" then
                     for index = 1, 3 do
                         local drawer = object:FindFirstChild("tana" .. index)
@@ -1672,14 +1671,10 @@ local initialized, initError = pcall(function()
                     end
                 elseif object.Name == "Zabuton" then
                     addJob(3, object, farmPromptIn(object, "slidePrompt"))
-                elseif object.Name == "Chabudai" then
-                    local point = object:FindFirstChild("InteractPoint")
-                    addJob(4, object, point and farmPromptIn(point, "slidePrompt"))
                 end
             end
         end
         table.sort(jobs, function(a, b)
-            if a.floor ~= b.floor then return a.floor < b.floor end
             if a.category ~= b.category then return a.category < b.category end
             return a.distance < b.distance
         end)
@@ -1694,7 +1689,7 @@ local initialized, initError = pcall(function()
             if flyActive then return false end
             local target = position + Vector3.new(0, math.min(2, prompt.MaxActivationDistance * 0.4), 0)
             farmFlying = true
-            local ok = pcall(teleportTo, target, nil, target.Y)
+            local ok = pcall(teleportTo, target, nil, target.Y, 1200, 0.15)
             farmFlying = false
             if not ok then return false end
         end
@@ -1993,29 +1988,25 @@ local initialized, initError = pcall(function()
                 guarded(function()
                     local generation = farmGeneration
                     local _, root = characterRoot()
-                    if not farmFloorY then farmFloorY = root.Position.Y end
                     refreshPaths()
+                    if mapFolder and farmMap ~= mapFolder then
+                        farmMap = mapFolder
+                        farmVisited = setmetatable({}, { __mode = "k" })
+                        farmAttempts = setmetatable({}, { __mode = "k" })
+                    end
                     local jobs = farmJobs(root)
                     local job = jobs[1]
                     if not job then return end
-                    farmAttempts[job.object] = os.clock()
+                    local previous = farmAttempts[job.object]
+                    farmAttempts[job.object] = { count = previous and previous.count + 1 or 1, time = os.clock() }
                     if not farmGoAndFire(job.prompt, generation) then return end
-                    if job.category == 2 then
-                        task.wait(0.5)
-                        if not alive or not farmEnabled or generation ~= farmGeneration or not job.object.Parent then return end
-                        for _, item in ipairs(job.object:GetDescendants()) do
-                            if not alive or not farmEnabled or generation ~= farmGeneration then break end
-                            if farmZeniObject(item) then
-                                local prompt = farmZeniPrompt(item)
-                                if prompt then farmGoAndFire(prompt, generation) end
-                            end
-                        end
-                    else
-                        task.wait(0.35)
+                    if job.category == 2 or job.category == 3 then
+                        farmVisited[job.object] = true
                     end
+                    task.wait(0.4)
                 end)
             end
-            task.wait(0.4)
+            task.wait(0.2)
         end
     end)
     task.spawn(function()
