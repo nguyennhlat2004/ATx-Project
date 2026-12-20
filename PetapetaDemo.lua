@@ -1178,90 +1178,51 @@ local initialized, initError = pcall(function()
     end
 
     local SafeSection = Main:AddSection("Safe · Level 2–3")
-    local manualSafeCode = ""
-    local safeBusy = false
-    SafeSection:AddInput("SafeCodeDemo", {
-        Title = "Mã Safe (A–L)",
-        Description = "Để trống để đọc Hint Paper",
-        Default = "",
-        Placeholder = "Ví dụ: ABC",
-        Numeric = false,
-        Finished = false,
-        Callback = runCallback(function(value)
-            manualSafeCode = type(value) == "string" and value or ""
-        end)
-    })
-    local function parseSafeCode(text)
-        if type(text) ~= "string" then return nil end
-        local code = text:upper():gsub("<[^>]->", ""):gsub("[%s,;:%-]", "")
-        if not code:match("^[A-L][A-L][A-L]$") then return nil end
-        return { code:byte(1) - 64, code:byte(2) - 64, code:byte(3) - 64 }
+    local function safeUIVisible()
+        local player = Players.LocalPlayer
+        local playerGui = player and player:FindFirstChildOfClass("PlayerGui")
+        local gameUI = playerGui and playerGui:FindFirstChild("GameUI")
+        local safeUI = gameUI and gameUI:FindFirstChild("SafeUI")
+        if not safeUI or not safeUI:IsA("GuiObject") then return false end
+        local current = safeUI
+        while current and current ~= playerGui do
+            if current:IsA("GuiObject") and not current.Visible then return false end
+            if current:IsA("LayerCollector") and not current.Enabled then return false end
+            current = current.Parent
+        end
+        return current == playerGui
     end
-    local function trySafeDemo()
+    local function openSafeUI()
+        if safeUIVisible() then return end
         if type(fireproximityprompt) ~= "function" then
             notify("Executor không hỗ trợ fireproximityprompt.")
             return
         end
         refreshPaths()
-        local character, root = characterRoot()
-        local safe = nearest(mapSafes, root)
-        if not safe then return end
-        local code
-        if manualSafeCode:match("%S") then
-            code = parseSafeCode(manualSafeCode)
-        else
-            local paper = closestHint(root)
-            local label = paper and hintLabel(paper)
-            code = label and parseSafeCode(label.Text)
-        end
-        if not code then
-            notify("Mã phải gồm đúng 3 chữ từ A đến L.", 6)
-            return
-        end
-        local remote = game:GetService("ReplicatedStorage"):FindFirstChild("MemoTextColorUpdateEvent")
-        if not remote or not remote:IsA("RemoteEvent") then return end
-        local point = safe:FindFirstChild("InteractPoint")
-        local focus = point and point:FindFirstChild("focus")
-        local position = focus and focus:IsA("ProximityPrompt") and promptPosition(focus)
-        if not focus or not focus.Enabled or not position or (position - root.Position).Magnitude > focus.MaxActivationDistance then
-            notify("Đến gần prompt mở khóa Safe rồi thử lại.", 6)
-            return
-        end
-        fireproximityprompt(focus)
-        task.wait(0.35)
-        if not alive or not safe.Parent or Players.LocalPlayer.Character ~= character then return end
-        local currentPosition = focus.Parent and promptPosition(focus)
-        if not currentPosition or not root.Parent or (currentPosition - root.Position).Magnitude > focus.MaxActivationDistance then return end
-        remote:FireServer(code)
-        local unlocked = safe:FindFirstChild("Unlocked")
-        local deadline = os.clock() + 2
-        while alive and safe.Parent and os.clock() < deadline do
-            if unlocked and unlocked:IsA("BoolValue") and unlocked.Value then
-                local handlePoint = safe:FindFirstChild("HandleInteractPoint")
-                local handle = handlePoint and handlePoint:FindFirstChild("handle")
-                local handlePosition = handle and handle:IsA("ProximityPrompt") and promptPosition(handle)
-                if handle and handle.Enabled and handlePosition and root.Parent and (handlePosition - root.Position).Magnitude <= handle.MaxActivationDistance then
-                    fireproximityprompt(handle)
+        local _, root = characterRoot()
+        local bestPrompt, bestDistance, bestLimit
+        for safe in pairs(mapSafes) do
+            local point = safe.Parent and safe:FindFirstChild("InteractPoint")
+            local focus = point and point:FindFirstChild("focus")
+            if focus and focus:IsA("ProximityPrompt") and focus.Enabled then
+                local position = promptPosition(focus)
+                if position then
+                    local distance = (position - root.Position).Magnitude
+                    if distance <= focus.MaxActivationDistance and (not bestDistance or distance < bestDistance) then
+                        bestPrompt, bestDistance = focus, distance
+                    elseif not bestPrompt and (not bestLimit or distance < bestLimit.distance) then
+                        bestLimit = { distance = distance, limit = focus.MaxActivationDistance }
+                    end
                 end
-                notify("Safe đã báo mở khóa.", 6)
-                return
             end
-            task.wait(0.1)
         end
-        if alive and safe.Parent then notify("Đã gửi mã thử; Safe chưa xác nhận mở khóa.", 7) end
+        if bestPrompt then
+            fireproximityprompt(bestPrompt)
+        elseif bestLimit then
+            notify(string.format("Prompt Safe: cách %.1f studs, tầm %.1f studs.", bestLimit.distance, bestLimit.limit), 6)
+        end
     end
-    SafeSection:AddButton({
-        Title = "Auto Open Safe (Thử nghiệm)",
-        Callback = runCallback(function()
-            if safeBusy then return end
-            safeBusy = true
-            task.spawn(function()
-                local ok, err = pcall(trySafeDemo)
-                safeBusy = false
-                if not ok then guarded(function() error(err) end) end
-            end)
-        end)
-    })
+    SafeSection:AddButton({ Title = "Mở giao diện Safe", Callback = runCallback(openSafeUI) })
 
     local Level4Teleport = Main:AddSection("Teleport · Level 4")
 
