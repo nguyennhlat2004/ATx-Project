@@ -455,7 +455,7 @@ local initialized, initError = pcall(function()
             dollMovePrompts[object] = true
         elseif (object:IsA("Model") or object:IsA("BasePart")) and object.Name == "HintPaper" then
             mapPapers[object] = true
-        elseif object:IsA("Model") and object.Name == "TelevisionW" then
+        elseif object:IsA("Model") and (object.Name == "TelevisionW" or object.Name == "TelevisionN") then
             televisions[object] = true
         elseif object.Name == "Paper" and object.Parent and object.Parent.Name == "DollHouseGimic" then
             dollRoomPapers[object] = true
@@ -1318,7 +1318,7 @@ local initialized, initError = pcall(function()
             end
         end
         for _, object in ipairs(Workspace:GetDescendants()) do
-            if object.Name == "TelevisionW" and object:IsA("Model") and object.Parent then
+            if (object.Name == "TelevisionW" or object.Name == "TelevisionN") and object:IsA("Model") and object.Parent then
                 pcall(readTV, object)
             end
         end
@@ -1408,7 +1408,33 @@ local initialized, initError = pcall(function()
         if ok and alive and ropeActive then startFarmHover() end
         return ok and alive and ropeActive
     end
-    local function tryRopeStorage()
+    -- Shared traversal for Notify and the Rope fallback. Re-scan after each visit so
+    -- televisions which stream in while moving can also be found.
+    local function visitTelevisions(onArrival)
+        local visited = {}
+        local count = 0
+        while alive and ropeActive and count < 80 do
+            local server = Workspace:FindFirstChild("Server")
+            if not server or not server.Parent then break end
+            local targets = {}
+            for _, tv in ipairs(server:GetDescendants()) do
+                if tv:IsA("Model") and (tv.Name == "TelevisionN" or tv.Name == "TelevisionW") and not visited[tv] then
+                    targets[tv] = true
+                end
+            end
+            local _, root = characterRoot()
+            local tv = nearest(targets, root)
+            if not tv then break end
+            visited[tv] = true
+            count = count + 1
+            if ropeTravel(tv) then
+                task.wait(2)
+                if not alive or not ropeActive then return end
+                onArrival()
+            end
+        end
+    end
+    local function waitForFarmFlight()
         if flyActive and farmFlying then
             flySerial = flySerial + 1
             local deadline = os.clock() + 3
@@ -1416,8 +1442,12 @@ local initialized, initError = pcall(function()
         end
         if flyActive then
             notify("Đang di chuyển; hãy thử lại sau.", 6)
-            return
+            return false
         end
+        return alive and ropeActive
+    end
+    local function tryRopeStorage()
+        if not waitForFarmFlight() then return end
         local remote = game:GetService("ReplicatedStorage"):FindFirstChild("PlayerStage5GimmickDialCodeEvent")
         if not remote or not remote:IsA("RemoteEvent") then
             notify("Không thể sử dụng remote mở tủ Rope.", 7)
@@ -1463,25 +1493,7 @@ local initialized, initError = pcall(function()
         end
         rememberCodes()
         if testCodes() then return end
-        local server = Workspace:FindFirstChild("Server")
-        local visitedTVs = {}
-        local visits = 0
-        while alive and ropeActive and server and server.Parent and visits < 80 do
-            local tvs = {}
-            for _, tv in ipairs(server:GetDescendants()) do
-                if tv:IsA("Model") and tv.Name == "TelevisionW" and not visitedTVs[tv] then tvs[tv] = true end
-            end
-            local _, currentRoot = characterRoot()
-            local tv = nearest(tvs, currentRoot)
-            if not tv then break end
-            visitedTVs[tv] = true
-            visits = visits + 1
-            if ropeTravel(tv) then
-                task.wait(2)
-                if not alive or not ropeActive then return end
-                rememberCodes()
-            end
-        end
+        visitTelevisions(rememberCodes)
         if not alive or not ropeActive or not shelf.Parent then return end
         if not ropeTravel(shelf) then
             notify("Không thể quay lại tủ Rope để thử mã.", 7)
@@ -1507,20 +1519,50 @@ local initialized, initError = pcall(function()
         end)
     })
 
+    local function showTVCodes(codes)
+        if #codes == 0 then
+            notify("Code: chưa có", 8)
+            return
+        end
+        table.sort(codes)
+        for i = 1, #codes, 6 do
+            local group = {}
+            for j = i, math.min(i + 5, #codes) do table.insert(group, '- "' .. codes[j] .. '"') end
+            notify(table.concat(group, "\n"), 25)
+        end
+    end
     Level5Teleport:AddButton({
         Title = "Notify TV Code",
         Callback = runCallback(function()
+            if ropeActive then return end
             refreshPaths()
             local codes = getTVCodes()
-            if #codes == 0 then
-                notify("Code: chưa có", 8)
-            else
-                for i = 1, #codes, 6 do
-                    local group = {}
-                    for j = i, math.min(i + 5, #codes) do table.insert(group, '- "' .. codes[j] .. '"') end
-                    notify(table.concat(group, "\n"), 25)
-                end
+            if #codes > 0 then
+                showTVCodes(codes)
+                return
             end
+            ropeActive = true
+            farmGeneration = farmGeneration + 1
+            stopFarmHover()
+            task.spawn(function()
+                local ok, err = pcall(function()
+                    if not waitForFarmFlight() then return end
+                    local found = {}
+                    local function rememberCodes()
+                        for _, code in ipairs(getTVCodes()) do found[code] = true end
+                    end
+                    rememberCodes()
+                    visitTelevisions(rememberCodes)
+                    if not alive or not ropeActive then return end
+                    rememberCodes()
+                    local collected = {}
+                    for code in pairs(found) do table.insert(collected, code) end
+                    showTVCodes(collected)
+                end)
+                ropeActive = false
+                stopFarmHover()
+                if not ok and alive then notify("Lỗi tìm TV: " .. tostring(err), 7) end
+            end)
         end)
     })
 
