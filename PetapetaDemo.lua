@@ -1662,14 +1662,14 @@ local initialized, initError = pcall(function()
     local function farmJobs(root)
         local jobs = {}
         local seenZeni = {}
-        local function addJob(category, object, prompt)
+        local function addJob(category, object, prompt, fromDrawer)
             if not prompt or not prompt.Parent or not prompt.Enabled then return end
             if category ~= 1 and (farmVisited[object] or farmBlocked[object]) then return end
             local attempt = farmAttempts[object]
             if attempt and os.clock() - attempt.time < (category == 1 and 1.25 or 2) then return end
             local position = promptPosition(prompt)
             if not position then return end
-            table.insert(jobs, { category = category, object = object, prompt = prompt, distance = (position - root.Position).Magnitude })
+            table.insert(jobs, { category = category, object = object, prompt = prompt, fromDrawer = fromDrawer, distance = (position - root.Position).Magnitude })
         end
         if itemFolder then
             for _, item in ipairs(itemFolder:GetChildren()) do
@@ -1685,12 +1685,14 @@ local initialized, initError = pcall(function()
                     local parent = object.Parent
                     local inside = false
                     local openedContainer = false
+                    local fromDrawer = false
                     while parent and parent ~= mapFolder do
+                        if parent.Name:match("^tana[123]$") and parent.Parent and parent.Parent.Name == "Shelf" then fromDrawer = true end
                         if (parent.Name:match("^tana[123]$") or parent.Name == "Zabuton") and (farmVisited[parent] or farmBlocked[parent]) then openedContainer = true end
                         if parent.Name == "Shelf" or parent.Name == "Zabuton" or parent.Name == "Chabudai" then inside = true break end
                         parent = parent.Parent
                     end
-                    if not inside or openedContainer then addJob(1, object, farmZeniPrompt(object)) end
+                    if not inside or openedContainer then addJob(1, object, farmZeniPrompt(object), fromDrawer) end
                 elseif object.Name == "Shelf" then
                     for index = 1, 3 do
                         local drawer = object:FindFirstChild("tana" .. index)
@@ -1712,7 +1714,7 @@ local initialized, initError = pcall(function()
         end)
         return jobs
     end
-    local function farmGoAndFire(prompt, generation, drawer)
+    local function farmGoAndFire(prompt, generation, drawer, readyInRange)
         if not alive or not farmEnabled or generation ~= farmGeneration or not prompt.Parent or not prompt.Enabled then return false end
         if drawer and not farmHasZeni(drawer) then return false end
         local position = promptPosition(prompt)
@@ -1745,11 +1747,12 @@ local initialized, initError = pcall(function()
         local _, root = characterRoot()
         local currentPosition = promptPosition(prompt)
         if not currentPosition then return false end
-        if (currentPosition - root.Position).Magnitude > math.min(2.5, prompt.MaxActivationDistance * 0.75) then
+        local alreadyReady = readyInRange and not drawer and (currentPosition - root.Position).Magnitude <= prompt.MaxActivationDistance
+        if not alreadyReady and (currentPosition - root.Position).Magnitude > math.min(2.5, prompt.MaxActivationDistance * 0.75) then
             local target = currentPosition + Vector3.new(0, math.min(2, prompt.MaxActivationDistance * 0.4), 0)
             if not flyTo(target) then return false end
         end
-        task.wait(1)
+        if not alreadyReady then task.wait(1) end
         if not alive or not farmEnabled or generation ~= farmGeneration or not prompt.Parent or not prompt.Enabled then return false end
         if drawer and not farmHasZeni(drawer) then return false end
         local _, currentRoot = characterRoot()
@@ -2120,9 +2123,9 @@ local initialized, initError = pcall(function()
                     worked = true
                     farmAttempts[job.object] = { time = os.clock() }
                     if job.category == 1 then
-                        if farmGoAndFire(job.prompt, generation) then
+                        if farmGoAndFire(job.prompt, generation, nil, job.fromDrawer) then
                             farmAttempts[job.object] = nil
-                            task.wait(1.25)
+                            task.wait(job.fromDrawer and 1 or 1.25)
                         end
                     else
                         farmOpenContainer(job, generation)
