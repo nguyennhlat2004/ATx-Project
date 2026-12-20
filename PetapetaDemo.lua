@@ -588,7 +588,7 @@ local initialized, initError = pcall(function()
         return cf.Position + cf.LookVector * side * 3, cf.Position
     end
 
-    teleportTo = function(target, verticalOffset, absoluteY, travelSpeed, landingTime)
+    teleportTo = function(target, verticalOffset, absoluteY, travelSpeed, landingTime, direct)
         if flyActive then
             error("Đang bay tới mục tiêu khác.")
         end
@@ -606,7 +606,7 @@ local initialized, initError = pcall(function()
         local path = finish - start
         local pathLengthSquared = path:Dot(path)
         local candidates = {}
-        if pathLengthSquared > 1 then
+        if pathLengthSquared > 1 and not direct then
             for door in pairs(mapDoors) do
                 if door.Parent then
                     local point = doorPoint(door, start)
@@ -1686,11 +1686,11 @@ local initialized, initError = pcall(function()
         local position = promptPosition(prompt)
         if not position or prompt.MaxActivationDistance <= 0 then return false end
         local _, root = characterRoot()
-        if (position - root.Position).Magnitude > prompt.MaxActivationDistance then
+        if (position - root.Position).Magnitude > math.min(2.5, prompt.MaxActivationDistance * 0.75) then
             if flyActive then return false end
             local target = position + Vector3.new(0, math.min(2, prompt.MaxActivationDistance * 0.4), 0)
             farmFlying = true
-            local ok = pcall(teleportTo, target, nil, target.Y, 1200, 0.15)
+            local ok = pcall(teleportTo, target, nil, target.Y, 1200, 0.15, true)
             farmFlying = false
             if not ok then return false end
         end
@@ -1706,23 +1706,6 @@ local initialized, initError = pcall(function()
         return ok
     end
 
-    local function farmStillPresent(item)
-        return item and item.Parent and item:IsDescendantOf(Workspace)
-    end
-    local function farmCollectZeni(item, generation)
-        for _ = 1, 3 do
-            if not alive or not farmEnabled or generation ~= farmGeneration then return false end
-            if not farmStillPresent(item) then return true end
-            local prompt = farmZeniPrompt(item)
-            if prompt then farmGoAndFire(prompt, generation) end
-            local deadline = os.clock() + 1.2
-            while alive and farmEnabled and generation == farmGeneration and os.clock() < deadline do
-                if not farmStillPresent(item) then return true end
-                task.wait(0.12)
-            end
-        end
-        return not farmStillPresent(item)
-    end
     local function farmSnapshotParts(object)
         local parts = {}
         if object:IsA("BasePart") then parts[object] = object.CFrame end
@@ -1766,15 +1749,9 @@ local initialized, initError = pcall(function()
         local beforeZeni = farmZeniSet()
         if not farmGoAndFire(prompt, generation) then return end
         farmBlocked[object] = true
-        local confirmed = false
-        local deadline = os.clock() + 1.8
-        while alive and farmEnabled and generation == farmGeneration and object.Parent and os.clock() < deadline do
-            if not prompt.Parent or not prompt.Enabled or prompt.ActionText ~= originalAction or farmPartsChanged(parts) or farmNewNearbyZeni(beforeZeni, position) then
-                confirmed = true
-            end
-            task.wait(0.15)
-        end
+        task.wait(1)
         if not alive or not farmEnabled or generation ~= farmGeneration then return end
+        local confirmed = not prompt.Parent or not prompt.Enabled or prompt.ActionText ~= originalAction or farmPartsChanged(parts) or farmNewNearbyZeni(beforeZeni, position)
         if confirmed then
             local hasZeni = farmNewNearbyZeni(beforeZeni, position)
             if object.Parent then
@@ -2066,6 +2043,7 @@ local initialized, initError = pcall(function()
     end)
     task.spawn(function()
         while alive do
+            local worked = false
             if farmEnabled and not flyActive then
                 guarded(function()
                     local generation = farmGeneration
@@ -2080,19 +2058,19 @@ local initialized, initError = pcall(function()
                     local jobs = farmJobs(root)
                     local job = jobs[1]
                     if not job then return end
+                    worked = true
                     farmAttempts[job.object] = { time = os.clock() }
                     if job.category == 1 then
-                        if farmCollectZeni(job.object, generation) then
-                            farmAttempts[job.object] = nil
-                        else
-                            farmAttempts[job.object] = { time = os.clock() }
+                        if farmGoAndFire(job.prompt, generation) then
+                            farmVisited[job.object] = "attempted"
+                            task.wait(0.5)
                         end
                     else
                         farmOpenContainer(job, generation)
                     end
                 end)
             end
-            task.wait(0.2)
+            task.wait(worked and 0 or 0.25)
         end
     end)
     task.spawn(function()
