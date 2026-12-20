@@ -74,11 +74,12 @@ local initialized, initError = pcall(function()
     local collectKnown = {}
     local syncCollectTargets
     local collectLastFired = setmetatable({}, { __mode = "k" })
+    local lastKeyEquip = 0
     local collectDefaults = { "Key", "Ofuda Box", "DollBlue", "DollRed", "DollWhite", "DollYellow", "DollBlackHead", "Lighter", "Dish" }
     for _, name in ipairs(collectDefaults) do collectKnown[name] = true end
     local function collectName(object)
         local name = object.Name
-        if name:match("^OfudaBox%d+$") then return "Ofuda Box" end
+        if name == "OfudaBox" or name:match("^OfudaBox%d+$") then return "Ofuda Box" end
         return name
     end
     local fixDollHead = false
@@ -167,7 +168,7 @@ local initialized, initError = pcall(function()
     end
 
     local function addBox(object)
-        if object.Name:match("^OfudaBox%d+$") then
+        if object.Name == "OfudaBox" or object.Name:match("^OfudaBox%d+$") then
             boxes[object] = true
         end
     end
@@ -1825,6 +1826,18 @@ local initialized, initError = pcall(function()
                                 pcall(function()
                                     local position = prompt.Parent and promptPosition(prompt)
                                     if prompt.Enabled and position and (position - root.Position).Magnitude <= prompt.MaxActivationDistance then
+                                        if collectName(item) == "Ofuda Box" then
+                                            local key = character:FindFirstChild("Key")
+                                            if not key or not key:IsA("Tool") then
+                                                local backpack = player:FindFirstChildOfClass("Backpack")
+                                                key = backpack and backpack:FindFirstChild("Key")
+                                                if key and key:IsA("Tool") and os.clock() - lastKeyEquip >= 0.5 then
+                                                    lastKeyEquip = os.clock()
+                                                    humanoid:EquipTool(key)
+                                                end
+                                                return
+                                            end
+                                        end
                                         if originalHolds[prompt] == nil then originalHolds[prompt] = prompt.HoldDuration end
                                         if prompt.HoldDuration ~= 0 then prompt.HoldDuration = 0 end
                                         if not collectLastFired[prompt] or os.clock() - collectLastFired[prompt] >= 0.5 then
