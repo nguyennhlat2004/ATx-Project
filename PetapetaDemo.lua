@@ -79,7 +79,7 @@ local initialized, initError = pcall(function()
     local syncCollectTargets
     local collectLastFired = setmetatable({}, { __mode = "k" })
     local lastKeyEquip = 0
-    local collectDefaults = { "Key", "Ofuda Box", "Zeni", "DollBlue", "DollRed", "DollWhite", "DollYellow", "DollBlackHead", "Lighter", "Dish" }
+    local collectDefaults = { "Key", "Ofuda Box", "Zeni", "DollBlue", "DollRed", "DollWhite", "DollYellow", "DollBlackHead", "Lighter", "Dish", "Shiruwan", "Tyawan" }
     for _, name in ipairs(collectDefaults) do collectKnown[name] = true end
     local function collectName(object)
         local name = object.Name
@@ -337,7 +337,7 @@ local initialized, initError = pcall(function()
     local espEntries = {}
     local espPlayerEnabled = false
     local espSelection = {}
-    local espValues = { "Key", "Ofuda Box", "Hint Paper", "Safe", "Doll", "Dish", "Lighter", "Rope", "Mop", "Zeni", "Petapeta", "Tủ trốn", "Hộp Level 8", "Hộp dự đoán Kid" }
+    local espValues = { "Key", "Ofuda Box", "Hint Paper", "Safe", "Doll", "Dish", "Lighter", "Rope", "Mop", "Zeni", "Shiruwan", "Tyawan", "Petapeta", "Tủ trốn", "Hộp Level 8", "Hộp dự đoán Kid" }
     local function normalizeEspName(name)
         if dollNames[name] then return "Doll" end
         for _, title in pairs(dollNames) do
