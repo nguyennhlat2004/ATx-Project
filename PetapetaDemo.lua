@@ -1948,6 +1948,19 @@ local initialized, initError = pcall(function()
     local function farmJobs(root)
         local jobs = {}
         local seenZeni = {}
+        -- Sample enemy locations once per planning pass. Distance to the
+        -- nearest enemy matters when more than one enemy is present.
+        local enemyPositions = {}
+        for enemy in pairs(enemies) do
+            if enemy.Parent then
+                pcall(function()
+                    local part = enemy:FindFirstChild("HumanoidRootPart", true) or enemy.PrimaryPart or enemy:FindFirstChildWhichIsA("BasePart", true)
+                    if part and part:IsA("BasePart") and part.Parent then
+                        table.insert(enemyPositions, part.Position)
+                    end
+                end)
+            end
+        end
         local function addJob(category, object, prompt, fromDrawer)
             if not prompt or not prompt.Parent or not prompt.Enabled then return end
             if category ~= 1 and (farmVisited[object] or farmBlocked[object]) then return end
@@ -1955,7 +1968,12 @@ local initialized, initError = pcall(function()
             if attempt and os.clock() - attempt.time < (category == 1 and 1.25 or 2) then return end
             local position = promptPosition(prompt)
             if not position then return end
-            table.insert(jobs, { category = category, object = object, prompt = prompt, fromDrawer = fromDrawer, distance = (position - root.Position).Magnitude })
+            local enemyDistance
+            for _, enemyPosition in ipairs(enemyPositions) do
+                local distance = (position - enemyPosition).Magnitude
+                if not enemyDistance or distance < enemyDistance then enemyDistance = distance end
+            end
+            table.insert(jobs, { category = category, object = object, prompt = prompt, fromDrawer = fromDrawer, distance = (position - root.Position).Magnitude, enemyDistance = enemyDistance })
         end
         if itemFolder then
             for _, item in ipairs(itemFolder:GetChildren()) do
@@ -2008,6 +2026,9 @@ local initialized, initError = pcall(function()
         end
         table.sort(jobs, function(a, b)
             if a.category ~= b.category then return a.category < b.category end
+            if a.enemyDistance and b.enemyDistance and a.enemyDistance ~= b.enemyDistance then
+                return a.enemyDistance > b.enemyDistance
+            end
             return a.distance < b.distance
         end)
         return jobs
