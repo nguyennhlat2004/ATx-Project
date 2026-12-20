@@ -2039,7 +2039,7 @@ local initialized, initError = pcall(function()
             if enemy.Parent then
                 local ok, near = pcall(function()
                     local part = enemy:FindFirstChild("HumanoidRootPart", true) or enemy.PrimaryPart or enemy:FindFirstChildWhichIsA("BasePart", true)
-                    return part and part:IsA("BasePart") and part.Parent and (part.Position - position).Magnitude < 150
+                    return part and part:IsA("BasePart") and part.Parent and (part.Position - position).Magnitude < 15
                 end)
                 if ok and near then return true end
             end
@@ -2083,14 +2083,14 @@ local initialized, initError = pcall(function()
             local position = currentTarget()
             if not position or prompt.MaxActivationDistance <= 0 then return false end
             if farmEnemyNear(position) then
-                local highPoint = position + Vector3.new(0, 100, 0)
+                local highPoint = position + Vector3.new(0, 75, 0)
                 local _, root = characterRoot()
                 if (root.Position - highPoint).Magnitude > 1 then
                     if not flyTo(highPoint, false) then return false end
                 elseif not hoverConnection then
                     startFarmHover()
                 end
-                -- Stay above the Zeni until every observed enemy is >=150 studs
+                -- Stay above the Zeni until every observed enemy is >=15 studs
                 -- from the target, or this farm operation is cancelled.
                 while valid() do
                     if flyActive and not farmFlying then return false end
@@ -2098,7 +2098,7 @@ local initialized, initError = pcall(function()
                     if not latest then return false end
                     if not farmEnemyNear(latest) then break end
                     local _, hoveringRoot = characterRoot()
-                    local desired = latest + Vector3.new(0, 100, 0)
+                    local desired = latest + Vector3.new(0, 75, 0)
                     if (hoveringRoot.Position - desired).Magnitude > 2 then
                         if not flyTo(desired, false) then return false end
                     end
