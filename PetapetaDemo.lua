@@ -55,6 +55,7 @@ local initialized, initError = pcall(function()
 
     local Main = Window:AddTab({ Title = "Chapter 1", Icon = "home" })
     local Chapter2 = Window:AddTab({ Title = "Chapter 2", Icon = "book-open" })
+    local Farm = Window:AddTab({ Title = "Farm", Icon = "wheat" })
     local alive = true
     local itemFolder
     local itemFolderConnections = {}
@@ -70,6 +71,7 @@ local initialized, initError = pcall(function()
     }
     local originalHolds = {}
     local instantHolds = {}
+    local farmHolds = {}
     local holdStates = {}
     local autoCollect = false
     local collectSelection = {}
@@ -77,11 +79,12 @@ local initialized, initError = pcall(function()
     local syncCollectTargets
     local collectLastFired = setmetatable({}, { __mode = "k" })
     local lastKeyEquip = 0
-    local collectDefaults = { "Key", "Ofuda Box", "DollBlue", "DollRed", "DollWhite", "DollYellow", "DollBlackHead", "Lighter", "Dish" }
+    local collectDefaults = { "Key", "Ofuda Box", "Zeni", "DollBlue", "DollRed", "DollWhite", "DollYellow", "DollBlackHead", "Lighter", "Dish" }
     for _, name in ipairs(collectDefaults) do collectKnown[name] = true end
     local function collectName(object)
         local name = object.Name
         if name == "OfudaBox" or name:match("^OfudaBox%d+$") then return "Ofuda Box" end
+        if name:match("^Zeni_%d+$") then return "Zeni" end
         return name
     end
     local fixDollHead = false
@@ -182,16 +185,16 @@ local initialized, initError = pcall(function()
             holdStates[prompt] = state
         end
         state[owner] = true
-        if owner == "aura" then originalHolds[prompt] = true else instantHolds[prompt] = true end
+        if owner == "aura" then originalHolds[prompt] = true elseif owner == "instant" then instantHolds[prompt] = true else farmHolds[prompt] = true end
         if prompt.HoldDuration ~= 0 then prompt.HoldDuration = 0 end
     end
 
     local function releaseHold(prompt, owner)
-        if owner == "aura" then originalHolds[prompt] = nil else instantHolds[prompt] = nil end
+        if owner == "aura" then originalHolds[prompt] = nil elseif owner == "instant" then instantHolds[prompt] = nil else farmHolds[prompt] = nil end
         local state = holdStates[prompt]
         if not state then return end
         state[owner] = nil
-        if not state.aura and not state.instant then
+        if not state.aura and not state.instant and not state.farm then
             pcall(function()
                 if prompt.Parent and prompt.HoldDuration == 0 then prompt.HoldDuration = state.original end
             end)
@@ -334,11 +337,16 @@ local initialized, initError = pcall(function()
     local espEntries = {}
     local espPlayerEnabled = false
     local espSelection = {}
-    local espValues = { "Key", "Ofuda Box", "Hint Paper", "Safe", "Doll Blue", "Doll Red", "Doll White", "Doll Yellow", "Doll Black Head", "Dish", "Lighter", "Rope", "Mop", "Petapeta", "Tủ trốn" }
+    local espValues = { "Key", "Ofuda Box", "Hint Paper", "Safe", "Doll Blue", "Doll Red", "Doll White", "Doll Yellow", "Doll Black Head", "Dish", "Lighter", "Rope", "Mop", "Zeni", "Petapeta", "Tủ trốn" }
     local espAllowed = {}
     for _, name in ipairs(espValues) do espAllowed[name] = true end
     local syncEspTargets
     local featureConnections = {}
+    local farmEnabled = false
+    local farmGeneration = 0
+    local farmFlying = false
+    local farmFloorY
+    local farmAttempts = setmetatable({}, { __mode = "k" })
     local instantEnabled = false
     local instantPrompts = {}
     local instantConnections = {}
@@ -1578,6 +1586,130 @@ local initialized, initError = pcall(function()
         end)
     })
 
+    local FarmSection = Farm:AddSection("Zeni")
+    local farmToggle
+    farmToggle = FarmSection:AddToggle("FarmZeni", {
+        Title = "Farm Zeni (OP)",
+        Default = false,
+        Callback = runCallback(function(value)
+            if value and type(fireproximityprompt) ~= "function" then
+                notify("Executor không hỗ trợ fireproximityprompt.")
+                if farmToggle then farmToggle:SetValue(false) end
+                return
+            end
+            farmEnabled = value
+            farmGeneration = farmGeneration + 1
+            if value then
+                local character = Players.LocalPlayer.Character
+                local root = character and character:FindFirstChild("HumanoidRootPart")
+                farmFloorY = root and root.Position.Y or nil
+                farmAttempts = setmetatable({}, { __mode = "k" })
+            else
+                if farmFlying then flySerial = flySerial + 1 end
+                for prompt in pairs(farmHolds) do releaseHold(prompt, "farm") end
+            end
+        end)
+    })
+
+    local function farmPromptIn(object, named)
+        if not object then return nil end
+        for _, prompt in ipairs(object:GetDescendants()) do
+            if prompt:IsA("ProximityPrompt") and prompt.Enabled and (not named or prompt.Name == named) then
+                return prompt
+            end
+        end
+        return nil
+    end
+    local function farmZeniObject(object)
+        return (object:IsA("Model") or object:IsA("BasePart") or object:IsA("Tool")) and object.Name:match("^Zeni_%d+$") ~= nil
+    end
+    local function farmZeniPrompt(object)
+        local point = object:FindFirstChild("InteractPoint", true)
+        return point and farmPromptIn(point) or nil
+    end
+    local function farmJobs(root)
+        local jobs = {}
+        local seenZeni = {}
+        local function addJob(category, object, prompt)
+            if not prompt or not prompt.Parent or not prompt.Enabled then return end
+            if farmAttempts[object] and os.clock() - farmAttempts[object] < 20 then return end
+            local position = promptPosition(prompt)
+            if not position then return end
+            local floorRank = farmFloorY and math.abs(position.Y - farmFloorY) > 15 and 1 or 0
+            table.insert(jobs, { category = category, object = object, prompt = prompt, floor = floorRank, distance = (position - root.Position).Magnitude })
+        end
+        if itemFolder then
+            for _, item in ipairs(itemFolder:GetChildren()) do
+                if farmZeniObject(item) then
+                    seenZeni[item] = true
+                    addJob(1, item, farmZeniPrompt(item))
+                end
+            end
+        end
+        if mapFolder then
+            for _, object in ipairs(mapFolder:GetDescendants()) do
+                if farmZeniObject(object) and not seenZeni[object] then
+                    local parent = object.Parent
+                    local inside = false
+                    while parent and parent ~= mapFolder do
+                        if parent.Name == "Shelf" or parent.Name == "Zabuton" or parent.Name == "Chabudai" then inside = true break end
+                        parent = parent.Parent
+                    end
+                    if not inside then addJob(1, object, farmZeniPrompt(object)) end
+                elseif object.Name == "Shelf" then
+                    for index = 1, 3 do
+                        local drawer = object:FindFirstChild("tana" .. index)
+                        if drawer then
+                            local zeni
+                            for _, child in ipairs(drawer:GetDescendants()) do
+                                if farmZeniObject(child) then zeni = child break end
+                            end
+                            if zeni then
+                                local point = drawer:FindFirstChild("InteractPoint")
+                                addJob(2, drawer, point and farmPromptIn(point, "slidePrompt"))
+                            end
+                        end
+                    end
+                elseif object.Name == "Zabuton" then
+                    addJob(3, object, farmPromptIn(object, "slidePrompt"))
+                elseif object.Name == "Chabudai" then
+                    local point = object:FindFirstChild("InteractPoint")
+                    addJob(4, object, point and farmPromptIn(point, "slidePrompt"))
+                end
+            end
+        end
+        table.sort(jobs, function(a, b)
+            if a.floor ~= b.floor then return a.floor < b.floor end
+            if a.category ~= b.category then return a.category < b.category end
+            return a.distance < b.distance
+        end)
+        return jobs
+    end
+    local function farmGoAndFire(prompt, generation)
+        if not alive or not farmEnabled or generation ~= farmGeneration or not prompt.Parent or not prompt.Enabled then return false end
+        local position = promptPosition(prompt)
+        if not position or prompt.MaxActivationDistance <= 0 then return false end
+        local _, root = characterRoot()
+        if (position - root.Position).Magnitude > prompt.MaxActivationDistance then
+            if flyActive then return false end
+            local target = position + Vector3.new(0, math.min(2, prompt.MaxActivationDistance * 0.4), 0)
+            farmFlying = true
+            local ok = pcall(teleportTo, target, nil, target.Y)
+            farmFlying = false
+            if not ok then return false end
+        end
+        if not alive or not farmEnabled or generation ~= farmGeneration or not prompt.Parent or not prompt.Enabled then return false end
+        local _, currentRoot = characterRoot()
+        local currentPosition = promptPosition(prompt)
+        if not currentPosition or (currentPosition - currentRoot.Position).Magnitude > prompt.MaxActivationDistance then return false end
+        local ok = pcall(function()
+            acquireHold(prompt, "farm")
+            fireproximityprompt(prompt)
+        end)
+        releaseHold(prompt, "farm")
+        return ok
+    end
+
     local configPath = "PetapetaDemo_Config.json"
     local configIds = { "EspTargets", "EspPlayers", "NightVision", "InstantInteraction", "Noclip", "TPWalk", "TPWalkSpeed", "TeleportDoll", "CollectTargets", "CollectAuraEnabled", "FixDollHead", "DeleteDoor", "NotifyPetapeta" }
     local configAvailable = type(isfile) == "function" and type(readfile) == "function" and type(writefile) == "function"
@@ -1634,6 +1766,7 @@ local initialized, initError = pcall(function()
                             local count = 0
                             for name, enabled in pairs(value) do
                                 if enabled == true and type(name) == "string" and #name > 0 and #name <= 120 and count < 100 then
+                                    if name:match("^Zeni_%d+$") then name = "Zeni" end
                                     filtered[name] = true
                                     count = count + 1
                                     if not espAllowed[name] then
@@ -1657,6 +1790,7 @@ local initialized, initError = pcall(function()
                             local count = 0
                             for name, enabled in pairs(value) do
                                 if type(name) == "string" and name ~= "Rope" and #name > 0 and #name <= 120 and enabled == true and count < 100 then
+                                    if name:match("^Zeni_%d+$") then name = "Zeni" end
                                     filtered[name] = true
                                     count = count + 1
                                     if not collectKnown[name] then collectKnown[name] = true valuesChanged = true end
@@ -1765,6 +1899,9 @@ local initialized, initError = pcall(function()
         env.PetapetaCleanup = function()
             saveConfig()
             alive = false
+            farmEnabled = false
+            farmGeneration = farmGeneration + 1
+            for prompt in pairs(farmHolds) do releaseHold(prompt, "farm") end
             noclip = false
             if not flyActive then restoreNoclip() end
             deleteDoors = false
@@ -1848,6 +1985,37 @@ local initialized, initError = pcall(function()
         while alive do
             guarded(refreshPaths)
             task.wait(2)
+        end
+    end)
+    task.spawn(function()
+        while alive do
+            if farmEnabled and not flyActive then
+                guarded(function()
+                    local generation = farmGeneration
+                    local _, root = characterRoot()
+                    if not farmFloorY then farmFloorY = root.Position.Y end
+                    refreshPaths()
+                    local jobs = farmJobs(root)
+                    local job = jobs[1]
+                    if not job then return end
+                    farmAttempts[job.object] = os.clock()
+                    if not farmGoAndFire(job.prompt, generation) then return end
+                    if job.category == 2 then
+                        task.wait(0.5)
+                        if not alive or not farmEnabled or generation ~= farmGeneration or not job.object.Parent then return end
+                        for _, item in ipairs(job.object:GetDescendants()) do
+                            if not alive or not farmEnabled or generation ~= farmGeneration then break end
+                            if farmZeniObject(item) then
+                                local prompt = farmZeniPrompt(item)
+                                if prompt then farmGoAndFire(prompt, generation) end
+                            end
+                        end
+                    else
+                        task.wait(0.35)
+                    end
+                end)
+            end
+            task.wait(0.4)
         end
     end)
     task.spawn(function()
