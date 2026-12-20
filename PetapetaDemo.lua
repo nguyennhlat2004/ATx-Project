@@ -337,7 +337,15 @@ local initialized, initError = pcall(function()
     local espEntries = {}
     local espPlayerEnabled = false
     local espSelection = {}
-    local espValues = { "Key", "Ofuda Box", "Hint Paper", "Safe", "Doll Blue", "Doll Red", "Doll White", "Doll Yellow", "Doll Black Head", "Dish", "Lighter", "Rope", "Mop", "Zeni", "Petapeta", "Tủ trốn" }
+    local espValues = { "Key", "Ofuda Box", "Hint Paper", "Safe", "Doll", "Dish", "Lighter", "Rope", "Mop", "Zeni", "Petapeta", "Tủ trốn" }
+    local function normalizeEspName(name)
+        if dollNames[name] then return "Doll" end
+        for _, title in pairs(dollNames) do
+            if title == name then return "Doll" end
+        end
+        if name:match("^Zeni_%d+$") then return "Zeni" end
+        return name
+    end
     local espAllowed = {}
     for _, name in ipairs(espValues) do espAllowed[name] = true end
     local syncEspTargets
@@ -865,7 +873,7 @@ local initialized, initError = pcall(function()
             end
         end
         for doll, title in pairs(dolls) do
-            if espSelection[title] then wanted[doll] = { "Dolls", title, Color3.fromRGB(0, 255, 100) } end
+            if espSelection["Doll"] then wanted[doll] = { "Dolls", title, Color3.fromRGB(0, 255, 100) } end
         end
         if itemFolder then
             for _, item in ipairs(itemFolder:GetChildren()) do
@@ -972,7 +980,7 @@ local initialized, initError = pcall(function()
         if itemFolder then
             for _, item in ipairs(itemFolder:GetChildren()) do
                 if item:IsA("Model") or item:IsA("BasePart") or item:IsA("Tool") then
-                    local name = dollNames[item.Name] or collectName(item)
+                    local name = normalizeEspName(collectName(item))
                     if name ~= "" and #name <= 120 and not espAllowed[name] then
                         espAllowed[name] = true
                         table.insert(espValues, name)
@@ -1211,38 +1219,11 @@ local initialized, initError = pcall(function()
 
     local Level4Teleport = Main:AddSection("Teleport · Level 4")
 
-    local selectedDoll = "Doll Blue"
-    local dollTargets = {
-        ["Doll Blue"] = "DollBlue",
-        ["Doll Red"] = "DollRed",
-        ["Doll White"] = "DollWhite",
-        ["Doll Yellow"] = "DollYellow",
-        ["Doll Black Head"] = "DollBlackHead"
-    }
-    Level4Teleport:AddDropdown("TeleportDoll", {
-        Title = "Chọn Doll",
-        Values = { "Doll Blue", "Doll Red", "Doll White", "Doll Yellow", "Doll Black Head" },
-        Multi = false,
-        Default = 1,
-        Callback = runCallback(function(value)
-            if dollTargets[value] then selectedDoll = value end
-        end)
-    })
+    local teleportAllDolls
     Level4Teleport:AddButton({
         Title = "Teleport To Doll",
-        Callback = runCallback(function()
-            refreshPaths()
-            local _, root = characterRoot()
-            local available = {}
-            for doll in pairs(dolls) do
-                if doll.Parent and doll.Name == dollTargets[selectedDoll] then
-                    available[doll] = true
-                end
-            end
-            local doll = nearest(available, root)
-            if not doll then error("Không tìm thấy " .. selectedDoll .. " trong SpawnedItems.") end
-            teleportTo(doll, nil, 38)
-        end)
+        Description = "Bay tới và thử nhặt tất cả Doll",
+        Callback = runCallback(function() teleportAllDolls() end)
     })
 
     Level4Teleport:AddButton({
@@ -1412,8 +1393,7 @@ local initialized, initError = pcall(function()
     -- televisions which stream in while moving can also be found.
     local function visitTelevisions(onArrival)
         local visited = {}
-        local count = 0
-        while alive and ropeActive and count < 80 do
+        while alive and ropeActive do
             local server = Workspace:FindFirstChild("Server")
             if not server or not server.Parent then break end
             local targets = {}
@@ -1426,13 +1406,16 @@ local initialized, initError = pcall(function()
             local tv = nearest(targets, root)
             if not tv then break end
             visited[tv] = true
-            count = count + 1
             if ropeTravel(tv) then
                 task.wait(2)
-                if not alive or not ropeActive then return end
+                if not alive or not ropeActive then return false end
                 onArrival()
+            elseif tv.Parent then
+                notify("Không thể bay đến TV để tìm mã.", 7)
+                return false
             end
         end
+        return alive and ropeActive
     end
     local function waitForFarmFlight()
         if flyActive and farmFlying then
@@ -1445,6 +1428,71 @@ local initialized, initError = pcall(function()
             return false
         end
         return alive and ropeActive
+    end
+    teleportAllDolls = function()
+        if ropeActive then return end
+        if type(fireproximityprompt) ~= "function" then
+            notify("Executor không hỗ trợ fireproximityprompt.", 7)
+            return
+        end
+        ropeActive = true
+        farmGeneration = farmGeneration + 1
+        stopFarmHover()
+        task.spawn(function()
+            local ok, err = pcall(function()
+                if not waitForFarmFlight() then return end
+                refreshPaths()
+                local visited = {}
+                while alive and ropeActive do
+                    local candidates = {}
+                    for doll in pairs(dolls) do
+                        if doll.Parent and not visited[doll] then candidates[doll] = true end
+                    end
+                    local _, root = characterRoot()
+                    local doll = nearest(candidates, root)
+                    if not doll then break end
+                    visited[doll] = true
+                    local point = doll:FindFirstChild("InteractPoint", true)
+                    local prompt = point and point:FindFirstChild("ItemInteractP", true)
+                    if not prompt or not prompt:IsA("ProximityPrompt") then
+                        for _, descendant in ipairs(doll:GetDescendants()) do
+                            if descendant:IsA("ProximityPrompt") and descendant.Name == "ItemInteractP" then
+                                prompt = descendant
+                                break
+                            end
+                        end
+                    end
+                    if prompt and prompt:IsA("ProximityPrompt") and prompt.Enabled and prompt.Parent then
+                        local position = promptPosition(prompt)
+                        if position and prompt.MaxActivationDistance > 0 then
+                            stopFarmHover()
+                            local destination = position + Vector3.new(0, math.min(1, prompt.MaxActivationDistance * 0.3), 0)
+                            local flown = pcall(teleportTo, destination, nil, destination.Y, 1200, 0.15, true)
+                            if not flown then error("Không thể bay tới Doll.") end
+                            if not alive or not ropeActive then return end
+                            startFarmHover()
+                            task.wait(0.5)
+                            for _ = 1, 2 do
+                                if not alive or not ropeActive or not doll.Parent or not prompt.Parent or not prompt.Enabled then break end
+                                local _, currentRoot = characterRoot()
+                                local currentPosition = promptPosition(prompt)
+                                if not currentPosition or (currentPosition - currentRoot.Position).Magnitude > prompt.MaxActivationDistance then break end
+                                local fired, fireError = pcall(function()
+                                    acquireHold(prompt, "farm")
+                                    fireproximityprompt(prompt)
+                                end)
+                                releaseHold(prompt, "farm")
+                                if not fired then error(fireError) end
+                                task.wait(0.5)
+                            end
+                        end
+                    end
+                end
+            end)
+            ropeActive = false
+            stopFarmHover()
+            if not ok and alive then notify("Lỗi TP nhặt Doll: " .. tostring(err), 7) end
+        end)
     end
     local function tryRopeStorage()
         if not waitForFarmFlight() then return end
@@ -1493,13 +1541,16 @@ local initialized, initError = pcall(function()
         end
         rememberCodes()
         if testCodes() then return end
-        visitTelevisions(rememberCodes)
+        if not visitTelevisions(rememberCodes) then return end
         if not alive or not ropeActive or not shelf.Parent then return end
         if not ropeTravel(shelf) then
             notify("Không thể quay lại tủ Rope để thử mã.", 7)
             return
         end
         rememberCodes()
+        -- Retry earlier candidates at the shelf too: the first remote calls may
+        -- have been sent from too far away to open it.
+        table.clear(attempted)
         if testCodes() then return end
         if alive and ropeActive then notify("Không mở được tủ Rope bằng các mã đã đọc.", 8) end
     end
@@ -1552,7 +1603,7 @@ local initialized, initError = pcall(function()
                         for _, code in ipairs(getTVCodes()) do found[code] = true end
                     end
                     rememberCodes()
-                    visitTelevisions(rememberCodes)
+                    if not visitTelevisions(rememberCodes) then return end
                     if not alive or not ropeActive then return end
                     rememberCodes()
                     local collected = {}
@@ -2045,7 +2096,7 @@ local initialized, initError = pcall(function()
     end
 
     local configPath = "PetapetaDemo_Config.json"
-    local configIds = { "EspTargets", "EspPlayers", "NightVision", "InstantInteraction", "Noclip", "TPWalk", "TPWalkSpeed", "TeleportDoll", "CollectTargets", "CollectAuraEnabled", "FixDollHead", "DeleteDoor", "NotifyPetapeta" }
+    local configIds = { "EspTargets", "EspPlayers", "NightVision", "InstantInteraction", "Noclip", "TPWalk", "TPWalkSpeed", "CollectTargets", "CollectAuraEnabled", "FixDollHead", "DeleteDoor", "NotifyPetapeta" }
     local configAvailable = type(isfile) == "function" and type(readfile) == "function" and type(writefile) == "function"
     local configReady = false
     local configDirty = false
@@ -2083,7 +2134,7 @@ local initialized, initError = pcall(function()
                         for _, name in ipairs({ "Key", "Ofuda Box", "Hint Paper", "Safe" }) do old[name] = true end
                     end
                     if config.values.EspDolls == true then
-                        for _, name in pairs(dollNames) do old[name] = true end
+                        old["Doll"] = true
                     end
                     if config.values.EspEnemy == true then old["Petapeta"] = true end
                     if config.values.EspHide == true then old["Tủ trốn"] = true end
@@ -2100,7 +2151,7 @@ local initialized, initError = pcall(function()
                             local count = 0
                             for name, enabled in pairs(value) do
                                 if enabled == true and type(name) == "string" and #name > 0 and #name <= 120 and count < 100 then
-                                    if name:match("^Zeni_%d+$") then name = "Zeni" end
+                                    name = normalizeEspName(name)
                                     filtered[name] = true
                                     count = count + 1
                                     if not espAllowed[name] then
@@ -2141,8 +2192,6 @@ local initialized, initError = pcall(function()
                         end
                     elseif id == "TPWalkSpeed" then
                         valid = type(value) == "number" and value == value and value >= 16 and value <= 200
-                    elseif id == "TeleportDoll" then
-                        valid = type(value) == "string" and dollTargets[value] ~= nil
                     else
                         valid = type(value) == "boolean"
                     end
