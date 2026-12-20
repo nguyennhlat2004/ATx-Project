@@ -1588,6 +1588,33 @@ local initialized, initError = pcall(function()
         end)
     })
 
+    local farmShelfParts = setmetatable({}, { __mode = "k" })
+    local farmShelfConnections = {}
+    local function farmDisableShelfPart(part)
+        if not part:IsA("BasePart") then return end
+        if farmShelfParts[part] == nil then farmShelfParts[part] = part.CanCollide end
+        if part.CanCollide then part.CanCollide = false end
+    end
+    local function farmDisableShelf(shelf)
+        if not shelf or farmShelfConnections[shelf] then return end
+        farmShelfConnections[shelf] = shelf.DescendantAdded:Connect(function(part)
+            guarded(function()
+                if alive and farmEnabled then farmDisableShelfPart(part) end
+            end)
+        end)
+        if shelf:IsA("BasePart") then farmDisableShelfPart(shelf) end
+        for _, part in ipairs(shelf:GetDescendants()) do farmDisableShelfPart(part) end
+    end
+    local function farmRestoreShelves()
+        for shelf, connection in pairs(farmShelfConnections) do
+            connection:Disconnect()
+            farmShelfConnections[shelf] = nil
+        end
+        for part, original in pairs(farmShelfParts) do
+            pcall(function() if part.Parent then part.CanCollide = original end end)
+            farmShelfParts[part] = nil
+        end
+    end
     local FarmSection = Farm:AddSection("Zeni")
     local farmToggle
     farmToggle = FarmSection:AddToggle("FarmZeni", {
@@ -1603,6 +1630,7 @@ local initialized, initError = pcall(function()
             farmGeneration = farmGeneration + 1
             if not value then
                 if farmFlying then flySerial = flySerial + 1 end
+                farmRestoreShelves()
                 for prompt in pairs(farmHolds) do releaseHold(prompt, "farm") end
             end
         end)
@@ -1624,14 +1652,21 @@ local initialized, initError = pcall(function()
         local point = object:FindFirstChild("InteractPoint", true)
         return point and farmPromptIn(point) or nil
     end
+    local function farmHasZeni(object)
+        if not object or not object.Parent then return false end
+        for _, child in ipairs(object:GetDescendants()) do
+            if farmZeniObject(child) then return true end
+        end
+        return false
+    end
     local function farmJobs(root)
         local jobs = {}
         local seenZeni = {}
         local function addJob(category, object, prompt)
             if not prompt or not prompt.Parent or not prompt.Enabled then return end
-            if farmVisited[object] or farmBlocked[object] then return end
+            if category ~= 1 and (farmVisited[object] or farmBlocked[object]) then return end
             local attempt = farmAttempts[object]
-            if attempt and os.clock() - attempt.time < (category == 1 and 4 or 2) then return end
+            if attempt and os.clock() - attempt.time < (category == 1 and 1.25 or 2) then return end
             local position = promptPosition(prompt)
             if not position then return end
             table.insert(jobs, { category = category, object = object, prompt = prompt, distance = (position - root.Position).Magnitude })
@@ -1660,11 +1695,7 @@ local initialized, initError = pcall(function()
                     for index = 1, 3 do
                         local drawer = object:FindFirstChild("tana" .. index)
                         if drawer then
-                            local zeni
-                            for _, child in ipairs(drawer:GetDescendants()) do
-                                if farmZeniObject(child) then zeni = child break end
-                            end
-                            if zeni then
+                            if farmHasZeni(drawer) then
                                 local point = drawer:FindFirstChild("InteractPoint")
                                 addJob(2, drawer, point and farmPromptIn(point, "slidePrompt"))
                             end
@@ -1681,23 +1712,49 @@ local initialized, initError = pcall(function()
         end)
         return jobs
     end
-    local function farmGoAndFire(prompt, generation)
+    local function farmGoAndFire(prompt, generation, drawer)
         if not alive or not farmEnabled or generation ~= farmGeneration or not prompt.Parent or not prompt.Enabled then return false end
+        if drawer and not farmHasZeni(drawer) then return false end
         local position = promptPosition(prompt)
         if not position or prompt.MaxActivationDistance <= 0 then return false end
-        local _, root = characterRoot()
-        if (position - root.Position).Magnitude > math.min(2.5, prompt.MaxActivationDistance * 0.75) then
+        local function flyTo(target)
             if flyActive then return false end
-            local target = position + Vector3.new(0, math.min(2, prompt.MaxActivationDistance * 0.4), 0)
             farmFlying = true
             local ok = pcall(teleportTo, target, nil, target.Y, 1200, 0.15, true)
             farmFlying = false
-            if not ok then return false end
+            return ok and alive and farmEnabled and generation == farmGeneration
+        end
+        if drawer then
+            local shelf = drawer.Parent
+            while shelf and shelf.Name ~= "Shelf" do shelf = shelf.Parent end
+            if shelf then farmDisableShelf(shelf) end
+            local center
+            if drawer:IsA("Model") then
+                local ok, cf = pcall(function() return drawer:GetBoundingBox() end)
+                if ok and cf then center = cf.Position end
+            end
+            if not center then
+                local cf = findPosition(drawer)
+                center = cf and cf.Position
+            end
+            if not center then return false end
+            local _, root = characterRoot()
+            if (center - root.Position).Magnitude > 0.15 and not flyTo(center) then return false end
         end
         if not alive or not farmEnabled or generation ~= farmGeneration or not prompt.Parent or not prompt.Enabled then return false end
-        local _, currentRoot = characterRoot()
+        local _, root = characterRoot()
         local currentPosition = promptPosition(prompt)
-        if not currentPosition or (currentPosition - currentRoot.Position).Magnitude > prompt.MaxActivationDistance then return false end
+        if not currentPosition then return false end
+        if (currentPosition - root.Position).Magnitude > math.min(2.5, prompt.MaxActivationDistance * 0.75) then
+            local target = currentPosition + Vector3.new(0, math.min(2, prompt.MaxActivationDistance * 0.4), 0)
+            if not flyTo(target) then return false end
+        end
+        task.wait(1)
+        if not alive or not farmEnabled or generation ~= farmGeneration or not prompt.Parent or not prompt.Enabled then return false end
+        if drawer and not farmHasZeni(drawer) then return false end
+        local _, currentRoot = characterRoot()
+        local latestPosition = promptPosition(prompt)
+        if not latestPosition or (latestPosition - currentRoot.Position).Magnitude > prompt.MaxActivationDistance then return false end
         local ok = pcall(function()
             acquireHold(prompt, "farm")
             fireproximityprompt(prompt)
@@ -1747,7 +1804,7 @@ local initialized, initError = pcall(function()
         local originalAction = prompt.ActionText
         local position = promptPosition(prompt)
         local beforeZeni = farmZeniSet()
-        if not farmGoAndFire(prompt, generation) then return end
+        if not farmGoAndFire(prompt, generation, job.category == 2 and object or nil) then return end
         farmBlocked[object] = true
         task.wait(1)
         if not alive or not farmEnabled or generation ~= farmGeneration then return end
@@ -1955,6 +2012,7 @@ local initialized, initError = pcall(function()
             alive = false
             farmEnabled = false
             farmGeneration = farmGeneration + 1
+            farmRestoreShelves()
             for prompt in pairs(farmHolds) do releaseHold(prompt, "farm") end
             noclip = false
             if not flyActive then restoreNoclip() end
@@ -2050,6 +2108,7 @@ local initialized, initError = pcall(function()
                     local _, root = characterRoot()
                     refreshPaths()
                     if mapFolder and farmMap ~= mapFolder then
+                        farmRestoreShelves()
                         farmMap = mapFolder
                         farmVisited = setmetatable({}, { __mode = "k" })
                         farmBlocked = setmetatable({}, { __mode = "k" })
@@ -2062,8 +2121,8 @@ local initialized, initError = pcall(function()
                     farmAttempts[job.object] = { time = os.clock() }
                     if job.category == 1 then
                         if farmGoAndFire(job.prompt, generation) then
-                            farmVisited[job.object] = "attempted"
-                            task.wait(0.5)
+                            farmAttempts[job.object] = nil
+                            task.wait(1.25)
                         end
                     else
                         farmOpenContainer(job, generation)
