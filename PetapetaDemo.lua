@@ -628,7 +628,7 @@ local initialized, initError = pcall(function()
         return cf.Position + cf.LookVector * side * 3, cf.Position
     end
 
-    teleportTo = function(target, verticalOffset, absoluteY, travelSpeed, landingTime, direct)
+    teleportTo = function(target, verticalOffset, absoluteY, travelSpeed, landingTime, direct, cancelWhen)
         if flyActive then
             error("Đang bay tới mục tiêu khác.")
         end
@@ -713,6 +713,7 @@ local initialized, initError = pcall(function()
                         error("PETAPETA_CHARACTER_UNAVAILABLE", 0)
                     end
                     local delta = RunService.Heartbeat:Wait()
+                    if cancelWhen and cancelWhen() then error("PETAPETA_FARM_INTERRUPTED", 0) end
                     elapsed = elapsed + delta
                     local progress = math.min(elapsed / segmentTime, 1)
                     if waypointIndex == #waypoints then progress = 1 - (1 - progress) ^ 2 end
@@ -2033,60 +2034,137 @@ local initialized, initError = pcall(function()
         end)
         return jobs
     end
+    local function farmEnemyNear(position)
+        for enemy in pairs(enemies) do
+            if enemy.Parent then
+                local ok, near = pcall(function()
+                    local part = enemy:FindFirstChild("HumanoidRootPart", true) or enemy.PrimaryPart or enemy:FindFirstChildWhichIsA("BasePart", true)
+                    return part and part:IsA("BasePart") and part.Parent and (part.Position - position).Magnitude < 150
+                end)
+                if ok and near then return true end
+            end
+        end
+        return false
+    end
     local function farmGoAndFire(prompt, generation, drawer, readyInRange)
-        if not alive or not farmEnabled or generation ~= farmGeneration or not prompt.Parent or not prompt.Enabled then return false end
-        if drawer and not farmHasZeni(drawer) then return false end
-        local position = promptPosition(prompt)
-        if not position or prompt.MaxActivationDistance <= 0 then return false end
-        local function flyTo(target)
-            if flyActive then return false end
+        if not alive or not farmEnabled or ropeActive or generation ~= farmGeneration or not prompt.Parent or not prompt.Enabled then return false end
+        local character = Players.LocalPlayer.Character
+        local humanoid = character and character:FindFirstChildWhichIsA("Humanoid")
+        local initialRoot = character and character:FindFirstChild("HumanoidRootPart")
+        if not humanoid or humanoid.Health <= 0 or not initialRoot then return false end
+        local function valid()
+            return alive and farmEnabled and not ropeActive and generation == farmGeneration
+                and Players.LocalPlayer.Character == character and humanoid.Parent and humanoid.Health > 0 and initialRoot.Parent
+                and prompt.Parent and prompt.Enabled and (not drawer or farmHasZeni(drawer))
+        end
+        local lastEnemyRefresh = -math.huge
+        local function currentTarget()
+            if not valid() then return nil end
+            if os.clock() - lastEnemyRefresh >= 0.25 then
+                refreshPaths()
+                lastEnemyRefresh = os.clock()
+            end
+            return promptPosition(prompt)
+        end
+        local function unsafe()
+            local pos = currentTarget()
+            return not pos or farmEnemyNear(pos)
+        end
+        local function flyTo(target, abortIfUnsafe)
+            if flyActive or not valid() then return false end
             stopFarmHover()
             farmFlying = true
-            local ok = pcall(teleportTo, target, nil, target.Y, 1200, 0.15, true)
+            local ok = pcall(teleportTo, target, nil, target.Y, 1200, 0.15, true, abortIfUnsafe and unsafe or nil)
             farmFlying = false
-            if ok and alive and farmEnabled and not ropeActive and generation == farmGeneration then startFarmHover() end
-            return ok and alive and farmEnabled and not ropeActive and generation == farmGeneration
+            if ok and valid() then startFarmHover() end
+            return ok and valid()
         end
-        if drawer then
-            local shelf = drawer.Parent
-            while shelf and shelf.Name ~= "Shelf" do shelf = shelf.Parent end
-            if shelf then farmDisableShelf(shelf) end
-            local center
-            if drawer:IsA("Model") then
-                local ok, cf = pcall(function() return drawer:GetBoundingBox() end)
-                if ok and cf then center = cf.Position end
+        while valid() do
+            local position = currentTarget()
+            if not position or prompt.MaxActivationDistance <= 0 then return false end
+            if farmEnemyNear(position) then
+                local highPoint = position + Vector3.new(0, 100, 0)
+                local _, root = characterRoot()
+                if (root.Position - highPoint).Magnitude > 1 then
+                    if not flyTo(highPoint, false) then return false end
+                elseif not hoverConnection then
+                    startFarmHover()
+                end
+                -- Stay above the Zeni until every observed enemy is >=150 studs
+                -- from the target, or this farm operation is cancelled.
+                while valid() do
+                    if flyActive and not farmFlying then return false end
+                    local latest = currentTarget()
+                    if not latest then return false end
+                    if not farmEnemyNear(latest) then break end
+                    local _, hoveringRoot = characterRoot()
+                    local desired = latest + Vector3.new(0, 100, 0)
+                    if (hoveringRoot.Position - desired).Magnitude > 2 then
+                        if not flyTo(desired, false) then return false end
+                    end
+                    task.wait(0.25)
+                end
+            else
+                local interrupted = false
+                if drawer then
+                    local shelf = drawer.Parent
+                    while shelf and shelf.Name ~= "Shelf" do shelf = shelf.Parent end
+                    if shelf then farmDisableShelf(shelf) end
+                    local center
+                    if drawer:IsA("Model") then
+                        local ok, cf = pcall(function() return drawer:GetBoundingBox() end)
+                        if ok and cf then center = cf.Position end
+                    end
+                    if not center then
+                        local cf = findPosition(drawer)
+                        center = cf and cf.Position
+                    end
+                    if not center then return false end
+                    local _, root = characterRoot()
+                    if (center - root.Position).Magnitude > 0.15 and not flyTo(center, true) then interrupted = true end
+                end
+                if not valid() then return false end
+                local _, root = characterRoot()
+                local currentPosition = currentTarget()
+                if not currentPosition then return false end
+                if farmEnemyNear(currentPosition) then interrupted = true end
+                local alreadyReady = readyInRange and not drawer and (currentPosition - root.Position).Magnitude <= prompt.MaxActivationDistance
+                if not interrupted and not alreadyReady and (currentPosition - root.Position).Magnitude > math.min(2.5, prompt.MaxActivationDistance * 0.75) then
+                    local target = currentPosition + Vector3.new(0, math.min(2, prompt.MaxActivationDistance * 0.4), 0)
+                    if not flyTo(target, true) then interrupted = true end
+                end
+                if not valid() then return false end
+                if not interrupted then
+                    if not hoverConnection then startFarmHover() end
+                    if not alreadyReady then
+                        local deadline = os.clock() + 1
+                        while valid() and os.clock() < deadline do
+                            if flyActive and not farmFlying then return false end
+                            if unsafe() then interrupted = true break end
+                            task.wait(math.min(0.1, math.max(0, deadline - os.clock())))
+                        end
+                    end
+                    if not valid() then return false end
+                    if unsafe() then interrupted = true end
+                end
+                if not interrupted then
+                    if (drawer or prompt.Name == "slidePrompt") and prompt.ActionText:lower():match("^%s*(.-)%s*$") ~= "search" then return false end
+                    local _, currentRoot = characterRoot()
+                    local latestPosition = currentTarget()
+                    if not latestPosition or (latestPosition - currentRoot.Position).Magnitude > prompt.MaxActivationDistance then return false end
+                    local ok = pcall(function()
+                        acquireHold(prompt, "farm")
+                        fireproximityprompt(prompt)
+                    end)
+                    releaseHold(prompt, "farm")
+                    return ok
+                elseif not unsafe() then
+                    -- Flight failed for a reason other than an approaching enemy.
+                    return false
+                end
             end
-            if not center then
-                local cf = findPosition(drawer)
-                center = cf and cf.Position
-            end
-            if not center then return false end
-            local _, root = characterRoot()
-            if (center - root.Position).Magnitude > 0.15 and not flyTo(center) then return false end
         end
-        if not alive or not farmEnabled or generation ~= farmGeneration or not prompt.Parent or not prompt.Enabled then return false end
-        local _, root = characterRoot()
-        local currentPosition = promptPosition(prompt)
-        if not currentPosition then return false end
-        local alreadyReady = readyInRange and not drawer and (currentPosition - root.Position).Magnitude <= prompt.MaxActivationDistance
-        if not alreadyReady and (currentPosition - root.Position).Magnitude > math.min(2.5, prompt.MaxActivationDistance * 0.75) then
-            local target = currentPosition + Vector3.new(0, math.min(2, prompt.MaxActivationDistance * 0.4), 0)
-            if not flyTo(target) then return false end
-        end
-        if not hoverConnection then startFarmHover() end
-        if not alreadyReady then task.wait(1) end
-        if not alive or not farmEnabled or ropeActive or generation ~= farmGeneration or not prompt.Parent or not prompt.Enabled then return false end
-        if drawer and not farmHasZeni(drawer) then return false end
-        if (drawer or prompt.Name == "slidePrompt") and prompt.ActionText:lower():match("^%s*(.-)%s*$") ~= "search" then return false end
-        local _, currentRoot = characterRoot()
-        local latestPosition = promptPosition(prompt)
-        if not latestPosition or (latestPosition - currentRoot.Position).Magnitude > prompt.MaxActivationDistance then return false end
-        local ok = pcall(function()
-            acquireHold(prompt, "farm")
-            fireproximityprompt(prompt)
-        end)
-        releaseHold(prompt, "farm")
-        return ok
+        return false
     end
 
     local function farmOpenContainer(job, generation)
