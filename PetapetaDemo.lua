@@ -337,7 +337,7 @@ local initialized, initError = pcall(function()
     local espEntries = {}
     local espPlayerEnabled = false
     local espSelection = {}
-    local espValues = { "Key", "Ofuda Box", "Hint Paper", "Safe", "Doll", "Dish", "Lighter", "Rope", "Mop", "Zeni", "Petapeta", "Tủ trốn" }
+    local espValues = { "Key", "Ofuda Box", "Hint Paper", "Safe", "Doll", "Dish", "Lighter", "Rope", "Mop", "Zeni", "Petapeta", "Tủ trốn", "Hộp Level 8", "Hộp dự đoán Kid" }
     local function normalizeEspName(name)
         if dollNames[name] then return "Doll" end
         for _, title in pairs(dollNames) do
@@ -848,6 +848,78 @@ local initialized, initError = pcall(function()
         espEntries[object] = { highlight = highlight, billboard = billboard, text = text, line = line, part = part, kind = kind, title = title }
     end
 
+    local function level8Targets()
+        local boxes, predicted = {}, {}
+        if not mapFolder then return boxes, predicted end
+        for _, room in ipairs(mapFolder:GetChildren()) do
+            if room.Name:match("^TsuzuraRoom[%w]*$") then
+                local roomBoxes = {}
+                for _, object in ipairs(room:GetDescendants()) do
+                    if object.Name == "Tsuzura" then
+                        local box = object:FindFirstChild("Box")
+                        if box and renderPart(box) then
+                            roomBoxes[box] = true
+                            boxes[box] = true
+                        elseif renderPart(object) then
+                            boxes[object] = true
+                        end
+                    elseif object.Name == "BoxUnit" and renderPart(object) then
+                        -- A unit containing Tsuzura models is represented by its
+                        -- individual boxes, not an additional overlapping ESP.
+                        if not object:FindFirstChild("Tsuzura", true) then boxes[object] = true end
+                    end
+                end
+                -- The Kid hint belongs to the central TsuzuraRoom. A nearest
+                -- box is only a spatial guess, not proof that it contains a Kid.
+                if room.Name == "TsuzuraRoom" and next(roomBoxes) then
+                    local function considerKids(kids)
+                        local points = {}
+                        local function addKid(kid)
+                            local part
+                            if kid:IsA("Model") then
+                                part = kid:FindFirstChild("HumanoidRootPart", true) or renderPart(kid)
+                            elseif kid:IsA("BasePart") then
+                                part = kid
+                            end
+                            if part and part:IsA("BasePart") and part.Parent then table.insert(points, part.Position) end
+                        end
+                        local function scan(container)
+                            for _, child in ipairs(container:GetChildren()) do
+                                if child:IsA("Model") or child:IsA("BasePart") then
+                                    addKid(child)
+                                elseif child:IsA("Folder") then
+                                    scan(child)
+                                end
+                            end
+                        end
+                        if kids:IsA("Model") and kids:FindFirstChildWhichIsA("Humanoid") then addKid(kids) else scan(kids) end
+                        for _, position in ipairs(points) do
+                            local nearestBoxes, bestDistance = {}, nil
+                            for box in pairs(roomBoxes) do
+                                local part = renderPart(box)
+                                if box.Parent and part and part.Parent then
+                                    local distance = (part.Position - position).Magnitude
+                                    if not bestDistance or distance < bestDistance - 0.05 then
+                                        bestDistance = distance
+                                        table.clear(nearestBoxes)
+                                        table.insert(nearestBoxes, box)
+                                    elseif math.abs(distance - bestDistance) <= 0.05 then
+                                        table.insert(nearestBoxes, box)
+                                    end
+                                end
+                            end
+                            for _, box in ipairs(nearestBoxes) do predicted[box] = true end
+                        end
+                    end
+                    for _, child in ipairs(room:GetChildren()) do
+                        if child.Name == "Kids" then considerKids(child) end
+                    end
+                end
+            end
+        end
+        return boxes, predicted
+    end
+
     local function collectEsp()
         local wanted = {}
         if espSelection["Key"] then
@@ -895,6 +967,15 @@ local initialized, initError = pcall(function()
                 if not nested then wanted[item] = { "Items", item.Name, Color3.fromRGB(0, 255, 100) } end
             end
         end
+        if espSelection["Hộp Level 8"] or espSelection["Hộp dự đoán Kid"] then
+            local level8Boxes, predicted = level8Targets()
+            if espSelection["Hộp Level 8"] then
+                for box in pairs(level8Boxes) do wanted[box] = { "Level8Box", "Hộp Level 8", Color3.fromRGB(80, 200, 255) } end
+            end
+            if espSelection["Hộp dự đoán Kid"] then
+                for box in pairs(predicted) do wanted[box] = { "Level8KidGuess", "Dự đoán Kid", Color3.fromRGB(255, 120, 40) } end
+            end
+        end
         if espPlayerEnabled then
             for _, player in ipairs(Players:GetPlayers()) do
                 if player ~= Players.LocalPlayer then
@@ -912,7 +993,8 @@ local initialized, initError = pcall(function()
             for hide in pairs(mapHides) do wanted[hide] = { "Hide", "Tủ trốn", Color3.fromRGB(255, 225, 0) } end
         end
         for object, entry in pairs(espEntries) do
-            if not wanted[object] or not object.Parent or not entry.part.Parent or entry.part ~= object and not entry.part:IsDescendantOf(object) then
+            local info = wanted[object]
+            if not info or not object.Parent or not entry.part.Parent or (entry.part ~= object and not entry.part:IsDescendantOf(object)) or entry.kind ~= info[1] or entry.title ~= info[2] then
                 destroyEsp(object)
             end
         end
@@ -1677,6 +1759,44 @@ local initialized, initError = pcall(function()
     }
     local function getLevel7Hints()
         local found = {}
+        local server = Workspace:FindFirstChild("Server")
+        local generated = server and server:FindFirstChild("MapGenerated")
+        local serverRooms = generated and generated:FindFirstChild("Rooms")
+        local client = Workspace:FindFirstChild("Client")
+        local mirror = client and client:FindFirstChild("Mirror")
+        local mirrorRooms = mirror and mirror:FindFirstChild("Rooms")
+        local numberAssets = {}
+        local function assetIds(object)
+            local ids = {}
+            for _, property in ipairs({ "Image", "Texture", "TextureID", "ColorMap" }) do
+                pcall(function()
+                    local value = object[property]
+                    if type(value) == "string" then
+                        local id = value:match("rbxassetid://(%d+)") or value:match("[?&]id=(%d+)")
+                        if id then ids[id] = true end
+                    end
+                end)
+            end
+            return ids
+        end
+        local function learnNumberAssets(container)
+            if not container then return end
+            for _, parent in ipairs(container:GetDescendants()) do
+                if parent.Name == "EtoNum" then
+                    for _, object in ipairs(parent:GetDescendants()) do
+                        local number = tonumber(object.Name:lower():match("^no[_%s%-]*(%d+)$"))
+                        if number and number >= 1 and number <= 3 then
+                            for id in pairs(assetIds(object)) do
+                                numberAssets[id] = numberAssets[id] or {}
+                                numberAssets[id][number] = true
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        learnNumberAssets(serverRooms)
+        learnNumberAssets(mirrorRooms)
         local function examine(container, source)
             if not container then return end
             for _, eto in ipairs(container:GetDescendants()) do
@@ -1691,9 +1811,17 @@ local initialized, initError = pcall(function()
                             if zodiacNames[name] then animals[zodiacNames[name]] = true end
                         end
                         for _, object in ipairs(numberPart:GetDescendants()) do
-                            local number = object.Name:lower():match("^no[_%s%-]*(%d+)$")
-                            number = tonumber(number)
+                            local number = tonumber(object.Name:lower():match("^no[_%s%-]*(%d+)$"))
                             if number and number >= 1 and number <= 3 then numbers[number] = true end
+                            for id in pairs(assetIds(object)) do
+                                local mapped = numberAssets[id]
+                                if mapped then
+                                    local unique, count
+                                    count = 0
+                                    for known in pairs(mapped) do unique = known count = count + 1 end
+                                    if count == 1 then numbers[unique] = true end
+                                end
+                            end
                         end
                         for number in pairs(numbers) do
                             found[number] = found[number] or {}
@@ -1706,12 +1834,8 @@ local initialized, initError = pcall(function()
                 end
             end
         end
-        local server = Workspace:FindFirstChild("Server")
-        local generated = server and server:FindFirstChild("MapGenerated")
-        examine(generated and generated:FindFirstChild("Rooms"), "Server")
-        local client = Workspace:FindFirstChild("Client")
-        local mirror = client and client:FindFirstChild("Mirror")
-        examine(mirror and mirror:FindFirstChild("Rooms"), "Mirror")
+        examine(serverRooms, "Server")
+        examine(mirrorRooms, "Mirror")
         local lines = {}
         for number = 1, 3 do
             if found[number] then
