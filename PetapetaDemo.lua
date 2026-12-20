@@ -343,6 +343,7 @@ local initialized, initError = pcall(function()
     local syncEspTargets
     local featureConnections = {}
     local farmEnabled = false
+    local ropeActive = false
     local farmGeneration = 0
     local farmFlying = false
     local farmMap
@@ -354,6 +355,37 @@ local initialized, initError = pcall(function()
     local instantConnections = {}
     local flyActive = false
     local flySerial = 0
+    local hoverConnection
+    local function stopFarmHover()
+        if hoverConnection then
+            hoverConnection:Disconnect()
+            hoverConnection = nil
+        end
+    end
+    local function startFarmHover()
+        stopFarmHover()
+        local player = Players.LocalPlayer
+        local character = player and player.Character
+        local root = character and character:FindFirstChild("HumanoidRootPart")
+        local humanoid = character and character:FindFirstChildWhichIsA("Humanoid")
+        if not root or not humanoid or humanoid.Health <= 0 then return end
+        local target = root.CFrame
+        hoverConnection = RunService.Heartbeat:Connect(function()
+            if not alive or not (farmEnabled or ropeActive) or Players.LocalPlayer.Character ~= character or not root.Parent or humanoid.Health <= 0 then
+                stopFarmHover()
+                return
+            end
+            if flyActive then
+                if not farmFlying and not ropeActive then stopFarmHover() end
+                return
+            end
+            pcall(function()
+                root.AssemblyLinearVelocity = Vector3.zero
+                root.AssemblyAngularVelocity = Vector3.zero
+                root.CFrame = target
+            end)
+        end)
+    end
     local tpWalk = false
     local tpSpeed = 16
     local noclip = false
@@ -1177,53 +1209,6 @@ local initialized, initError = pcall(function()
         section:AddButton({ Title = "Show Hint Paper", Callback = runCallback(showHintPaper) })
     end
 
-    local SafeSection = Main:AddSection("Safe · Level 2–3")
-    local function safeUIVisible()
-        local player = Players.LocalPlayer
-        local playerGui = player and player:FindFirstChildOfClass("PlayerGui")
-        local gameUI = playerGui and playerGui:FindFirstChild("GameUI")
-        local safeUI = gameUI and gameUI:FindFirstChild("SafeUI")
-        if not safeUI or not safeUI:IsA("GuiObject") then return false end
-        local current = safeUI
-        while current and current ~= playerGui do
-            if current:IsA("GuiObject") and not current.Visible then return false end
-            if current:IsA("LayerCollector") and not current.Enabled then return false end
-            current = current.Parent
-        end
-        return current == playerGui
-    end
-    local function openSafeUI()
-        if safeUIVisible() then return end
-        if type(fireproximityprompt) ~= "function" then
-            notify("Executor không hỗ trợ fireproximityprompt.")
-            return
-        end
-        refreshPaths()
-        local _, root = characterRoot()
-        local bestPrompt, bestDistance, bestLimit
-        for safe in pairs(mapSafes) do
-            local point = safe.Parent and safe:FindFirstChild("InteractPoint")
-            local focus = point and point:FindFirstChild("focus")
-            if focus and focus:IsA("ProximityPrompt") and focus.Enabled then
-                local position = promptPosition(focus)
-                if position then
-                    local distance = (position - root.Position).Magnitude
-                    if distance <= focus.MaxActivationDistance and (not bestDistance or distance < bestDistance) then
-                        bestPrompt, bestDistance = focus, distance
-                    elseif not bestPrompt and (not bestLimit or distance < bestLimit.distance) then
-                        bestLimit = { distance = distance, limit = focus.MaxActivationDistance }
-                    end
-                end
-            end
-        end
-        if bestPrompt then
-            fireproximityprompt(bestPrompt)
-        elseif bestLimit then
-            notify(string.format("Prompt Safe: cách %.1f studs, tầm %.1f studs.", bestLimit.distance, bestLimit.limit), 6)
-        end
-    end
-    SafeSection:AddButton({ Title = "Mở giao diện Safe", Callback = runCallback(openSafeUI) })
-
     local Level4Teleport = Main:AddSection("Teleport · Level 4")
 
     local selectedDoll = "Doll Blue"
@@ -1372,6 +1357,156 @@ local initialized, initError = pcall(function()
         table.sort(codes)
         return codes
     end
+    local function ropeDoors(shelf)
+        local left, right
+        for _, object in ipairs(shelf:GetDescendants()) do
+            local name = object.Name:lower()
+            if (object:IsA("BasePart") or object:IsA("Model")) then
+                if (name == "doorl" or name == "ldoor") and not left then left = object end
+                if (name == "doorr" or name == "rdoor") and not right then right = object end
+            end
+        end
+        return left, right
+    end
+    local function ropeDoorSnapshot(left, right)
+        local parts = {}
+        local function add(object)
+            if object:IsA("BasePart") then parts[object] = object.CFrame end
+            for _, part in ipairs(object:GetDescendants()) do
+                if part:IsA("BasePart") then parts[part] = part.CFrame end
+            end
+        end
+        add(left)
+        add(right)
+        return parts
+    end
+    local function ropeDoorsMoved(parts)
+        for part, cf in pairs(parts) do
+            if part.Parent and ((part.Position - cf.Position).Magnitude > 0.02 or part.CFrame.LookVector:Dot(cf.LookVector) < 0.9999 or part.CFrame.UpVector:Dot(cf.UpVector) < 0.9999) then return true end
+        end
+        return false
+    end
+    local function ropeFindShelf(root)
+        local targets = {}
+        if mapFolder then
+            for _, object in ipairs(mapFolder:GetDescendants()) do
+                if object.Name == "DialShelf" and (object:IsA("Model") or object:IsA("BasePart")) then
+                    local left, right = ropeDoors(object)
+                    if left and right and next(ropeDoorSnapshot(left, right)) then targets[object] = true end
+                end
+            end
+        end
+        return nearest(targets, root)
+    end
+    local function ropeTravel(target)
+        if not alive or not ropeActive or not target or not target.Parent or flyActive then return false end
+        local cf = findPosition(target)
+        if not cf then return false end
+        stopFarmHover()
+        local destination = cf.Position + Vector3.new(0, 2, 0)
+        local ok = pcall(teleportTo, destination, nil, destination.Y, 1200, 0.15, true)
+        if ok and alive and ropeActive then startFarmHover() end
+        return ok and alive and ropeActive
+    end
+    local function tryRopeStorage()
+        if flyActive and farmFlying then
+            flySerial = flySerial + 1
+            local deadline = os.clock() + 3
+            while alive and flyActive and os.clock() < deadline do task.wait(0.1) end
+        end
+        if flyActive then
+            notify("Đang di chuyển; hãy thử lại sau.", 6)
+            return
+        end
+        local remote = game:GetService("ReplicatedStorage"):FindFirstChild("PlayerStage5GimmickDialCodeEvent")
+        if not remote or not remote:IsA("RemoteEvent") then
+            notify("Không thể sử dụng remote mở tủ Rope.", 7)
+            return
+        end
+        refreshPaths()
+        local _, root = characterRoot()
+        local shelf = ropeFindShelf(root)
+        if not shelf then
+            notify("Không đọc được hai cửa tủ Rope để kiểm tra.", 7)
+            return
+        end
+        local left, right = ropeDoors(shelf)
+        local attempted = {}
+        local candidates = {}
+        local function rememberCodes()
+            for _, code in ipairs(getTVCodes()) do
+                if code:match("^%d+$") and #code >= 3 and #code <= 8 then candidates[code] = true end
+            end
+        end
+        local function testCodes()
+            local codes = {}
+            for code in pairs(candidates) do
+                if not attempted[code] then table.insert(codes, code) end
+            end
+            table.sort(codes)
+            for _, code in ipairs(codes) do
+                if not alive or not ropeActive or not shelf.Parent or not left.Parent or not right.Parent then return false end
+                local before = ropeDoorSnapshot(left, right)
+                if not next(before) then return false end
+                attempted[code] = true
+                remote:FireServer(code)
+                local deadline = os.clock() + 2
+                while alive and ropeActive and shelf.Parent and os.clock() < deadline do
+                    if ropeDoorsMoved(before) then
+                        notify("Cửa tủ Rope đã chuyển động: " .. code, 8)
+                        return true
+                    end
+                    task.wait(0.1)
+                end
+            end
+            return false
+        end
+        rememberCodes()
+        if testCodes() then return end
+        local server = Workspace:FindFirstChild("Server")
+        local visitedTVs = {}
+        local visits = 0
+        while alive and ropeActive and server and server.Parent and visits < 80 do
+            local tvs = {}
+            for _, tv in ipairs(server:GetDescendants()) do
+                if tv:IsA("Model") and tv.Name == "TelevisionW" and not visitedTVs[tv] then tvs[tv] = true end
+            end
+            local _, currentRoot = characterRoot()
+            local tv = nearest(tvs, currentRoot)
+            if not tv then break end
+            visitedTVs[tv] = true
+            visits = visits + 1
+            if ropeTravel(tv) then
+                task.wait(2)
+                if not alive or not ropeActive then return end
+                rememberCodes()
+            end
+        end
+        if not alive or not ropeActive or not shelf.Parent then return end
+        if not ropeTravel(shelf) then
+            notify("Không thể quay lại tủ Rope để thử mã.", 7)
+            return
+        end
+        rememberCodes()
+        if testCodes() then return end
+        if alive and ropeActive then notify("Không mở được tủ Rope bằng các mã đã đọc.", 8) end
+    end
+    Level5Teleport:AddButton({
+        Title = "Auto Open Rope Storage Box",
+        Callback = runCallback(function()
+            if ropeActive then return end
+            ropeActive = true
+            farmGeneration = farmGeneration + 1
+            stopFarmHover()
+            task.spawn(function()
+                local ok, err = pcall(tryRopeStorage)
+                ropeActive = false
+                stopFarmHover()
+                if not ok and alive then notify("Lỗi thử mở tủ Rope: " .. tostring(err), 7) end
+            end)
+        end)
+    })
+
     Level5Teleport:AddButton({
         Title = "Notify TV Code",
         Callback = runCallback(function()
@@ -1677,6 +1812,7 @@ local initialized, initError = pcall(function()
             farmGeneration = farmGeneration + 1
             if not value then
                 if farmFlying then flySerial = flySerial + 1 end
+                if not ropeActive then stopFarmHover() end
                 farmRestoreShelves()
                 for prompt in pairs(farmHolds) do releaseHold(prompt, "farm") end
             end
@@ -1691,6 +1827,16 @@ local initialized, initError = pcall(function()
             end
         end
         return nil
+    end
+    local function farmSlidePrompt(object)
+        if not object then return nil end
+        for _, prompt in ipairs(object:GetDescendants()) do
+            if prompt:IsA("ProximityPrompt") and prompt.Name == "slidePrompt" then return prompt end
+        end
+        return nil
+    end
+    local function farmSlideState(prompt)
+        return prompt and prompt.ActionText:lower():match("^%s*(.-)%s*$") or ""
     end
     local function farmZeniObject(object)
         return (object:IsA("Model") or object:IsA("BasePart") or object:IsA("Tool")) and object.Name:match("^Zeni_%d+$") ~= nil
@@ -1744,14 +1890,26 @@ local initialized, initError = pcall(function()
                     for index = 1, 3 do
                         local drawer = object:FindFirstChild("tana" .. index)
                         if drawer then
-                            if farmHasZeni(drawer) then
-                                local point = drawer:FindFirstChild("InteractPoint")
-                                addJob(2, drawer, point and farmPromptIn(point, "slidePrompt"))
+                            local point = drawer:FindFirstChild("InteractPoint")
+                            local prompt = point and farmSlidePrompt(point)
+                            local state = farmSlideState(prompt)
+                            if state == "restore" then
+                                farmVisited[drawer] = "opened"
+                                farmBlocked[drawer] = nil
+                            elseif state == "search" and farmHasZeni(drawer) then
+                                addJob(2, drawer, prompt)
                             end
                         end
                     end
                 elseif object.Name == "Zabuton" then
-                    addJob(3, object, farmPromptIn(object, "slidePrompt"))
+                    local prompt = farmSlidePrompt(object)
+                    local state = farmSlideState(prompt)
+                    if state == "restore" then
+                        farmVisited[object] = "opened"
+                        farmBlocked[object] = nil
+                    elseif state == "search" then
+                        addJob(3, object, prompt)
+                    end
                 end
             end
         end
@@ -1768,10 +1926,12 @@ local initialized, initError = pcall(function()
         if not position or prompt.MaxActivationDistance <= 0 then return false end
         local function flyTo(target)
             if flyActive then return false end
+            stopFarmHover()
             farmFlying = true
             local ok = pcall(teleportTo, target, nil, target.Y, 1200, 0.15, true)
             farmFlying = false
-            return ok and alive and farmEnabled and generation == farmGeneration
+            if ok and alive and farmEnabled and not ropeActive and generation == farmGeneration then startFarmHover() end
+            return ok and alive and farmEnabled and not ropeActive and generation == farmGeneration
         end
         if drawer then
             local shelf = drawer.Parent
@@ -1799,9 +1959,11 @@ local initialized, initError = pcall(function()
             local target = currentPosition + Vector3.new(0, math.min(2, prompt.MaxActivationDistance * 0.4), 0)
             if not flyTo(target) then return false end
         end
+        if not hoverConnection then startFarmHover() end
         if not alreadyReady then task.wait(1) end
-        if not alive or not farmEnabled or generation ~= farmGeneration or not prompt.Parent or not prompt.Enabled then return false end
+        if not alive or not farmEnabled or ropeActive or generation ~= farmGeneration or not prompt.Parent or not prompt.Enabled then return false end
         if drawer and not farmHasZeni(drawer) then return false end
+        if (drawer or prompt.Name == "slidePrompt") and prompt.ActionText:lower():match("^%s*(.-)%s*$") ~= "search" then return false end
         local _, currentRoot = characterRoot()
         local latestPosition = promptPosition(prompt)
         if not latestPosition or (latestPosition - currentRoot.Position).Magnitude > prompt.MaxActivationDistance then return false end
@@ -1813,61 +1975,30 @@ local initialized, initError = pcall(function()
         return ok
     end
 
-    local function farmSnapshotParts(object)
-        local parts = {}
-        if object:IsA("BasePart") then parts[object] = object.CFrame end
-        for _, part in ipairs(object:GetDescendants()) do
-            if part:IsA("BasePart") then parts[part] = part.CFrame end
-        end
-        return parts
-    end
-    local function farmPartsChanged(parts)
-        for part, cf in pairs(parts) do
-            if part.Parent and ((part.Position - cf.Position).Magnitude > 0.05 or part.CFrame.LookVector:Dot(cf.LookVector) < 0.999) then return true end
-        end
-        return false
-    end
-    local function farmZeniSet()
-        local existing = {}
-        if itemFolder then
-            for _, item in ipairs(itemFolder:GetChildren()) do
-                if farmZeniObject(item) then existing[item] = true end
-            end
-        end
-        return existing
-    end
-    local function farmNewNearbyZeni(existing, position)
-        if not itemFolder or not position then return false end
-        for _, item in ipairs(itemFolder:GetChildren()) do
-            if farmZeniObject(item) and not existing[item] then
-                local cf = findPosition(item)
-                if cf and (cf.Position - position).Magnitude <= 20 then return true end
-            end
-        end
-        return false
-    end
     local function farmOpenContainer(job, generation)
         local object = job.object
         local prompt = job.prompt
         if not object.Parent or not prompt.Parent or not prompt.Enabled then return end
-        local parts = farmSnapshotParts(object)
-        local originalAction = prompt.ActionText
-        local position = promptPosition(prompt)
-        local beforeZeni = farmZeniSet()
+        if farmSlideState(prompt) ~= "search" then return end
         if not farmGoAndFire(prompt, generation, job.category == 2 and object or nil) then return end
         farmBlocked[object] = true
-        task.wait(1)
-        if not alive or not farmEnabled or generation ~= farmGeneration then return end
-        local confirmed = not prompt.Parent or not prompt.Enabled or prompt.ActionText ~= originalAction or farmPartsChanged(parts) or farmNewNearbyZeni(beforeZeni, position)
-        if confirmed then
-            local hasZeni = farmNewNearbyZeni(beforeZeni, position)
-            if object.Parent then
-                for _, item in ipairs(object:GetDescendants()) do
-                    if farmZeniObject(item) then hasZeni = true break end
-                end
+        local deadline = os.clock() + 1
+        while alive and farmEnabled and not ropeActive and generation == farmGeneration and object.Parent and os.clock() < deadline do
+            if farmSlideState(prompt) == "restore" then
+                farmVisited[object] = farmHasZeni(object) and "opened" or "empty"
+                farmBlocked[object] = nil
+                return
             end
-            farmVisited[object] = hasZeni and "opened" or "empty"
-            farmBlocked[object] = nil
+            task.wait(0.1)
+        end
+        if alive and farmEnabled and not ropeActive and generation == farmGeneration and object.Parent then
+            local state = farmSlideState(prompt)
+            if state == "restore" then
+                farmVisited[object] = farmHasZeni(object) and "opened" or "empty"
+                farmBlocked[object] = nil
+            elseif state == "search" then
+                farmBlocked[object] = nil
+            end
         end
     end
 
@@ -2061,7 +2192,9 @@ local initialized, initError = pcall(function()
             saveConfig()
             alive = false
             farmEnabled = false
+            ropeActive = false
             farmGeneration = farmGeneration + 1
+            stopFarmHover()
             farmRestoreShelves()
             for prompt in pairs(farmHolds) do releaseHold(prompt, "farm") end
             noclip = false
@@ -2152,7 +2285,7 @@ local initialized, initError = pcall(function()
     task.spawn(function()
         while alive do
             local worked = false
-            if farmEnabled and not flyActive then
+            if farmEnabled and not ropeActive and not flyActive then
                 guarded(function()
                     local generation = farmGeneration
                     local _, root = characterRoot()
