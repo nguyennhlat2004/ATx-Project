@@ -347,6 +347,7 @@ local initialized, initError = pcall(function()
     local farmFlying = false
     local farmMap
     local farmVisited = setmetatable({}, { __mode = "k" })
+    local farmBlocked = setmetatable({}, { __mode = "k" })
     local farmAttempts = setmetatable({}, { __mode = "k" })
     local instantEnabled = false
     local instantPrompts = {}
@@ -1628,9 +1629,9 @@ local initialized, initError = pcall(function()
         local seenZeni = {}
         local function addJob(category, object, prompt)
             if not prompt or not prompt.Parent or not prompt.Enabled then return end
-            if farmVisited[object] then return end
+            if farmVisited[object] or farmBlocked[object] then return end
             local attempt = farmAttempts[object]
-            if attempt and (attempt.count >= 3 or os.clock() - attempt.time < 1.5) then return end
+            if attempt and os.clock() - attempt.time < (category == 1 and 4 or 2) then return end
             local position = promptPosition(prompt)
             if not position then return end
             table.insert(jobs, { category = category, object = object, prompt = prompt, distance = (position - root.Position).Magnitude })
@@ -1648,13 +1649,13 @@ local initialized, initError = pcall(function()
                 if farmZeniObject(object) and not seenZeni[object] then
                     local parent = object.Parent
                     local inside = false
-                    local openedDrawer = false
+                    local openedContainer = false
                     while parent and parent ~= mapFolder do
-                        if parent.Name:match("^tana[123]$") and farmVisited[parent] then openedDrawer = true end
+                        if (parent.Name:match("^tana[123]$") or parent.Name == "Zabuton") and (farmVisited[parent] or farmBlocked[parent]) then openedContainer = true end
                         if parent.Name == "Shelf" or parent.Name == "Zabuton" or parent.Name == "Chabudai" then inside = true break end
                         parent = parent.Parent
                     end
-                    if not inside or openedDrawer then addJob(1, object, farmZeniPrompt(object)) end
+                    if not inside or openedContainer then addJob(1, object, farmZeniPrompt(object)) end
                 elseif object.Name == "Shelf" then
                     for index = 1, 3 do
                         local drawer = object:FindFirstChild("tana" .. index)
@@ -1703,6 +1704,87 @@ local initialized, initError = pcall(function()
         end)
         releaseHold(prompt, "farm")
         return ok
+    end
+
+    local function farmStillPresent(item)
+        return item and item.Parent and item:IsDescendantOf(Workspace)
+    end
+    local function farmCollectZeni(item, generation)
+        for _ = 1, 3 do
+            if not alive or not farmEnabled or generation ~= farmGeneration then return false end
+            if not farmStillPresent(item) then return true end
+            local prompt = farmZeniPrompt(item)
+            if prompt then farmGoAndFire(prompt, generation) end
+            local deadline = os.clock() + 1.2
+            while alive and farmEnabled and generation == farmGeneration and os.clock() < deadline do
+                if not farmStillPresent(item) then return true end
+                task.wait(0.12)
+            end
+        end
+        return not farmStillPresent(item)
+    end
+    local function farmSnapshotParts(object)
+        local parts = {}
+        if object:IsA("BasePart") then parts[object] = object.CFrame end
+        for _, part in ipairs(object:GetDescendants()) do
+            if part:IsA("BasePart") then parts[part] = part.CFrame end
+        end
+        return parts
+    end
+    local function farmPartsChanged(parts)
+        for part, cf in pairs(parts) do
+            if part.Parent and ((part.Position - cf.Position).Magnitude > 0.05 or part.CFrame.LookVector:Dot(cf.LookVector) < 0.999) then return true end
+        end
+        return false
+    end
+    local function farmZeniSet()
+        local existing = {}
+        if itemFolder then
+            for _, item in ipairs(itemFolder:GetChildren()) do
+                if farmZeniObject(item) then existing[item] = true end
+            end
+        end
+        return existing
+    end
+    local function farmNewNearbyZeni(existing, position)
+        if not itemFolder or not position then return false end
+        for _, item in ipairs(itemFolder:GetChildren()) do
+            if farmZeniObject(item) and not existing[item] then
+                local cf = findPosition(item)
+                if cf and (cf.Position - position).Magnitude <= 20 then return true end
+            end
+        end
+        return false
+    end
+    local function farmOpenContainer(job, generation)
+        local object = job.object
+        local prompt = job.prompt
+        if not object.Parent or not prompt.Parent or not prompt.Enabled then return end
+        local parts = farmSnapshotParts(object)
+        local originalAction = prompt.ActionText
+        local position = promptPosition(prompt)
+        local beforeZeni = farmZeniSet()
+        if not farmGoAndFire(prompt, generation) then return end
+        farmBlocked[object] = true
+        local confirmed = false
+        local deadline = os.clock() + 1.8
+        while alive and farmEnabled and generation == farmGeneration and object.Parent and os.clock() < deadline do
+            if not prompt.Parent or not prompt.Enabled or prompt.ActionText ~= originalAction or farmPartsChanged(parts) or farmNewNearbyZeni(beforeZeni, position) then
+                confirmed = true
+            end
+            task.wait(0.15)
+        end
+        if not alive or not farmEnabled or generation ~= farmGeneration then return end
+        if confirmed then
+            local hasZeni = farmNewNearbyZeni(beforeZeni, position)
+            if object.Parent then
+                for _, item in ipairs(object:GetDescendants()) do
+                    if farmZeniObject(item) then hasZeni = true break end
+                end
+            end
+            farmVisited[object] = hasZeni and "opened" or "empty"
+            farmBlocked[object] = nil
+        end
     end
 
     local configPath = "PetapetaDemo_Config.json"
@@ -1992,18 +2074,22 @@ local initialized, initError = pcall(function()
                     if mapFolder and farmMap ~= mapFolder then
                         farmMap = mapFolder
                         farmVisited = setmetatable({}, { __mode = "k" })
+                        farmBlocked = setmetatable({}, { __mode = "k" })
                         farmAttempts = setmetatable({}, { __mode = "k" })
                     end
                     local jobs = farmJobs(root)
                     local job = jobs[1]
                     if not job then return end
-                    local previous = farmAttempts[job.object]
-                    farmAttempts[job.object] = { count = previous and previous.count + 1 or 1, time = os.clock() }
-                    if not farmGoAndFire(job.prompt, generation) then return end
-                    if job.category == 2 or job.category == 3 then
-                        farmVisited[job.object] = true
+                    farmAttempts[job.object] = { time = os.clock() }
+                    if job.category == 1 then
+                        if farmCollectZeni(job.object, generation) then
+                            farmAttempts[job.object] = nil
+                        else
+                            farmAttempts[job.object] = { time = os.clock() }
+                        end
+                    else
+                        farmOpenContainer(job, generation)
                     end
-                    task.wait(0.4)
                 end)
             end
             task.wait(0.2)
