@@ -69,6 +69,8 @@ local initialized, initError = pcall(function()
         DollBlackHead = "Doll Black Head"
     }
     local originalHolds = {}
+    local instantHolds = {}
+    local holdStates = {}
     local autoCollect = false
     local collectSelection = {}
     local collectKnown = {}
@@ -173,16 +175,32 @@ local initialized, initError = pcall(function()
         end
     end
 
-    local function restoreHold(prompt)
-        local original = originalHolds[prompt]
-        if original ~= nil then
-            pcall(function()
-                if prompt.Parent and prompt.HoldDuration == 0 then
-                    prompt.HoldDuration = original
-                end
-            end)
-            originalHolds[prompt] = nil
+    local function acquireHold(prompt, owner)
+        local state = holdStates[prompt]
+        if not state then
+            state = { original = prompt.HoldDuration }
+            holdStates[prompt] = state
         end
+        state[owner] = true
+        if owner == "aura" then originalHolds[prompt] = true else instantHolds[prompt] = true end
+        if prompt.HoldDuration ~= 0 then prompt.HoldDuration = 0 end
+    end
+
+    local function releaseHold(prompt, owner)
+        if owner == "aura" then originalHolds[prompt] = nil else instantHolds[prompt] = nil end
+        local state = holdStates[prompt]
+        if not state then return end
+        state[owner] = nil
+        if not state.aura and not state.instant then
+            pcall(function()
+                if prompt.Parent and prompt.HoldDuration == 0 then prompt.HoldDuration = state.original end
+            end)
+            holdStates[prompt] = nil
+        end
+    end
+
+    local function restoreHold(prompt)
+        releaseHold(prompt, "aura")
     end
 
     local function removeKey(key)
@@ -321,6 +339,9 @@ local initialized, initError = pcall(function()
     for _, name in ipairs(espValues) do espAllowed[name] = true end
     local syncEspTargets
     local featureConnections = {}
+    local instantEnabled = false
+    local instantPrompts = {}
+    local instantConnections = {}
     local flyActive = false
     local flySerial = 0
     local tpWalk = false
@@ -993,6 +1014,34 @@ local initialized, initError = pcall(function()
         end)
     })
 
+    local InteractionSection = Player:AddSection("Interaction")
+    InteractionSection:AddToggle("InstantInteraction", {
+        Title = "Instant Interaction",
+        Description = "HoldDuration = 0 trong 100 studs",
+        Default = false,
+        Callback = runCallback(function(value)
+            instantEnabled = value
+            disconnectAll(instantConnections)
+            if value then
+                table.insert(instantConnections, Workspace.DescendantAdded:Connect(function(object)
+                    if object:IsA("ProximityPrompt") then instantPrompts[object] = true end
+                end))
+                table.insert(instantConnections, Workspace.DescendantRemoving:Connect(function(object)
+                    if instantPrompts[object] then
+                        instantPrompts[object] = nil
+                        releaseHold(object, "instant")
+                    end
+                end))
+                for _, object in ipairs(Workspace:GetDescendants()) do
+                    if object:IsA("ProximityPrompt") then instantPrompts[object] = true end
+                end
+            else
+                table.clear(instantPrompts)
+                for prompt in pairs(instantHolds) do releaseHold(prompt, "instant") end
+            end
+        end)
+    })
+
     local MovementSection = Player:AddSection("Movement")
     MovementSection:AddToggle("Noclip", { Title = "Noclip", Default = false, Callback = runCallback(function(value)
         noclip = value
@@ -1530,7 +1579,7 @@ local initialized, initError = pcall(function()
     })
 
     local configPath = "PetapetaDemo_Config.json"
-    local configIds = { "EspTargets", "EspPlayers", "NightVision", "Noclip", "TPWalk", "TPWalkSpeed", "TeleportDoll", "CollectTargets", "CollectAuraEnabled", "FixDollHead", "DeleteDoor", "NotifyPetapeta" }
+    local configIds = { "EspTargets", "EspPlayers", "NightVision", "InstantInteraction", "Noclip", "TPWalk", "TPWalkSpeed", "TeleportDoll", "CollectTargets", "CollectAuraEnabled", "FixDollHead", "DeleteDoor", "NotifyPetapeta" }
     local configAvailable = type(isfile) == "function" and type(readfile) == "function" and type(writefile) == "function"
     local configReady = false
     local configDirty = false
@@ -1722,6 +1771,10 @@ local initialized, initError = pcall(function()
             restoreDoors()
             flySerial = flySerial + 1
             disconnectAll(featureConnections)
+            disconnectAll(instantConnections)
+            instantEnabled = false
+            for prompt in pairs(instantHolds) do releaseHold(prompt, "instant") end
+            table.clear(instantPrompts)
             disconnectAll(mapConnections)
             for object in pairs(espEntries) do
                 destroyEsp(object)
@@ -1799,6 +1852,29 @@ local initialized, initError = pcall(function()
     end)
     task.spawn(function()
         while alive do
+            if instantEnabled then
+                guarded(function()
+                    local player = Players.LocalPlayer
+                    local character = player and player.Character
+                    local root = character and character:FindFirstChild("HumanoidRootPart")
+                    local humanoid = character and character:FindFirstChildWhichIsA("Humanoid")
+                    for prompt in pairs(instantPrompts) do
+                        pcall(function()
+                            local position = prompt.Parent and promptPosition(prompt)
+                            if root and root.Parent and humanoid and humanoid.Health > 0 and position and (position - root.Position).Magnitude <= 100 then
+                                acquireHold(prompt, "instant")
+                            elseif instantHolds[prompt] then
+                                releaseHold(prompt, "instant")
+                            end
+                        end)
+                    end
+                end)
+            end
+            task.wait(0.25)
+        end
+    end)
+    task.spawn(function()
+        while alive do
             if autoCollect then
                 guarded(function()
                     local player = Players.LocalPlayer
@@ -1810,6 +1886,7 @@ local initialized, initError = pcall(function()
                         return
                     end
                     local activePrompts = {}
+                    local visitedPrompts = {}
                     local function scanItem(item)
                         if not item.Parent or item.Name == "Rope" or not collectSelection[collectName(item)] then return end
                         local descendants = item:GetDescendants()
@@ -1821,8 +1898,8 @@ local initialized, initError = pcall(function()
                                 if current.Name == "Rope" then ropePrompt = true break end
                                 current = current.Parent
                             end
-                            if not ropePrompt and prompt:IsA("ProximityPrompt") and not activePrompts[prompt] then
-                                activePrompts[prompt] = true
+                            if not ropePrompt and prompt:IsA("ProximityPrompt") and not visitedPrompts[prompt] then
+                                visitedPrompts[prompt] = true
                                 pcall(function()
                                     local position = prompt.Parent and promptPosition(prompt)
                                     if prompt.Enabled and position and (position - root.Position).Magnitude <= prompt.MaxActivationDistance then
@@ -1838,8 +1915,8 @@ local initialized, initError = pcall(function()
                                                 return
                                             end
                                         end
-                                        if originalHolds[prompt] == nil then originalHolds[prompt] = prompt.HoldDuration end
-                                        if prompt.HoldDuration ~= 0 then prompt.HoldDuration = 0 end
+                                        acquireHold(prompt, "aura")
+                                        activePrompts[prompt] = true
                                         if not collectLastFired[prompt] or os.clock() - collectLastFired[prompt] >= 0.5 then
                                             collectLastFired[prompt] = os.clock()
                                             fireproximityprompt(prompt)
