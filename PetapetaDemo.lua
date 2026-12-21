@@ -1539,10 +1539,16 @@ local initialized, initError = pcall(function()
                 if ok and type(connections) == "table" then
                     local usable = {}
                     for _, connection in ipairs(connections) do
-                        local good, canFire = pcall(function()
-                            return connection.Enabled ~= false and (type(connection.Fire) == "function" or type(connection.fire) == "function")
-                        end)
-                        if good and canFire then table.insert(usable, connection) end
+                        -- Some executors throw for unsupported connection
+                        -- properties; check the two spellings independently.
+                        local okEnabled, enabled = pcall(function() return connection.Enabled end)
+                        local okFire, fire = pcall(function() return connection.Fire end)
+                        if not okFire or type(fire) ~= "function" then
+                            okFire, fire = pcall(function() return connection.fire end)
+                        end
+                        if (not okEnabled or enabled ~= false) and okFire and type(fire) == "function" then
+                            table.insert(usable, { connection = connection, fire = fire })
+                        end
                     end
                     if #usable > 0 then return usable end
                 end
@@ -1562,33 +1568,41 @@ local initialized, initError = pcall(function()
         -- signal or remote is fired as a fallback after a partial success.
         local connections = safeInputSignal(button)
         if connections then
-            for _, connection in ipairs(connections) do
-                local ok = pcall(function()
-                    local fire = connection.Fire or connection.fire
-                    fire(connection)
-                end)
+            for _, item in ipairs(connections) do
+                local ok = pcall(item.fire, item.connection)
                 if not ok then return false, "Gọi sự kiện nút thất bại; cần chỉnh lại vị trí hiện tại." end
             end
             return true
         end
+        local virtualError
         local okService, virtualInput = pcall(function() return game:GetService("VirtualInputManager") end)
         if okService and virtualInput then
-            local ok, err = pcall(function()
+            local okDown, result = pcall(function()
                 local position, size = button.AbsolutePosition, button.AbsoluteSize
                 if size.X <= 0 or size.Y <= 0 then error("Nút chưa hiển thị.") end
                 local x, y = position.X + size.X / 2, position.Y + size.Y / 2
                 virtualInput:SendMouseButtonEvent(x, y, 0, true, game, 0)
-                task.wait(0.06)
-                virtualInput:SendMouseButtonEvent(x, y, 0, false, game, 0)
+                return { x = x, y = y }
             end)
-            if ok then return true end
-            return false, "Không bấm được UI bằng VirtualInputManager: " .. tostring(err)
+            if okDown then
+                task.wait(0.06)
+                local okUp = pcall(function()
+                    virtualInput:SendMouseButtonEvent(result.x, result.y, 0, false, game, 0)
+                end)
+                if okUp then return true end
+                -- The press may already have fired: never issue a second click.
+                return false, "Nhấn UI được nhưng nhả chuột thất bại; hãy kiểm tra lại vòng."
+            end
+            -- Service existence doesn't imply the executor may send input.
+            -- If mouse-down failed, no click was issued and firesignal is safe
+            -- to try as the next backend.
+            virtualError = tostring(result)
         end
         if type(firesignal) == "function" then
             local ok = pcall(function() firesignal(button.MouseButton1Click) end)
             if ok then return true end
         end
-        return false, "Executor không hỗ trợ bấm nút Safe."
+        return false, virtualError and ("Không bấm được nút Safe: " .. virtualError) or "Executor không hỗ trợ bấm nút Safe."
     end
     SafeInputSection:AddInput("SafeInputCurrent", {
         Title = "Chữ hiện tại trên 3 vòng", Description = "Nhập đúng theo thứ tự vòng 1–3 trước khi chạy",
