@@ -354,6 +354,8 @@ local initialized, initError = pcall(function()
     local ropeActive = false
     local farmGeneration = 0
     local farmFlying = false
+    local farmEvadeAnchor
+    local farmEvadeCharacter
     local farmMap
     local farmVisited = setmetatable({}, { __mode = "k" })
     local farmBlocked = setmetatable({}, { __mode = "k" })
@@ -526,6 +528,9 @@ local initialized, initError = pcall(function()
         local clientEnemy = enemyFolder and enemyFolder:FindFirstChild("ClientEnemy")
         local currentEnemies = {}
         if clientEnemy then
+            if clientEnemy:IsA("Model") and (clientEnemy.PrimaryPart or clientEnemy:FindFirstChild("HumanoidRootPart") or clientEnemy:FindFirstChildWhichIsA("Humanoid")) then
+                currentEnemies[clientEnemy] = true
+            end
             for _, object in ipairs(clientEnemy:GetDescendants()) do
                 if object:IsA("Model") then
                     local parent = object.Parent
@@ -534,7 +539,7 @@ local initialized, initError = pcall(function()
                         if parent:IsA("Model") then nested = true break end
                         parent = parent.Parent
                     end
-                    if not nested then currentEnemies[object] = true end
+                    if not nested and not currentEnemies[clientEnemy] then currentEnemies[object] = true end
                 end
             end
         end
@@ -2028,6 +2033,8 @@ local initialized, initError = pcall(function()
             end
             farmEnabled = value
             farmGeneration = farmGeneration + 1
+            farmEvadeAnchor = nil
+            farmEvadeCharacter = nil
             if not value then
                 if farmFlying then flySerial = flySerial + 1 end
                 if not ropeActive then stopFarmHover() end
@@ -2163,10 +2170,77 @@ local initialized, initError = pcall(function()
             if enemy.Parent then
                 local ok, near = pcall(function()
                     local part = enemy:FindFirstChild("HumanoidRootPart", true) or enemy.PrimaryPart or enemy:FindFirstChildWhichIsA("BasePart", true)
-                    return part and part:IsA("BasePart") and part.Parent and (part.Position - position).Magnitude < 15
+                    return part and part:IsA("BasePart") and part.Parent and (part.Position - position).Magnitude <= 60
                 end)
                 if ok and near then return true end
             end
+        end
+        return false
+    end
+    -- Keep a fixed ground reference throughout an evade cycle. Never test the
+    -- elevated player to decide whether to descend: that would oscillate.
+    local function farmSafety(targetPosition, generation)
+        local function active()
+            return alive and farmEnabled and not ropeActive and generation == farmGeneration
+        end
+        if not active() then return false end
+        local character, root = characterRoot()
+        if farmEvadeCharacter ~= character then
+            farmEvadeAnchor, farmEvadeCharacter = nil, nil
+        end
+        local function target()
+            if type(targetPosition) == "function" then return targetPosition() end
+            return targetPosition
+        end
+        local function threatened(reference)
+            local position = target()
+            return farmEnemyNear(reference) or (position and farmEnemyNear(position))
+        end
+        if not farmEvadeAnchor then
+            if not threatened(root.Position) then return true end
+            farmEvadeAnchor = root.Position
+            farmEvadeCharacter = character
+        end
+        local anchor = farmEvadeAnchor
+        local function fly(point, cancel)
+            if not active() or flyActive then return false end
+            stopFarmHover()
+            farmFlying = true
+            local ok = pcall(teleportTo, point, nil, point.Y, 1200, 0.15, true, cancel)
+            farmFlying = false
+            if active() and Players.LocalPlayer.Character == character then startFarmHover() end
+            return ok and active() and Players.LocalPlayer.Character == character
+        end
+        while active() and Players.LocalPlayer.Character == character and root.Parent do
+            refreshPaths()
+            local high = anchor + Vector3.new(0, 125, 0)
+            if (root.Position - high).Magnitude > 1 then
+                if not fly(high, function() return not active() end) then return false end
+            elseif not hoverConnection then
+                startFarmHover()
+            end
+            while active() and Players.LocalPlayer.Character == character and root.Parent do
+                refreshPaths()
+                if not threatened(anchor) then break end
+                task.wait(0.2)
+            end
+            if not active() or Players.LocalPlayer.Character ~= character or not root.Parent then return false end
+            -- If a threat returns while descending, abort and climb to the SAME anchor.
+            local descended = fly(anchor, function()
+                if not active() then return true end
+                refreshPaths()
+                return threatened(anchor)
+            end)
+            if descended then
+                refreshPaths()
+                if not threatened(anchor) then
+                    farmEvadeAnchor, farmEvadeCharacter = nil, nil
+                    return true
+                end
+            elseif not active() or not threatened(anchor) then
+                return false
+            end
+            task.wait(0.05)
         end
         return false
     end
@@ -2192,7 +2266,7 @@ local initialized, initError = pcall(function()
         end
         local function unsafe()
             local pos = currentTarget()
-            return not pos or farmEnemyNear(pos)
+            return not pos or farmEnemyNear(pos) or farmEnemyNear(initialRoot.Position)
         end
         local function flyTo(target, abortIfUnsafe)
             if flyActive or not valid() then return false end
@@ -2206,28 +2280,8 @@ local initialized, initError = pcall(function()
         while valid() do
             local position = currentTarget()
             if not position or prompt.MaxActivationDistance <= 0 then return false end
-            if farmEnemyNear(position) then
-                local highPoint = position + Vector3.new(0, 75, 0)
-                local _, root = characterRoot()
-                if (root.Position - highPoint).Magnitude > 1 then
-                    if not flyTo(highPoint, false) then return false end
-                elseif not hoverConnection then
-                    startFarmHover()
-                end
-                -- Stay above the Zeni until every observed enemy is >=15 studs
-                -- from the target, or this farm operation is cancelled.
-                while valid() do
-                    if flyActive and not farmFlying then return false end
-                    local latest = currentTarget()
-                    if not latest then return false end
-                    if not farmEnemyNear(latest) then break end
-                    local _, hoveringRoot = characterRoot()
-                    local desired = latest + Vector3.new(0, 75, 0)
-                    if (hoveringRoot.Position - desired).Magnitude > 2 then
-                        if not flyTo(desired, false) then return false end
-                    end
-                    task.wait(0.25)
-                end
+            if farmEvadeAnchor or farmEnemyNear(position) or farmEnemyNear(initialRoot.Position) then
+                if not farmSafety(currentTarget, generation) then return false end
             else
                 local interrupted = false
                 if drawer then
@@ -2251,7 +2305,7 @@ local initialized, initError = pcall(function()
                 local _, root = characterRoot()
                 local currentPosition = currentTarget()
                 if not currentPosition then return false end
-                if farmEnemyNear(currentPosition) then interrupted = true end
+                if farmEnemyNear(currentPosition) or farmEnemyNear(root.Position) then interrupted = true end
                 local alreadyReady = readyInRange and not drawer and (currentPosition - root.Position).Magnitude <= prompt.MaxActivationDistance
                 if not interrupted and not alreadyReady and (currentPosition - root.Position).Magnitude > math.min(2.5, prompt.MaxActivationDistance * 0.75) then
                     local target = currentPosition + Vector3.new(0, math.min(2, prompt.MaxActivationDistance * 0.4), 0)
@@ -2300,6 +2354,8 @@ local initialized, initError = pcall(function()
         farmBlocked[object] = true
         local deadline = os.clock() + 1
         while alive and farmEnabled and not ropeActive and generation == farmGeneration and object.Parent and os.clock() < deadline do
+            refreshPaths()
+            if not farmSafety(nil, generation) then return end
             if farmSlideState(prompt) == "restore" then
                 farmVisited[object] = farmHasZeni(object) and "opened" or "empty"
                 farmBlocked[object] = nil
@@ -2611,6 +2667,7 @@ local initialized, initError = pcall(function()
                         farmBlocked = setmetatable({}, { __mode = "k" })
                         farmAttempts = setmetatable({}, { __mode = "k" })
                     end
+                    if not farmSafety(nil, generation) then return end
                     local jobs = farmJobs(root)
                     local job = jobs[1]
                     if not job then return end
@@ -2619,7 +2676,12 @@ local initialized, initError = pcall(function()
                     if job.category == 1 then
                         if farmGoAndFire(job.prompt, generation, nil, job.fromDrawer) then
                             farmAttempts[job.object] = nil
-                            task.wait(job.fromDrawer and 1 or 1.25)
+                            local untilTime = os.clock() + (job.fromDrawer and 1 or 1.25)
+                            while alive and farmEnabled and not ropeActive and generation == farmGeneration and os.clock() < untilTime do
+                                refreshPaths()
+                                if not farmSafety(nil, generation) then break end
+                                task.wait(0.1)
+                            end
                         end
                     else
                         farmOpenContainer(job, generation)
