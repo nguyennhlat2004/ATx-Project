@@ -2244,7 +2244,7 @@ local initialized, initError = pcall(function()
         end
         return false
     end
-    local function farmGoAndFire(prompt, generation, drawer, readyInRange)
+    local function farmGoAndFire(prompt, generation, drawer)
         if not alive or not farmEnabled or ropeActive or generation ~= farmGeneration or not prompt.Parent or not prompt.Enabled then return false end
         local character = Players.LocalPlayer.Character
         local humanoid = character and character:FindFirstChildWhichIsA("Humanoid")
@@ -2306,23 +2306,13 @@ local initialized, initError = pcall(function()
                 local currentPosition = currentTarget()
                 if not currentPosition then return false end
                 if farmEnemyNear(currentPosition) or farmEnemyNear(root.Position) then interrupted = true end
-                local alreadyReady = readyInRange and not drawer and (currentPosition - root.Position).Magnitude <= prompt.MaxActivationDistance
-                if not interrupted and not alreadyReady and (currentPosition - root.Position).Magnitude > math.min(2.5, prompt.MaxActivationDistance * 0.75) then
+                if not interrupted and (currentPosition - root.Position).Magnitude > math.min(2.5, prompt.MaxActivationDistance * 0.75) then
                     local target = currentPosition + Vector3.new(0, math.min(2, prompt.MaxActivationDistance * 0.4), 0)
                     if not flyTo(target, true) then interrupted = true end
                 end
                 if not valid() then return false end
                 if not interrupted then
                     if not hoverConnection then startFarmHover() end
-                    if not alreadyReady then
-                        local deadline = os.clock() + 1
-                        while valid() and os.clock() < deadline do
-                            if flyActive and not farmFlying then return false end
-                            if unsafe() then interrupted = true break end
-                            task.wait(math.min(0.1, math.max(0, deadline - os.clock())))
-                        end
-                    end
-                    if not valid() then return false end
                     if unsafe() then interrupted = true end
                 end
                 if not interrupted then
@@ -2351,26 +2341,13 @@ local initialized, initError = pcall(function()
         if not object.Parent or not prompt.Parent or not prompt.Enabled then return end
         if farmSlideState(prompt) ~= "search" then return end
         if not farmGoAndFire(prompt, generation, job.category == 2 and object or nil) then return end
-        farmBlocked[object] = true
-        local deadline = os.clock() + 1
-        while alive and farmEnabled and not ropeActive and generation == farmGeneration and object.Parent and os.clock() < deadline do
-            refreshPaths()
-            if not farmSafety(nil, generation) then return end
-            if farmSlideState(prompt) == "restore" then
-                farmVisited[object] = farmHasZeni(object) and "opened" or "empty"
-                farmBlocked[object] = nil
-                return
-            end
-            task.wait(0.1)
-        end
-        if alive and farmEnabled and not ropeActive and generation == farmGeneration and object.Parent then
-            local state = farmSlideState(prompt)
-            if state == "restore" then
-                farmVisited[object] = farmHasZeni(object) and "opened" or "empty"
-                farmBlocked[object] = nil
-            elseif state == "search" then
-                farmBlocked[object] = nil
-            end
+        -- The server may update Search -> Restore asynchronously. Do not block
+        -- the worker: subsequent job scans observe ActionText and mark opened.
+        -- Per-object retry cooldown prevents repeated firing while it changes.
+        farmAttempts[object] = { time = os.clock() }
+        if object.Parent and farmSlideState(prompt) == "restore" then
+            farmVisited[object] = farmHasZeni(object) and "opened" or "empty"
+            farmBlocked[object] = nil
         end
     end
 
@@ -2674,14 +2651,9 @@ local initialized, initError = pcall(function()
                     worked = true
                     farmAttempts[job.object] = { time = os.clock() }
                     if job.category == 1 then
-                        if farmGoAndFire(job.prompt, generation, nil, job.fromDrawer) then
-                            farmAttempts[job.object] = nil
-                            local untilTime = os.clock() + (job.fromDrawer and 1 or 1.25)
-                            while alive and farmEnabled and not ropeActive and generation == farmGeneration and os.clock() < untilTime do
-                                refreshPaths()
-                                if not farmSafety(nil, generation) then break end
-                                task.wait(0.1)
-                            end
+                        if farmGoAndFire(job.prompt, generation, nil) then
+                            -- Cool down this object only; other jobs can start immediately.
+                            farmAttempts[job.object] = { time = os.clock() }
                         end
                     else
                         farmOpenContainer(job, generation)
