@@ -1492,6 +1492,169 @@ local initialized, initError = pcall(function()
         end)
     })
 
+    -- Safe input is deliberately GUI-driven. The outgoing remote observed by
+    -- Safe Spy is never used to set or rotate a dial.
+    local SafeInputSection = Main:AddSection("Auto Open Safe · Beta")
+    local safeInputCurrent = ""
+    local safeInputAnswer = ""
+    local safeInputBusy = false
+    local function safeInputParse(text)
+        if type(text) ~= "string" then return nil end
+        local code = text:upper():gsub("<[^>]->", ""):gsub("[%s,;:%-]", "")
+        if not code:match("^[A-L][A-L][A-L]$") then return nil end
+        return { code:byte(1) - 64, code:byte(2) - 64, code:byte(3) - 64 }
+    end
+    local function safeInputGui()
+        local gui = Players.LocalPlayer:FindFirstChild("PlayerGui")
+        local gameUI = gui and gui:FindFirstChild("GameUI")
+        local lock = gameUI and gameUI:FindFirstChild("SafeLockUI")
+        if not lock then return nil end
+        local node = lock
+        while node and node ~= gui do
+            if node:IsA("GuiObject") and not node.Visible then return nil end
+            if node:IsA("ScreenGui") and not node.Enabled then return nil end
+            node = node.Parent
+        end
+        return lock
+    end
+    local function safeInputButton(lock, index, direction)
+        local circle = lock and lock:FindFirstChild("Circle" .. index)
+        local side = circle and circle:FindFirstChild(direction)
+        if not side then return nil end
+        if side:IsA("GuiButton") then return side end
+        local named = side:FindFirstChild("Button", true)
+        if named and named:IsA("GuiButton") then return named end
+        local descendant = side:FindFirstChildWhichIsA("GuiButton", true)
+        if descendant then return descendant end
+        -- Some versions use a Frame with an InputBegan handler instead.
+        if side:IsA("GuiObject") then return side end
+        return nil
+    end
+    local function safeInputSignal(button)
+        if type(getconnections) ~= "function" then return nil end
+        for _, signalName in ipairs({ "MouseButton1Click", "Activated" }) do
+            local okSignal, signal = pcall(function() return button[signalName] end)
+            if okSignal and signal then
+                local ok, connections = pcall(getconnections, signal)
+                if ok and type(connections) == "table" then
+                    local usable = {}
+                    for _, connection in ipairs(connections) do
+                        local good, canFire = pcall(function()
+                            return connection.Enabled ~= false and (type(connection.Fire) == "function" or type(connection.fire) == "function")
+                        end)
+                        if good and canFire then table.insert(usable, connection) end
+                    end
+                    if #usable > 0 then return usable end
+                end
+            end
+        end
+        return nil
+    end
+    local function safeInputClick(button)
+        if not button or not button.Parent then return false, "Nút xoay không còn tồn tại." end
+        local node = button
+        while node and node ~= Players.LocalPlayer:FindFirstChild("PlayerGui") do
+            if node:IsA("GuiObject") and not node.Visible then return false, "Nút xoay đang bị ẩn." end
+            if node:IsA("ScreenGui") and not node.Enabled then return false, "UI Safe đang bị ẩn." end
+            node = node.Parent
+        end
+        -- Trigger only ONE of the supported methods per click; no duplicate
+        -- signal or remote is fired as a fallback after a partial success.
+        local connections = safeInputSignal(button)
+        if connections then
+            for _, connection in ipairs(connections) do
+                local ok = pcall(function()
+                    local fire = connection.Fire or connection.fire
+                    fire(connection)
+                end)
+                if not ok then return false, "Gọi sự kiện nút thất bại; cần chỉnh lại vị trí hiện tại." end
+            end
+            return true
+        end
+        local okService, virtualInput = pcall(function() return game:GetService("VirtualInputManager") end)
+        if okService and virtualInput then
+            local ok, err = pcall(function()
+                local position, size = button.AbsolutePosition, button.AbsoluteSize
+                if size.X <= 0 or size.Y <= 0 then error("Nút chưa hiển thị.") end
+                local x, y = position.X + size.X / 2, position.Y + size.Y / 2
+                virtualInput:SendMouseButtonEvent(x, y, 0, true, game, 0)
+                task.wait(0.06)
+                virtualInput:SendMouseButtonEvent(x, y, 0, false, game, 0)
+            end)
+            if ok then return true end
+            return false, "Không bấm được UI bằng VirtualInputManager: " .. tostring(err)
+        end
+        if type(firesignal) == "function" then
+            local ok = pcall(function() firesignal(button.MouseButton1Click) end)
+            if ok then return true end
+        end
+        return false, "Executor không hỗ trợ bấm nút Safe."
+    end
+    SafeInputSection:AddInput("SafeInputCurrent", {
+        Title = "Chữ hiện tại trên 3 vòng", Description = "Nhập đúng theo thứ tự vòng 1–3 trước khi chạy",
+        Default = "", Placeholder = "Ví dụ: AAA", Numeric = false, Finished = false,
+        Callback = runCallback(function(value) safeInputCurrent = type(value) == "string" and value or "" end)
+    })
+    SafeInputSection:AddInput("SafeInputAnswer", {
+        Title = "Đáp án Safe (A–L)", Description = "Để trống để thử đọc Hint Paper",
+        Default = "", Placeholder = "Ví dụ: ADB", Numeric = false, Finished = false,
+        Callback = runCallback(function(value) safeInputAnswer = type(value) == "string" and value or "" end)
+    })
+    SafeInputSection:AddButton({
+        Title = "Auto Open Safe (Beta)", Description = "Xoay UI; kiểm tra kết quả và xác nhận thủ công",
+        Callback = runCallback(function()
+            if safeInputBusy then return end
+            local current = safeInputParse(safeInputCurrent)
+            if not current then notify("Nhập đúng 3 chữ hiện tại của vòng, từ A đến L.", 8) return end
+            local answer = safeInputParse(safeInputAnswer)
+            if not answer and not safeInputAnswer:match("%S") then
+                refreshPaths()
+                local _, root = characterRoot()
+                local paper = closestHint(root)
+                local label = paper and hintLabel(paper)
+                answer = label and safeInputParse(label.Text)
+            end
+            if not answer then notify("Không đọc được đáp án A–L; hãy nhập 3 chữ vào ô đáp án.", 8) return end
+            local lock = safeInputGui()
+            if not lock then notify("Mở UI Safe trước khi chạy.", 8) return end
+            local plan = {}
+            for index = 1, 3 do
+                local right = (answer[index] - current[index]) % 12
+                local left = (current[index] - answer[index]) % 12
+                local direction, count = "Right", right
+                if left < right then direction, count = "Left", left end
+                if count > 0 and not safeInputButton(lock, index, direction) then
+                    notify("Không thấy nút " .. direction .. " của Circle" .. index .. ".", 8)
+                    return
+                end
+                table.insert(plan, { index = index, direction = direction, count = count })
+            end
+            safeInputBusy = true
+            task.spawn(function()
+                local ok, err = pcall(function()
+                    local rotations = 0
+                    for _, step in ipairs(plan) do
+                        for _ = 1, step.count do
+                            if not alive or safeInputGui() ~= lock then error("UI Safe đã đóng; hãy kiểm tra lại các vòng.", 0) end
+                            local button = safeInputButton(lock, step.index, step.direction)
+                            local clicked, why = safeInputClick(button)
+                            if not clicked then error(why, 0) end
+                            rotations = rotations + 1
+                            task.wait(0.35)
+                        end
+                    end
+                    if alive then
+                        notify("Đã thử bấm " .. rotations .. " lần. Kiểm tra chữ rồi tự xác nhận Safe.", 10)
+                    end
+                end)
+                safeInputBusy = false
+                -- Do not update the current input automatically: button events
+                -- may be ignored or coalesced by the game.
+                if not ok and alive then notify("Auto Safe dừng: " .. tostring(err), 10) end
+            end)
+        end)
+    })
+
     local Level4Teleport = Main:AddSection("Teleport · Level 4")
 
     local teleportAllDolls
