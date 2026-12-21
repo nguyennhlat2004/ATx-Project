@@ -361,6 +361,8 @@ local initialized, initError = pcall(function()
     local farmBlocked = setmetatable({}, { __mode = "k" })
     local farmAttempts = setmetatable({}, { __mode = "k" })
     local farmPending
+    local farmNextOutside
+    local farmOutsideFlights = setmetatable({}, { __mode = "k" })
     local farmCompleteText = setmetatable({}, { __mode = "k" })
     local instantEnabled = false
     local instantPrompts = {}
@@ -2409,6 +2411,7 @@ local initialized, initError = pcall(function()
             farmEvadeAnchor = nil
             farmEvadeCharacter = nil
             farmPending = nil
+            farmNextOutside = nil
             if not value then
                 if farmFlying then flySerial = flySerial + 1 end
                 if not ropeActive then stopFarmHover() end
@@ -2687,7 +2690,7 @@ local initialized, initError = pcall(function()
         end
         return false
     end
-    local function farmGoAndFire(prompt, generation, drawer, expectedAction, outsideObject)
+    local function farmGoAndFire(prompt, generation, drawer, expectedAction, outsideObject, outsideState)
         if not alive or not farmEnabled or ropeActive or generation ~= farmGeneration or not prompt.Parent or not prompt.Enabled then return false end
         local character = Players.LocalPlayer.Character
         local humanoid = character and character:FindFirstChildWhichIsA("Humanoid")
@@ -2765,20 +2768,46 @@ local initialized, initError = pcall(function()
                     local _, currentRoot = characterRoot()
                     local latestPosition = currentTarget()
                     if not latestPosition or (latestPosition - currentRoot.Position).Magnitude > prompt.MaxActivationDistance then return false end
-                    -- Capture the original CFrame immediately before firing,
-                    -- after the flight, so prior motion is not mistaken for pickup.
-                    local originalCFrame
                     if outsideObject then
-                        local snapshotOk, snapshot = pcall(findPosition, outsideObject)
-                        if not snapshotOk or not snapshot then return false end
-                        originalCFrame = snapshot
+                        -- Some executors yield inside fireproximityprompt even
+                        -- after the object moves. Watch confirmation from the
+                        -- farm thread instead of waiting for that call to return.
+                        if farmOutsideFlights[prompt] then return false end
+                        local state = outsideState or {}
+                        farmOutsideFlights[prompt] = state
+                        state.inFlight = true
+                        task.defer(function()
+                            local held = false
+                            local ok, err = pcall(function()
+                                if not valid() or unsafe() or not outsideObject.Parent then return end
+                                local location = promptPosition(prompt)
+                                if not location or (location - initialRoot.Position).Magnitude > prompt.MaxActivationDistance then return end
+                                if expectedAction ~= nil and farmSlideState(prompt) ~= expectedAction then return end
+                                -- Snapshot at the actual fire point, after flight.
+                                local snapshot = findPosition(outsideObject)
+                                if not snapshot then error("Không đọc được CFrame Zeni ngoài.") end
+                                -- If an earlier fire already moved the object,
+                                -- let the watcher confirm it rather than re-fire.
+                                if state.started and state.originalCFrame and snapshot ~= state.originalCFrame then return end
+                                acquireHold(prompt, "farm")
+                                held = true
+                                if not state.started then state.originalCFrame = snapshot end
+                                state.started = true
+                                fireproximityprompt(prompt)
+                            end)
+                            if held then releaseHold(prompt, "farm") end
+                            if farmOutsideFlights[prompt] == state then farmOutsideFlights[prompt] = nil end
+                            state.inFlight = false
+                            if not ok then backgroundError(err) end
+                        end)
+                        return true, nil, state
                     end
                     local ok = pcall(function()
                         acquireHold(prompt, "farm")
                         fireproximityprompt(prompt)
                     end)
                     releaseHold(prompt, "farm")
-                    return ok, originalCFrame
+                    return ok
                 elseif not unsafe() then
                     -- Flight failed for a reason other than an approaching enemy.
                     return false
@@ -2788,18 +2817,21 @@ local initialized, initError = pcall(function()
         return false
     end
 
-    local function farmWaitForConfirmation(job, generation, initialAction, originalCFrame)
+    local function farmWaitForConfirmation(job, generation, initialAction, originalCFrame, outsideState)
         local object, prompt = job.object, job.prompt
         local character = Players.LocalPlayer.Character
         local lastTarget = prompt.Parent and promptPosition(prompt) or nil
         local lastAttempt, lastRefresh = os.clock(), -math.huge
         while alive and farmEnabled and not ropeActive and generation == farmGeneration and Players.LocalPlayer.Character == character do
             if not object.Parent then return true end -- disappeared, no longer available
-            if job.category == 1 and job.outside and originalCFrame then
+            local baseline = outsideState and outsideState.originalCFrame or originalCFrame
+            local fireStarted = not outsideState or outsideState.started == true
+            if job.category == 1 and job.outside and fireStarted and baseline then
                 local ok, currentCFrame = pcall(findPosition, object)
-                if ok and currentCFrame and currentCFrame ~= originalCFrame then
-                    -- Movement is only a client-visible signal, not proof of
-                    -- the server crediting Zeni. Do not permanently blacklist.
+                if ok and currentCFrame and currentCFrame ~= baseline then
+                    -- Don't pick the same moved object for the very next job
+                    -- when another job exists. This is not a permanent cache.
+                    farmNextOutside = object
                     return true
                 end
             end
@@ -2844,7 +2876,7 @@ local initialized, initError = pcall(function()
             local sameAction = job.category == 1 and text == initialAction or job.category ~= 1 and text == "search"
             if prompt.Parent and prompt.Enabled and sameAction and os.clock() - lastAttempt >= 1.25 then
                 lastAttempt = os.clock()
-                farmGoAndFire(prompt, generation, job.category == 2 and object or nil, initialAction)
+                farmGoAndFire(prompt, generation, job.category == 2 and object or nil, initialAction, job.outside and object or nil, outsideState)
             end
             task.wait() -- next scheduler tick; no fixed post-pickup delay
         end
@@ -3168,22 +3200,32 @@ local initialized, initError = pcall(function()
                     if farmPending then
                         worked = true
                         local pending = farmPending
-                        if farmApi.waitForConfirmation(pending.job, generation, pending.initialAction, pending.originalCFrame) and farmPending == pending then farmPending = nil end
+                        if farmApi.waitForConfirmation(pending.job, generation, pending.initialAction, pending.originalCFrame, pending.outsideState) and farmPending == pending then farmPending = nil end
                         return
                     end
                     if not farmApi.safety(nil, generation) then return end
                     local jobs = farmApi.jobs(root)
                     local job = jobs[1]
+                    -- Deprioritize the just-confirmed outside object for this
+                    -- planning pass only; no lasting blacklist while it exists.
+                    local excluded = farmNextOutside
+                    farmNextOutside = nil
+                    if excluded and job and job.object == excluded then
+                        job = nil
+                        for _, candidate in ipairs(jobs) do
+                            if candidate.object ~= excluded then job = candidate break end
+                        end
+                    end
                     if not job then return end
                     worked = true
                     farmAttempts[job.object] = { time = os.clock() }
                     if job.category == 1 then
                         local initialAction = farmApi.slideState(job.prompt)
-                        local fired, originalCFrame = farmApi.goAndFire(job.prompt, generation, nil, initialAction, job.outside and job.object or nil)
+                        local fired, originalCFrame, outsideState = farmApi.goAndFire(job.prompt, generation, nil, initialAction, job.outside and job.object or nil)
                         if fired then
-                            local pending = { job = job, initialAction = initialAction, originalCFrame = originalCFrame }
+                            local pending = { job = job, initialAction = initialAction, originalCFrame = originalCFrame, outsideState = outsideState }
                             farmPending = pending
-                            if farmApi.waitForConfirmation(job, generation, initialAction, originalCFrame) and farmPending == pending then farmPending = nil end
+                            if farmApi.waitForConfirmation(job, generation, initialAction, originalCFrame, outsideState) and farmPending == pending then farmPending = nil end
                         end
                     else
                         farmApi.openContainer(job, generation)
