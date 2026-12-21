@@ -1533,92 +1533,174 @@ local initialized, initError = pcall(function()
         end
         return lock
     end
-    local function safeInputButton(lock, index, direction)
+    local function safeInputButtons(lock, index, direction)
         local circle = lock and lock:FindFirstChild("Circle" .. index)
         local side = circle and circle:FindFirstChild(direction)
-        if not side then return nil end
-        if side:IsA("GuiButton") then return side end
+        if not side then return {} end
+        local buttons, seen = {}, {}
+        local function add(object)
+            if object and object:IsA("GuiObject") and not seen[object] then
+                seen[object] = true
+                table.insert(buttons, object)
+            end
+        end
+        if side:IsA("GuiButton") then add(side) end
         local named = side:FindFirstChild("Button", true)
-        if named and named:IsA("GuiButton") then return named end
-        local descendant = side:FindFirstChildWhichIsA("GuiButton", true)
-        if descendant then return descendant end
-        -- Some versions use a Frame with an InputBegan handler instead.
-        if side:IsA("GuiObject") then return side end
-        return nil
+        if named and named:IsA("GuiButton") then add(named) end
+        for _, object in ipairs(side:GetDescendants()) do
+            if object:IsA("GuiButton") then add(object) end
+        end
+        add(side) -- A Frame may own event connections instead of its child.
+        return buttons
     end
-    local function safeInputSignal(button)
-        if type(getconnections) ~= "function" then return nil end
-        for _, signalName in ipairs({ "MouseButton1Click", "Activated" }) do
-            local okSignal, signal = pcall(function() return button[signalName] end)
-            if okSignal and signal then
-                local ok, connections = pcall(getconnections, signal)
-                if ok and type(connections) == "table" then
-                    local usable = {}
-                    for _, connection in ipairs(connections) do
-                        -- Some executors throw for unsupported connection
-                        -- properties; check the two spellings independently.
-                        local okEnabled, enabled = pcall(function() return connection.Enabled end)
-                        local okFire, fire = pcall(function() return connection.Fire end)
-                        if not okFire or type(fire) ~= "function" then
-                            okFire, fire = pcall(function() return connection.fire end)
+    local function safeInputVisible(button)
+        if not button or not button.Parent then return false end
+        local node = button
+        local gui = Players.LocalPlayer:FindFirstChild("PlayerGui")
+        while node and node ~= gui do
+            if node:IsA("GuiObject") and not node.Visible then return false end
+            if node:IsA("ScreenGui") and not node.Enabled then return false end
+            node = node.Parent
+        end
+        return node == gui
+    end
+    -- Visual change is only an indication that the UI reacted; it does not
+    -- prove the correct letter or server-side unlock. Ignore button animation.
+    local function safeInputVisual(lock, index)
+        local circle = lock and lock:FindFirstChild("Circle" .. index)
+        if not circle then return nil end
+        local values = {}
+        local objects = { circle }
+        for _, item in ipairs(circle:GetDescendants()) do table.insert(objects, item) end
+        for i, object in ipairs(objects) do
+            if object:IsA("GuiObject") and not object:IsA("GuiButton") then
+                local ok, value = pcall(function()
+                    local entry = tostring(i) .. ":" .. tostring(object.Rotation) .. ":" .. tostring(object.Position)
+                    if object:IsA("TextLabel") or object:IsA("TextBox") then entry ..= ":" .. object.Text end
+                    if object:IsA("ImageLabel") then
+                        entry ..= ":" .. object.Image .. ":" .. tostring(object.ImageRectOffset) .. ":" .. tostring(object.ImageRectSize)
+                    end
+                    return entry
+                end)
+                if ok then table.insert(values, value) end
+            end
+        end
+        return #values > 0 and table.concat(values, "|") or nil
+    end
+    local function safeInputMethods(button)
+        local methods = {}
+        -- Each method triggers only one signal, never an arbitrary series of
+        -- down/up/click events that might turn the dial more than once.
+        for _, signalName in ipairs({ "MouseButton1Click", "Activated", "MouseButton1Down", "MouseButton1Up" }) do
+            local function fireArguments()
+                if signalName == "MouseButton1Down" or signalName == "MouseButton1Up" then
+                    local p, size = button.AbsolutePosition, button.AbsoluteSize
+                    return p.X + size.X / 2, p.Y + size.Y / 2
+                end
+                if signalName == "Activated" then return nil, 1 end
+                return
+            end
+            local ok, signal = pcall(function() return button[signalName] end)
+            if ok and signal then
+                if type(getconnections) == "function" then
+                    local got, list = pcall(getconnections, signal)
+                    if got and type(list) == "table" then
+                        local fires, callbacks = {}, {}
+                        for _, connection in ipairs(list) do
+                            local enabledOk, enabled = pcall(function() return connection.Enabled end)
+                            if not enabledOk or enabled ~= false then
+                                local fireOk, fire = pcall(function() return connection.Fire end)
+                                if not fireOk or type(fire) ~= "function" then
+                                    fireOk, fire = pcall(function() return connection.fire end)
+                                end
+                                if fireOk and type(fire) == "function" then table.insert(fires, {connection, fire}) end
+                                local fnOk, fn = pcall(function() return connection.Function end)
+                                if fnOk and type(fn) == "function" then table.insert(callbacks, fn) end
+                            end
                         end
-                        if (not okEnabled or enabled ~= false) and okFire and type(fire) == "function" then
-                            table.insert(usable, { connection = connection, fire = fire })
+                        if #fires > 0 then
+                            table.insert(methods, { name = "getconnections.Fire/" .. signalName, call = function()
+                                for _, pair in ipairs(fires) do pair[2](pair[1], fireArguments()) end
+                            end })
+                        end
+                        if #callbacks > 0 then
+                            table.insert(methods, { name = "getconnections.Function/" .. signalName, call = function()
+                                for _, fn in ipairs(callbacks) do fn(fireArguments()) end
+                            end })
                         end
                     end
-                    if #usable > 0 then return usable end
+                end
+                if type(firesignal) == "function" then
+                    table.insert(methods, { name = "firesignal/" .. signalName, call = function() firesignal(signal, fireArguments()) end })
                 end
             end
         end
-        return nil
-    end
-    local function safeInputClick(button)
-        if not button or not button.Parent then return false, "Nút xoay không còn tồn tại." end
-        local node = button
-        while node and node ~= Players.LocalPlayer:FindFirstChild("PlayerGui") do
-            if node:IsA("GuiObject") and not node.Visible then return false, "Nút xoay đang bị ẩn." end
-            if node:IsA("ScreenGui") and not node.Enabled then return false, "UI Safe đang bị ẩn." end
-            node = node.Parent
+        -- Executor mouse primitives are optional. Move to the actual button
+        -- center before clicking; never use a stale cursor position.
+        if type(mousemoveabs) == "function" and type(mouse1click) == "function" then
+            table.insert(methods, { name = "mousemoveabs + mouse1click", call = function()
+                local p, z = button.AbsolutePosition, button.AbsoluteSize
+                if z.X <= 0 or z.Y <= 0 then error("Nút chưa có kích thước.") end
+                mousemoveabs(p.X + z.X / 2, p.Y + z.Y / 2)
+                mouse1click()
+            end })
         end
-        -- Trigger only ONE of the supported methods per click; no duplicate
-        -- signal or remote is fired as a fallback after a partial success.
-        local connections = safeInputSignal(button)
-        if connections then
-            for _, item in ipairs(connections) do
-                local ok = pcall(item.fire, item.connection)
-                if not ok then return false, "Gọi sự kiện nút thất bại; cần chỉnh lại vị trí hiện tại." end
-            end
-            return true
-        end
-        local virtualError
-        local okService, virtualInput = pcall(function() return game:GetService("VirtualInputManager") end)
-        if okService and virtualInput then
-            local okDown, result = pcall(function()
-                local position, size = button.AbsolutePosition, button.AbsoluteSize
-                if size.X <= 0 or size.Y <= 0 then error("Nút chưa hiển thị.") end
-                local x, y = position.X + size.X / 2, position.Y + size.Y / 2
-                virtualInput:SendMouseButtonEvent(x, y, 0, true, game, 0)
-                return { x = x, y = y }
-            end)
-            if okDown then
+        if type(mousemoveabs) == "function" and type(mouse1press) == "function" and type(mouse1release) == "function" then
+            table.insert(methods, { name = "mousemoveabs + mouse1press/release", call = function()
+                local p, z = button.AbsolutePosition, button.AbsoluteSize
+                if z.X <= 0 or z.Y <= 0 then error("Nút chưa có kích thước.") end
+                mousemoveabs(p.X + z.X / 2, p.Y + z.Y / 2)
+                mouse1press()
                 task.wait(0.06)
-                local okUp = pcall(function()
-                    virtualInput:SendMouseButtonEvent(result.x, result.y, 0, false, game, 0)
-                end)
-                if okUp then return true end
-                -- The press may already have fired: never issue a second click.
-                return false, "Nhấn UI được nhưng nhả chuột thất bại; hãy kiểm tra lại vòng."
+                mouse1release()
+            end })
+        end
+        return methods
+    end
+    local safeInputPreferred
+    local function safeInputClick(lock, index, direction)
+        local buttons = safeInputButtons(lock, index, direction)
+        if #buttons == 0 then return false, "Không thấy nút " .. direction .. " của Circle" .. index .. "." end
+        local methods = {}
+        for _, button in ipairs(buttons) do
+            if safeInputVisible(button) then
+                for _, method in ipairs(safeInputMethods(button)) do
+                    method.button = button
+                    table.insert(methods, method)
+                end
             end
-            -- Service existence doesn't imply the executor may send input.
-            -- If mouse-down failed, no click was issued and firesignal is safe
-            -- to try as the next backend.
-            virtualError = tostring(result)
         end
-        if type(firesignal) == "function" then
-            local ok = pcall(function() firesignal(button.MouseButton1Click) end)
-            if ok then return true end
+        if #methods == 0 then return false, "Không có cách nhấn UI khả dụng ngoài VIM." end
+        if safeInputPreferred then
+            for i, method in ipairs(methods) do
+                if method.name == safeInputPreferred then table.insert(methods, 1, table.remove(methods, i)) break end
+            end
         end
-        return false, virtualError and ("Không bấm được nút Safe: " .. virtualError) or "Executor không hỗ trợ bấm nút Safe."
+        local tried, lastError = {}, nil
+        for _, method in ipairs(methods) do
+            if not alive or safeInputGui() ~= lock then return false, "UI Safe đã đóng." end
+            if safeInputVisible(method.button) then
+                local before = safeInputVisual(lock, index)
+                if not before then return false, "Không đọc được trạng thái vòng để kiểm tra; dừng để tránh bấm sai." end
+                table.insert(tried, method.name)
+                local ok, err = pcall(method.call)
+                if not ok then lastError = tostring(err) end
+                -- Even if a method errors, it may have partially executed.
+                -- Observe before trying another method and never assume a
+                -- successful Lua call means that the game accepted the click.
+                for _ = 1, 5 do
+                    task.wait(0.15)
+                    if not alive or safeInputGui() ~= lock then return false, "UI Safe đã đóng; kiểm tra lại vòng." end
+                    local after = safeInputVisual(lock, index)
+                    if after and after ~= before then
+                        safeInputPreferred = method.name
+                        return true, method.name
+                    end
+                end
+            end
+        end
+        local suffix = lastError and ("; lỗi cuối: " .. lastError:sub(1, 120)) or ""
+        return false, "Chưa thấy Circle" .. index .. " thay đổi sau " .. #tried .. " cách. Kiểm tra chữ hiện tại trước khi thử lại" .. suffix
     end
     SafeInputSection:AddInput("SafeInputCurrent", {
         Title = "Chữ hiện tại trên 3 vòng", Description = "Nhập đúng theo thứ tự vòng 1–3 trước khi chạy",
@@ -1629,6 +1711,24 @@ local initialized, initError = pcall(function()
         Title = "Đáp án Safe (A–L)", Description = "Để trống để thử đọc Hint Paper",
         Default = "", Placeholder = "Ví dụ: ADB", Numeric = false, Finished = false,
         Callback = runCallback(function(value) safeInputAnswer = type(value) == "string" and value or "" end)
+    })
+    SafeInputSection:AddButton({
+        Title = "Test bấm Safe: Circle1 Right",
+        Description = "Thử từng cách ngoài VIM; vòng có thể xoay, kiểm tra chữ sau khi thử.",
+        Callback = runCallback(function()
+            if safeInputBusy then return end
+            local lock = safeInputGui()
+            if not lock then notify("Mở UI Safe trước khi thử.", 8) return end
+            safeInputBusy = true
+            task.spawn(function()
+                local ok, changed, detail = pcall(safeInputClick, lock, 1, "Right")
+                safeInputBusy = false
+                if alive then
+                    if ok and changed then notify("Vòng có phản hồi với " .. tostring(detail) .. ". Kiểm tra chữ hiện tại.", 9)
+                    else notify("Test Safe dừng: " .. tostring(ok and detail or changed), 10) end
+                end
+            end)
+        end)
     })
     SafeInputSection:AddButton({
         Title = "Auto Open Safe (Beta)", Description = "Xoay UI; kiểm tra kết quả và xác nhận thủ công",
@@ -1653,7 +1753,7 @@ local initialized, initError = pcall(function()
                 local left = (current[index] - answer[index]) % 12
                 local direction, count = "Right", right
                 if left < right then direction, count = "Left", left end
-                if count > 0 and not safeInputButton(lock, index, direction) then
+                if count > 0 and #safeInputButtons(lock, index, direction) == 0 then
                     notify("Không thấy nút " .. direction .. " của Circle" .. index .. ".", 8)
                     return
                 end
@@ -1666,15 +1766,14 @@ local initialized, initError = pcall(function()
                     for _, step in ipairs(plan) do
                         for _ = 1, step.count do
                             if not alive or safeInputGui() ~= lock then error("UI Safe đã đóng; hãy kiểm tra lại các vòng.", 0) end
-                            local button = safeInputButton(lock, step.index, step.direction)
-                            local clicked, why = safeInputClick(button)
+                            local clicked, why = safeInputClick(lock, step.index, step.direction)
                             if not clicked then error(why, 0) end
                             rotations = rotations + 1
                             task.wait(0.35)
                         end
                     end
                     if alive then
-                        notify("Đã thử bấm " .. rotations .. " lần. Kiểm tra chữ rồi tự xác nhận Safe.", 10)
+                        notify("Đã thấy vòng phản hồi " .. rotations .. " lần (" .. tostring(safeInputPreferred or "không rõ") .. "). Kiểm tra chữ rồi tự xác nhận Safe.", 10)
                     end
                 end)
                 safeInputBusy = false
