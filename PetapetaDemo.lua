@@ -360,6 +360,8 @@ local initialized, initError = pcall(function()
     local farmVisited = setmetatable({}, { __mode = "k" })
     local farmBlocked = setmetatable({}, { __mode = "k" })
     local farmAttempts = setmetatable({}, { __mode = "k" })
+    local farmPending
+    local farmCompleteText = setmetatable({}, { __mode = "k" })
     local instantEnabled = false
     local instantPrompts = {}
     local instantConnections = {}
@@ -2406,6 +2408,7 @@ local initialized, initError = pcall(function()
             farmGeneration = farmGeneration + 1
             farmEvadeAnchor = nil
             farmEvadeCharacter = nil
+            farmPending = nil
             if not value then
                 if farmFlying then flySerial = flySerial + 1 end
                 if not ropeActive then stopFarmHover() end
@@ -2415,6 +2418,9 @@ local initialized, initError = pcall(function()
         end)
     })
 
+    -- Keep farm helpers in their own scope for executors with a 200-local limit.
+    local farmApi = {}
+    do
     local function farmPromptIn(object, named)
         if not object then return nil end
         for _, prompt in ipairs(object:GetDescendants()) do
@@ -2466,6 +2472,10 @@ local initialized, initError = pcall(function()
         end
         local function addJob(category, object, prompt, fromDrawer)
             if not prompt or not prompt.Parent or not prompt.Enabled then return end
+            if category == 1 and farmCompleteText[object] then
+                if farmSlideState(prompt) == farmCompleteText[object] then return end
+                farmCompleteText[object] = nil
+            end
             if category ~= 1 and (farmVisited[object] or farmBlocked[object]) then return end
             local attempt = farmAttempts[object]
             if attempt and os.clock() - attempt.time < (category == 1 and 1.25 or 2) then return end
@@ -2536,20 +2546,37 @@ local initialized, initError = pcall(function()
         end)
         return jobs
     end
-    local function farmEnemyNear(position)
+    local function farmEnemyPosition(enemy)
+        if not enemy or not enemy.Parent then return nil end
+        local ok, result = pcall(function()
+            local part = enemy:FindFirstChild("HumanoidRootPart", true) or enemy.PrimaryPart or enemy:FindFirstChildWhichIsA("BasePart", true)
+            return part and part:IsA("BasePart") and part.Parent and part.Position or nil
+        end)
+        return ok and result or nil
+    end
+    local function farmThreat(reference, target)
+        local chosen, position, closest, chosenReference
         for enemy in pairs(enemies) do
-            if enemy.Parent then
-                local ok, near = pcall(function()
-                    local part = enemy:FindFirstChild("HumanoidRootPart", true) or enemy.PrimaryPart or enemy:FindFirstChildWhichIsA("BasePart", true)
-                    return part and part:IsA("BasePart") and part.Parent and (part.Position - position).Magnitude <= 60
-                end)
-                if ok and near then return true end
+            local pos = farmEnemyPosition(enemy)
+            if pos then
+                local distance = (pos - reference).Magnitude
+                local nearReference = reference
+                if target then
+                    local other = (pos - target).Magnitude
+                    if other < distance then distance, nearReference = other, target end
+                end
+                if distance <= 60 and (not closest or distance < closest) then
+                    chosen, position, closest, chosenReference = enemy, pos, distance, nearReference
+                end
             end
         end
-        return false
+        return chosen, position, chosenReference
     end
-    -- Keep a fixed ground reference throughout an evade cycle. Never test the
-    -- elevated player to decide whether to descend: that would oscillate.
+    local function farmEnemyNear(position)
+        return farmThreat(position, nil) ~= nil
+    end
+    -- The saved position is fixed throughout the evade cycle; never compare
+    -- an elevated/moving player with the enemy as the return reference.
     local function farmSafety(targetPosition, generation)
         local function active()
             return alive and farmEnabled and not ropeActive and generation == farmGeneration
@@ -2559,20 +2586,61 @@ local initialized, initError = pcall(function()
         if farmEvadeCharacter ~= character then
             farmEvadeAnchor, farmEvadeCharacter = nil, nil
         end
+        local savedTarget
         local function target()
-            if type(targetPosition) == "function" then return targetPosition() end
-            return targetPosition
+            local position
+            if type(targetPosition) == "function" then
+                position = targetPosition()
+            else
+                position = targetPosition
+            end
+            if position then savedTarget = position end
+            return savedTarget
         end
         local function threatened(reference)
-            local position = target()
-            return farmEnemyNear(reference) or (position and farmEnemyNear(position))
+            return farmThreat(reference, target()) ~= nil
         end
         if not farmEvadeAnchor then
             if not threatened(root.Position) then return true end
-            farmEvadeAnchor = root.Position
-            farmEvadeCharacter = character
+            farmEvadeAnchor, farmEvadeCharacter = root.Position, character
         end
         local anchor = farmEvadeAnchor
+        refreshPaths()
+        local enemy, firstPosition, passReference = farmThreat(anchor, target())
+        if not enemy then
+            -- A cancelled earlier cycle may leave the character displaced.
+            passReference = anchor
+        end
+        local secondPosition = firstPosition
+        local elapsed = 0
+        if enemy then
+            local started = os.clock()
+            task.wait(0.15)
+            elapsed = math.max(os.clock() - started, 0.001)
+            if not active() or Players.LocalPlayer.Character ~= character or not root.Parent then return false end
+            refreshPaths()
+            secondPosition = farmEnemyPosition(enemy)
+        end
+        local dx, dz = 0, 0
+        if firstPosition and secondPosition then
+            dx = (secondPosition.X - firstPosition.X) / elapsed
+            dz = (secondPosition.Z - firstPosition.Z) / elapsed
+        end
+        -- If the sampled enemy is stationary, choose the cardinal direction
+        -- away from it; no movement direction is inferred from a zero vector.
+        if math.max(math.abs(dx), math.abs(dz)) < 0.25 then
+            local current = secondPosition or firstPosition
+            if current then dx, dz = anchor.X - current.X, anchor.Z - current.Z end
+            if math.max(math.abs(dx), math.abs(dz)) < 0.001 then dx = 1 end
+        end
+        local unit
+        if math.abs(dx) >= math.abs(dz) then
+            unit = Vector3.new(dx >= 0 and 1 or -1, 0, 0)
+        else
+            unit = Vector3.new(0, 0, dz >= 0 and 1 or -1)
+        end
+        local escape = enemy and (anchor + unit * 30) or root.Position
+        local passed = not enemy or not secondPosition or (secondPosition - passReference):Dot(unit) >= 0
         local function fly(point, cancel)
             if not active() or flyActive then return false end
             stopFarmHover()
@@ -2584,38 +2652,42 @@ local initialized, initError = pcall(function()
         end
         while active() and Players.LocalPlayer.Character == character and root.Parent do
             refreshPaths()
-            local high = anchor + Vector3.new(0, 125, 0)
-            if (root.Position - high).Magnitude > 1 then
-                if not fly(high, function() return not active() end) then return false end
+            if (root.Position - escape).Magnitude > 1 then
+                if not fly(escape, function() return not active() end) then return false end
             elseif not hoverConnection then
                 startFarmHover()
             end
             while active() and Players.LocalPlayer.Character == character and root.Parent do
                 refreshPaths()
-                if not threatened(anchor) then break end
-                task.wait(0.2)
+                local current = farmEnemyPosition(enemy)
+                if enemy and not enemy.Parent then passed = true end
+                if current and (current - passReference):Dot(unit) >= 0 then passed = true end
+                -- Wait for the enemy to pass the closest original reference,
+                -- and for all enemies to be clear of both references and the
+                -- escape point. No repeated Y offsets or moving-root checks.
+                if passed and not threatened(anchor) and not farmEnemyNear(escape) then break end
+                task.wait(0.1)
             end
             if not active() or Players.LocalPlayer.Character ~= character or not root.Parent then return false end
-            -- If a threat returns while descending, abort and climb to the SAME anchor.
-            local descended = fly(anchor, function()
+            local returned = fly(anchor, function()
                 if not active() then return true end
                 refreshPaths()
-                return threatened(anchor)
+                return threatened(anchor) or farmEnemyNear(escape)
             end)
-            if descended then
+            if returned then
                 refreshPaths()
-                if not threatened(anchor) then
+                if not threatened(anchor) and not farmEnemyNear(escape) then
                     farmEvadeAnchor, farmEvadeCharacter = nil, nil
                     return true
                 end
-            elseif not active() or not threatened(anchor) then
+            elseif not active() or (not threatened(anchor) and not farmEnemyNear(escape)) then
                 return false
             end
             task.wait(0.05)
         end
         return false
     end
-    local function farmGoAndFire(prompt, generation, drawer)
+    local function farmGoAndFire(prompt, generation, drawer, expectedAction)
         if not alive or not farmEnabled or ropeActive or generation ~= farmGeneration or not prompt.Parent or not prompt.Enabled then return false end
         local character = Players.LocalPlayer.Character
         local humanoid = character and character:FindFirstChildWhichIsA("Humanoid")
@@ -2687,7 +2759,9 @@ local initialized, initError = pcall(function()
                     if unsafe() then interrupted = true end
                 end
                 if not interrupted then
-                    if (drawer or prompt.Name == "slidePrompt") and prompt.ActionText:lower():match("^%s*(.-)%s*$") ~= "search" then return false end
+                    local latestAction = farmSlideState(prompt)
+                    if expectedAction ~= nil and latestAction ~= expectedAction then return false end
+                    if (drawer or prompt.Name == "slidePrompt") and latestAction ~= "search" then return false end
                     local _, currentRoot = characterRoot()
                     local latestPosition = currentTarget()
                     if not latestPosition or (latestPosition - currentRoot.Position).Magnitude > prompt.MaxActivationDistance then return false end
@@ -2706,20 +2780,75 @@ local initialized, initError = pcall(function()
         return false
     end
 
-    local function farmOpenContainer(job, generation)
-        local object = job.object
-        local prompt = job.prompt
-        if not object.Parent or not prompt.Parent or not prompt.Enabled then return end
-        if farmSlideState(prompt) ~= "search" then return end
-        if not farmGoAndFire(prompt, generation, job.category == 2 and object or nil) then return end
-        -- The server may update Search -> Restore asynchronously. Do not block
-        -- the worker: subsequent job scans observe ActionText and mark opened.
-        -- Per-object retry cooldown prevents repeated firing while it changes.
-        farmAttempts[object] = { time = os.clock() }
-        if object.Parent and farmSlideState(prompt) == "restore" then
-            farmVisited[object] = farmHasZeni(object) and "opened" or "empty"
-            farmBlocked[object] = nil
+    local function farmWaitForConfirmation(job, generation, initialAction)
+        local object, prompt = job.object, job.prompt
+        local character = Players.LocalPlayer.Character
+        local lastTarget = prompt.Parent and promptPosition(prompt) or nil
+        local lastAttempt, lastRefresh = os.clock(), -math.huge
+        while alive and farmEnabled and not ropeActive and generation == farmGeneration and Players.LocalPlayer.Character == character do
+            if not object.Parent then return true end -- disappeared, no longer available
+            if not prompt.Parent then
+                if job.category == 1 then return true end
+                local replacement = farmSlidePrompt(object)
+                if replacement and replacement.Parent then prompt = replacement end
+            end
+            local text = farmSlideState(prompt)
+            if job.category == 1 then
+                -- Disabled/removed indicates that the prompt is no longer
+                -- available. Only explicit success text is accepted; arbitrary
+                -- changes such as a new prompt action are not proof of pickup.
+                if not prompt.Parent or not prompt.Enabled then return true end
+                if text == "collected" or text == "picked up" or text == "obtained" or text == "claimed" or (initialAction == "search" and text == "restore") then
+                    farmCompleteText[object] = text -- skip only while this success text remains
+                    return true
+                end
+            else
+                if text == "restore" then
+                    farmVisited[object] = farmHasZeni(object) and "opened" or "empty"
+                    farmBlocked[object] = nil
+                    return true
+                end
+            end
+            if prompt.Parent then lastTarget = promptPosition(prompt) or lastTarget end
+            local _, root = characterRoot()
+            if os.clock() - lastRefresh >= 0.2 then
+                refreshPaths()
+                lastRefresh = os.clock()
+            end
+            if farmEvadeAnchor or farmEnemyNear(root.Position) or (lastTarget and farmEnemyNear(lastTarget)) then
+                if not farmSafety(function() return lastTarget end, generation) then return false end
+            end
+            -- Never leave for another item without confirmation. If the same
+            -- original action remains enabled, retry it at a limited rate;
+            -- don't fire a different ActionText that appeared later.
+            local sameAction = job.category == 1 and text == initialAction or job.category ~= 1 and text == "search"
+            if prompt.Parent and prompt.Enabled and sameAction and os.clock() - lastAttempt >= 1.25 then
+                lastAttempt = os.clock()
+                farmGoAndFire(prompt, generation, job.category == 2 and object or nil, initialAction)
+            end
+            task.wait() -- next scheduler tick; no fixed post-pickup delay
         end
+        return false
+    end
+    local function farmOpenContainer(job, generation)
+        local object, prompt = job.object, job.prompt
+        if not object.Parent or not prompt.Parent or not prompt.Enabled then return false end
+        local initialAction = farmSlideState(prompt)
+        if initialAction ~= "search" then return false end
+        if not farmGoAndFire(prompt, generation, job.category == 2 and object or nil) then return false end
+        local pending = { job = job, initialAction = initialAction }
+        farmPending = pending
+        local confirmed = farmWaitForConfirmation(job, generation, initialAction)
+        if confirmed and farmPending == pending then farmPending = nil end
+        return confirmed
+    end
+
+    farmApi.jobs = farmJobs
+    farmApi.safety = farmSafety
+    farmApi.goAndFire = farmGoAndFire
+    farmApi.waitForConfirmation = farmWaitForConfirmation
+    farmApi.openContainer = farmOpenContainer
+    farmApi.slideState = farmSlideState
     end
 
     local configPath = "PetapetaDemo_Config.json"
@@ -3014,20 +3143,29 @@ local initialized, initError = pcall(function()
                         farmVisited = setmetatable({}, { __mode = "k" })
                         farmBlocked = setmetatable({}, { __mode = "k" })
                         farmAttempts = setmetatable({}, { __mode = "k" })
+                        farmCompleteText = setmetatable({}, { __mode = "k" })
                     end
-                    if not farmSafety(nil, generation) then return end
-                    local jobs = farmJobs(root)
+                    if farmPending then
+                        worked = true
+                        local pending = farmPending
+                        if farmApi.waitForConfirmation(pending.job, generation, pending.initialAction) and farmPending == pending then farmPending = nil end
+                        return
+                    end
+                    if not farmApi.safety(nil, generation) then return end
+                    local jobs = farmApi.jobs(root)
                     local job = jobs[1]
                     if not job then return end
                     worked = true
                     farmAttempts[job.object] = { time = os.clock() }
                     if job.category == 1 then
-                        if farmGoAndFire(job.prompt, generation, nil) then
-                            -- Cool down this object only; other jobs can start immediately.
-                            farmAttempts[job.object] = { time = os.clock() }
+                        local initialAction = farmApi.slideState(job.prompt)
+                        if farmApi.goAndFire(job.prompt, generation, nil, initialAction) then
+                            local pending = { job = job, initialAction = initialAction }
+                            farmPending = pending
+                            if farmApi.waitForConfirmation(job, generation, initialAction) and farmPending == pending then farmPending = nil end
                         end
                     else
-                        farmOpenContainer(job, generation)
+                        farmApi.openContainer(job, generation)
                     end
                 end)
             end
