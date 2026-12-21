@@ -1308,6 +1308,7 @@ local initialized, initError = pcall(function()
     local SafeSpySection = Main:AddSection("Safe Spy · Level 2–3")
     local safeSpyEnabled = false
     local safeSpyInstalled = false
+    local safeSpyMode = "off"
     local safeSpyLabel = ""
     local safeSpyEntries = {}
     local safeSpyWriteWarned = false
@@ -1386,7 +1387,16 @@ local initialized, initError = pcall(function()
         end
         return ok
     end
+    -- This is an assumption, not a reading of game state or a captured arg.
+    local function safeSpyGuess(label)
+        if type(label) ~= "string" then return nil end
+        local code = label:upper():gsub("[%s,;:%-]", "")
+        if not code:match("^[A-L][A-L][A-L]$") then return nil end
+        return { code:byte(1) - 64, code:byte(2) - 64, code:byte(3) - 64 }
+    end
     local function safeSpyAppend(entry)
+        entry.mode = entry.mode or safeSpyMode
+        entry.guessedAlphabet123 = safeSpyGuess(entry.label)
         if #safeSpyEntries >= 150 then table.remove(safeSpyEntries, 1) end
         table.insert(safeSpyEntries, entry)
         safeSpyFlush()
@@ -1394,7 +1404,6 @@ local initialized, initError = pcall(function()
     local function safeSpyInstall()
         if safeSpyInstalled then return true end
         if type(hookmetamethod) ~= "function" or type(getnamecallmethod) ~= "function" then
-            notify("Safe Spy cần hookmetamethod và getnamecallmethod.", 8)
             return false
         end
         local oldNamecall
@@ -1410,8 +1419,16 @@ local initialized, initError = pcall(function()
                     local capturedOk, captured = pcall(function()
                         local encoded = {}
                         for index = 1, math.min(args.n, 20) do encoded[index] = safeSpyValue(args[index], 0, {}) end
-                        return { type = "remote", time = os.time(), label = safeSpyLabel,
+                        local result = { type = "remote", time = os.time(), label = safeSpyLabel, mode = "hook",
                             remote = remote:GetFullName(), method = method, argumentCount = args.n, arguments = encoded }
+                        local guess, first = safeSpyGuess(safeSpyLabel), args[1]
+                        if guess and type(first) == "table" and type(first[1]) == "number" and type(first[2]) == "number" and type(first[3]) == "number" then
+                            local observed = { first[1], first[2], first[3] }
+                            result.comparison = { observed = observed, expected = guess,
+                                matches = observed[1] == guess[1] and observed[2] == guess[2] and observed[3] == guess[3],
+                                note = "Comparison uses the manually entered label; it does not prove the selected letters." }
+                        end
+                        return result
                     end)
                     if capturedOk then
                         task.defer(function()
@@ -1429,7 +1446,6 @@ local initialized, initError = pcall(function()
         if type(newcclosure) == "function" then closure = newcclosure(closure) end
         local ok, previous = pcall(function() return hookmetamethod(game, "__namecall", closure) end)
         if not ok or type(previous) ~= "function" then
-            notify("Safe Spy không gắn được hook trên executor này.", 8)
             return false
         end
         oldNamecall = previous
@@ -1446,15 +1462,16 @@ local initialized, initError = pcall(function()
     safeSpyToggle = SafeSpySection:AddToggle("SafeSpyEnabled", {
         Title = "Safe Spy (chỉ ghi log)", Default = false,
         Callback = runCallback(function(value)
-            if value and not safeSpyInstall() then
-                if safeSpyToggle then safeSpyToggle:SetValue(false) end
-                return
-            end
-            safeSpyEnabled = value
             if value then
+                safeSpyMode = safeSpyInstall() and "hook" or "guess"
+                safeSpyEnabled = true
                 safeSpyAppend({ type = "start", time = os.time(), label = safeSpyLabel, ui = safeSpyUi() })
-                notify(type(writefile) == "function" and ("Safe Spy bật; log: " .. safeSpyFile) or "Safe Spy bật; executor không có writefile, dùng nút in log.", 8)
+                local status = safeSpyMode == "hook" and "Safe Spy: đang bắt remote." or "Không hook được: chỉ đoán A=1…L=12, KHÔNG bắt arg."
+                local output = type(writefile) == "function" and (" Log: " .. safeSpyFile) or " Không có writefile; dùng nút in log."
+                notify(status .. output, 10)
             else
+                safeSpyEnabled = false
+                safeSpyMode = "off"
                 safeSpyFlush()
             end
         end)
