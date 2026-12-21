@@ -2470,7 +2470,7 @@ local initialized, initError = pcall(function()
                 end)
             end
         end
-        local function addJob(category, object, prompt, fromDrawer)
+        local function addJob(category, object, prompt, fromDrawer, outside)
             if not prompt or not prompt.Parent or not prompt.Enabled then return end
             if category == 1 and farmCompleteText[object] then
                 if farmSlideState(prompt) == farmCompleteText[object] then return end
@@ -2486,13 +2486,13 @@ local initialized, initError = pcall(function()
                 local distance = (position - enemyPosition).Magnitude
                 if not enemyDistance or distance < enemyDistance then enemyDistance = distance end
             end
-            table.insert(jobs, { category = category, object = object, prompt = prompt, fromDrawer = fromDrawer, distance = (position - root.Position).Magnitude, enemyDistance = enemyDistance })
+            table.insert(jobs, { category = category, object = object, prompt = prompt, fromDrawer = fromDrawer, outside = outside == true, distance = (position - root.Position).Magnitude, enemyDistance = enemyDistance })
         end
         if itemFolder then
             for _, item in ipairs(itemFolder:GetChildren()) do
                 if farmZeniObject(item) then
                     seenZeni[item] = true
-                    addJob(1, item, farmZeniPrompt(item))
+                    addJob(1, item, farmZeniPrompt(item), false, true)
                 end
             end
         end
@@ -2687,7 +2687,7 @@ local initialized, initError = pcall(function()
         end
         return false
     end
-    local function farmGoAndFire(prompt, generation, drawer, expectedAction)
+    local function farmGoAndFire(prompt, generation, drawer, expectedAction, outsideObject)
         if not alive or not farmEnabled or ropeActive or generation ~= farmGeneration or not prompt.Parent or not prompt.Enabled then return false end
         local character = Players.LocalPlayer.Character
         local humanoid = character and character:FindFirstChildWhichIsA("Humanoid")
@@ -2765,12 +2765,20 @@ local initialized, initError = pcall(function()
                     local _, currentRoot = characterRoot()
                     local latestPosition = currentTarget()
                     if not latestPosition or (latestPosition - currentRoot.Position).Magnitude > prompt.MaxActivationDistance then return false end
+                    -- Capture the original CFrame immediately before firing,
+                    -- after the flight, so prior motion is not mistaken for pickup.
+                    local originalCFrame
+                    if outsideObject then
+                        local snapshotOk, snapshot = pcall(findPosition, outsideObject)
+                        if not snapshotOk or not snapshot then return false end
+                        originalCFrame = snapshot
+                    end
                     local ok = pcall(function()
                         acquireHold(prompt, "farm")
                         fireproximityprompt(prompt)
                     end)
                     releaseHold(prompt, "farm")
-                    return ok
+                    return ok, originalCFrame
                 elseif not unsafe() then
                     -- Flight failed for a reason other than an approaching enemy.
                     return false
@@ -2780,28 +2788,40 @@ local initialized, initError = pcall(function()
         return false
     end
 
-    local function farmWaitForConfirmation(job, generation, initialAction)
+    local function farmWaitForConfirmation(job, generation, initialAction, originalCFrame)
         local object, prompt = job.object, job.prompt
         local character = Players.LocalPlayer.Character
         local lastTarget = prompt.Parent and promptPosition(prompt) or nil
         local lastAttempt, lastRefresh = os.clock(), -math.huge
         while alive and farmEnabled and not ropeActive and generation == farmGeneration and Players.LocalPlayer.Character == character do
             if not object.Parent then return true end -- disappeared, no longer available
+            if job.category == 1 and job.outside and originalCFrame then
+                local ok, currentCFrame = pcall(findPosition, object)
+                if ok and currentCFrame and currentCFrame ~= originalCFrame then
+                    -- Movement is only a client-visible signal, not proof of
+                    -- the server crediting Zeni. Do not permanently blacklist.
+                    return true
+                end
+            end
             if not prompt.Parent then
-                if job.category == 1 then return true end
-                local replacement = farmSlidePrompt(object)
-                if replacement and replacement.Parent then prompt = replacement end
+                if job.category == 1 and not job.outside then return true end
+                if job.category ~= 1 then
+                    local replacement = farmSlidePrompt(object)
+                    if replacement and replacement.Parent then prompt = replacement end
+                end
             end
             local text = farmSlideState(prompt)
             if job.category == 1 then
-                -- Disabled/removed indicates that the prompt is no longer
-                -- available. Only explicit success text is accepted; arbitrary
-                -- changes such as a new prompt action are not proof of pickup.
-                if not prompt.Parent or not prompt.Enabled then return true end
-                if text == "collected" or text == "picked up" or text == "obtained" or text == "claimed" or (initialAction == "search" and text == "restore") then
-                    farmCompleteText[object] = text -- skip only while this success text remains
-                    return true
+                if not job.outside then
+                    -- Map/container Zeni retains the prompt-based confirmation.
+                    if not prompt.Parent or not prompt.Enabled then return true end
+                    if text == "collected" or text == "picked up" or text == "obtained" or text == "claimed" or (initialAction == "search" and text == "restore") then
+                        farmCompleteText[object] = text -- skip only while this success text remains
+                        return true
+                    end
                 end
+                -- Outside Zeni waits for its original CFrame to change (or the
+                -- model to disappear), even if the prompt disables first.
             else
                 if text == "restore" then
                     farmVisited[object] = farmHasZeni(object) and "opened" or "empty"
@@ -3148,7 +3168,7 @@ local initialized, initError = pcall(function()
                     if farmPending then
                         worked = true
                         local pending = farmPending
-                        if farmApi.waitForConfirmation(pending.job, generation, pending.initialAction) and farmPending == pending then farmPending = nil end
+                        if farmApi.waitForConfirmation(pending.job, generation, pending.initialAction, pending.originalCFrame) and farmPending == pending then farmPending = nil end
                         return
                     end
                     if not farmApi.safety(nil, generation) then return end
@@ -3159,10 +3179,11 @@ local initialized, initError = pcall(function()
                     farmAttempts[job.object] = { time = os.clock() }
                     if job.category == 1 then
                         local initialAction = farmApi.slideState(job.prompt)
-                        if farmApi.goAndFire(job.prompt, generation, nil, initialAction) then
-                            local pending = { job = job, initialAction = initialAction }
+                        local fired, originalCFrame = farmApi.goAndFire(job.prompt, generation, nil, initialAction, job.outside and job.object or nil)
+                        if fired then
+                            local pending = { job = job, initialAction = initialAction, originalCFrame = originalCFrame }
                             farmPending = pending
-                            if farmApi.waitForConfirmation(job, generation, initialAction) and farmPending == pending then farmPending = nil end
+                            if farmApi.waitForConfirmation(job, generation, initialAction, originalCFrame) and farmPending == pending then farmPending = nil end
                         end
                     else
                         farmApi.openContainer(job, generation)
