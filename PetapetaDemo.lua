@@ -337,7 +337,7 @@ local initialized, initError = pcall(function()
     local espEntries = {}
     local espPlayerEnabled = false
     local espSelection = {}
-    local espValues = { "Key", "Ofuda Box", "Hint Paper", "Safe", "Doll", "Dish", "Lighter", "Rope", "Mop", "Zeni", "Shiruwan", "Tyawan", "Petapeta", "Tủ trốn", "Hộp Level 8", "Hộp dự đoán Kid" }
+    local espValues = { "Key", "Ofuda Box", "Hint Paper", "Safe", "Doll", "Dish", "Lighter", "Rope", "Mop", "Zeni", "Shiruwan", "Tyawan", "Petapeta", "Tủ trốn" }
     local function normalizeEspName(name)
         if dollNames[name] then return "Doll" end
         for _, title in pairs(dollNames) do
@@ -872,10 +872,13 @@ local initialized, initError = pcall(function()
                         elseif renderPart(object) then
                             boxes[object] = true
                         end
-                    elseif object.Name == "BoxUnit" and renderPart(object) then
-                        -- A unit containing Tsuzura models is represented by its
-                        -- individual boxes, not an additional overlapping ESP.
-                        if not object:FindFirstChild("Tsuzura", true) then boxes[object] = true end
+                    elseif object.Name == "BoxUnit" then
+                        -- Render models/parts directly, and use a representative
+                        -- part if BoxUnit is a Folder. Avoid duplicate Tsuzura.
+                        if not object:FindFirstChild("Tsuzura", true) then
+                            local representation = renderPart(object) and object or object:FindFirstChildWhichIsA("BasePart", true)
+                            if representation then boxes[representation] = true end
+                        end
                     end
                 end
                 -- The Kid hint belongs to the central TsuzuraRoom. A nearest
@@ -1056,12 +1059,16 @@ local initialized, initError = pcall(function()
         Multi = true,
         Default = {},
         Callback = runCallback(function(value)
+            local level8Boxes = espSelection["Hộp Level 8"]
+            local level8Kids = espSelection["Hộp dự đoán Kid"]
             espSelection = {}
             if type(value) == "table" then
                 for name, enabled in pairs(value) do
                     if enabled == true and espAllowed[name] then espSelection[name] = true end
                 end
             end
+            espSelection["Hộp Level 8"] = level8Boxes
+            espSelection["Hộp dự đoán Kid"] = level8Kids
             refreshPaths()
             collectEsp()
         end)
@@ -2129,6 +2136,7 @@ local initialized, initError = pcall(function()
         end)
     })
 
+    do
     local Level7Section = Chapter2:AddSection("Level 7")
     local zodiacNames = {
         rat = "Chuột", mouse = "Chuột", ox = "Trâu", cow = "Trâu", bull = "Trâu",
@@ -2226,7 +2234,52 @@ local initialized, initError = pcall(function()
                     local sources = {}
                     if found[number][animal].Server then table.insert(sources, "Server") end
                     if found[number][animal].Mirror then table.insert(sources, "Mirror") end
-                    table.insert(lines, number .. ": " .. animal .. " (" .. table.concat(sources, "/") .. ")")
+                    table.insert(lines, number .. "?: " .. animal .. " (" .. table.concat(sources, "/") .. "; chưa xác thực)")
+                end
+            end
+        end
+        -- Onsen stores its number as an ImageLabel, not necessarily in a
+        -- child named No1/No2/No3. Read the actual label and mirror animal;
+        -- do not invent a mapping from an unknown asset or sprite rectangle.
+        local onsen = serverRooms and serverRooms:FindFirstChild("Onsen")
+        local mirrors = onsen and onsen:FindFirstChild("Mirrors")
+        if mirrors then
+            for _, mirrorObject in ipairs(mirrors:GetChildren()) do
+                if mirrorObject.Name:match("^Mirror%d+$") then
+                    local numberPart = mirrorObject:FindFirstChild("EtoNum")
+                    local inner = numberPart and numberPart:FindFirstChild("EtoNum")
+                    local image = inner and inner:FindFirstChild("ImageLabel")
+                    if image and image:IsA("ImageLabel") then
+                        local animalSet = {}
+                        local eto = mirrorObject:FindFirstChild("Eto")
+                        if eto then
+                            for _, object in ipairs(eto:GetDescendants()) do
+                                local name = object.Name:lower():gsub("[%s_%-]", "")
+                                if zodiacNames[name] then animalSet[zodiacNames[name]] = true end
+                            end
+                        end
+                        local names = {}
+                        for name in pairs(animalSet) do table.insert(names, name) end
+                        table.sort(names)
+                        local label = #names > 0 and table.concat(names, "/") or "chưa rõ con"
+                        local ids = assetIds(image)
+                        local id = next(ids)
+                        local mapped = id and numberAssets[id]
+                        local number, count = nil, 0
+                        if mapped then for candidate in pairs(mapped) do number = candidate count += 1 end end
+                        -- Shared sprite sheets can encode several numbers in
+                        -- ImageRectOffset; asset id alone does not prove one.
+                        local rect = image.ImageRectSize
+                        local offset = image.ImageRectOffset
+                        local hasSpriteRect = rect and (rect.X ~= 0 or rect.Y ~= 0)
+                        if count == 1 and not hasSpriteRect then
+                            table.insert(lines, "Onsen " .. mirrorObject.Name .. ": " .. number .. "? " .. label .. " (đối chiếu ảnh)")
+                        else
+                            local imageText = id or (image.Image ~= "" and image.Image or "trống")
+                            local rectText = hasSpriteRect and ("; rect " .. tostring(offset) .. "/" .. tostring(rect)) or ""
+                            table.insert(lines, "Onsen " .. mirrorObject.Name .. ": " .. label .. " · ảnh " .. imageText .. rectText .. " (chưa rõ số)")
+                        end
+                    end
                 end
             end
         end
@@ -2288,6 +2341,118 @@ local initialized, initError = pcall(function()
             end)
         })
     end
+
+    local Level8Section = Chapter2:AddSection("Level 8")
+    Level8Section:AddToggle("Level8BoxesEsp", {
+        Title = "ESP Hộp Level 8", Default = false,
+        Callback = runCallback(function(value)
+            espSelection["Hộp Level 8"] = value == true
+            collectEsp()
+        end)
+    })
+    Level8Section:AddToggle("Level8KidGuessEsp", {
+        Title = "ESP Hộp gần Kid (dự đoán)", Default = false,
+        Callback = runCallback(function(value)
+            espSelection["Hộp dự đoán Kid"] = value == true
+            collectEsp()
+        end)
+    })
+    do
+        local enabled = false
+        local autoToggle
+        local attempts = setmetatable({}, { __mode = "k" })
+        -- Only use prompts belonging to the predicted box or its own
+        -- Tsuzura. Do not guess a remote or fire a neighboring box's prompt.
+        local function boxPrompt(box)
+            local scope = box
+            if box.Parent and box.Parent.Name == "Tsuzura" then scope = box.Parent end
+            local candidate, count = nil, 0
+            local function inspect(item)
+                if item:IsA("ProximityPrompt") and item.Parent and item.Enabled then
+                    local pos = promptPosition(item)
+                    if pos then candidate = item count += 1 end
+                end
+            end
+            inspect(scope)
+            for _, item in ipairs(scope:GetDescendants()) do inspect(item) end
+            return count == 1 and candidate or nil
+        end
+        local function chooseTarget(predicted, root)
+            local bestBox, bestPrompt, bestDistance
+            for box in pairs(predicted) do
+                if box.Parent then
+                    local prompt = boxPrompt(box)
+                    local pos = prompt and promptPosition(prompt)
+                    local attempt = prompt and attempts[prompt]
+                    local action = prompt and prompt.ActionText or ""
+                    if prompt and (not attempt or (attempt.action == action and attempt.count < 3 and os.clock() - attempt.last >= 1)) then
+                        local distance = (pos - root.Position).Magnitude
+                        if not bestDistance or distance < bestDistance then
+                            bestBox, bestPrompt, bestDistance = box, prompt, distance
+                        end
+                    end
+                end
+            end
+            return bestBox, bestPrompt
+        end
+        autoToggle = Level8Section:AddToggle("Level8AutoKidBox", {
+            Title = "Auto chọn hộp gần Kid (Beta)", Default = false,
+            Description = "Dự đoán theo khoảng cách; cần prompt trên hộp.",
+            Callback = runCallback(function(value)
+                if value and type(fireproximityprompt) ~= "function" then
+                    notify("Executor không hỗ trợ fireproximityprompt.")
+                    if autoToggle then autoToggle:SetValue(false) end
+                    return
+                end
+                enabled = value == true
+                if not enabled then attempts = setmetatable({}, { __mode = "k" }) end
+            end)
+        })
+        task.spawn(function()
+            while alive do
+                if enabled and not farmEnabled and not ropeActive and not flyActive then
+                    guarded(function()
+                        refreshPaths()
+                        local _, predicted = level8Targets()
+                        for trackedPrompt, attempt in pairs(attempts) do
+                            if not trackedPrompt.Parent or not trackedPrompt.Enabled or not predicted[attempt.box] then
+                                attempts[trackedPrompt] = nil
+                            end
+                        end
+                        local _, root = characterRoot()
+                        local box, prompt = chooseTarget(predicted, root)
+                        if not box or not prompt then return end
+                        local action = prompt.ActionText
+                        local pos = promptPosition(prompt)
+                        if not pos then return end
+                        if (pos - root.Position).Magnitude > prompt.MaxActivationDistance then
+                            local ok, err = pcall(teleportTo, pos, nil, pos.Y, 450, 0.2, true, function()
+                                if not enabled or farmEnabled or ropeActive or not box.Parent or not prompt.Parent or not prompt.Enabled then return true end
+                                local _, current = level8Targets()
+                                return not current[box]
+                            end)
+                            if not ok then
+                                if tostring(err):find("PETAPETA_FARM_INTERRUPTED", 1, true) then return end
+                                error(err)
+                            end
+                        end
+                        if not alive or not enabled or farmEnabled or ropeActive or not box.Parent or not prompt.Parent or not prompt.Enabled or prompt.ActionText ~= action then return end
+                        local _, current = level8Targets()
+                        local _, latestRoot = characterRoot()
+                        local latestPos = promptPosition(prompt)
+                        if not current[box] or boxPrompt(box) ~= prompt or not latestPos or (latestPos - latestRoot.Position).Magnitude > prompt.MaxActivationDistance then return end
+                        local attempt = attempts[prompt]
+                        if not attempt then attempt = { box = box, action = action, count = 0 } attempts[prompt] = attempt end
+                        attempt.count += 1
+                        attempt.last = os.clock()
+                        fireproximityprompt(prompt)
+                    end)
+                end
+                task.wait(0.25)
+            end
+        end)
+    end
+    end -- Chapter 2 Level 7/8 helpers
 
     local Aura = Main:AddSection("Collect Aura")
     local collectDropdown = Aura:AddDropdown("CollectTargets", {
@@ -2952,7 +3117,7 @@ local initialized, initError = pcall(function()
     end
 
     local configPath = "PetapetaDemo_Config.json"
-    local configIds = { "EspTargets", "EspPlayers", "NightVision", "InstantInteraction", "Noclip", "TPWalk", "TPWalkSpeed", "CollectTargets", "CollectAuraEnabled", "FixDollHead", "DeleteDoor", "NotifyPetapeta" }
+    local configIds = { "EspTargets", "EspPlayers", "NightVision", "InstantInteraction", "Noclip", "TPWalk", "TPWalkSpeed", "CollectTargets", "CollectAuraEnabled", "FixDollHead", "DeleteDoor", "NotifyPetapeta", "Level8BoxesEsp", "Level8KidGuessEsp" }
     local configAvailable = type(isfile) == "function" and type(readfile) == "function" and type(writefile) == "function"
     local configReady = false
     local configDirty = false
@@ -2995,6 +3160,12 @@ local initialized, initError = pcall(function()
                     if config.values.EspEnemy == true then old["Petapeta"] = true end
                     if config.values.EspHide == true then old["Tủ trốn"] = true end
                     config.values.EspTargets = old
+                end
+                if type(config.values.EspTargets) == "table" then
+                    if config.values.Level8BoxesEsp == nil then config.values.Level8BoxesEsp = config.values.EspTargets["Hộp Level 8"] == true end
+                    if config.values.Level8KidGuessEsp == nil then config.values.Level8KidGuessEsp = config.values.EspTargets["Hộp dự đoán Kid"] == true end
+                    config.values.EspTargets["Hộp Level 8"] = nil
+                    config.values.EspTargets["Hộp dự đoán Kid"] = nil
                 end
                 for _, id in ipairs(configIds) do
                     local value = config.values[id]
