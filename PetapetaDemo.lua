@@ -362,7 +362,7 @@ local initialized, initError = pcall(function()
     local farmAttempts = setmetatable({}, { __mode = "k" })
     local farmPending
     local farmNextOutside
-    local farmOutsideFlights = setmetatable({}, { __mode = "k" })
+    local farmPromptFlights = setmetatable({}, { __mode = "k" })
     local farmCompleteText = setmetatable({}, { __mode = "k" })
     local instantEnabled = false
     local instantPrompts = {}
@@ -2446,6 +2446,42 @@ local initialized, initError = pcall(function()
     local function farmZeniObject(object)
         return (object:IsA("Model") or object:IsA("BasePart") or object:IsA("Tool")) and object.Name:match("^Zeni_%d+$") ~= nil
     end
+    -- Meshes/coin can be an instance name containing a slash or a coin
+    -- nested under a Meshes container. Preserve every matching BasePart.
+    local function farmCoinFrames(object)
+        local frames = {}
+        for _, part in ipairs(object:GetDescendants()) do
+            if part:IsA("BasePart") then
+                local current, matched = part, false
+                while current and current ~= object do
+                    local name = current.Name:lower()
+                    local parent = current.Parent
+                    if name == "meshes/coin" or name == "meshes/coins" or
+                        ((name == "coin" or name == "coins") and parent and parent.Name:lower() == "meshes") then
+                        matched = true
+                        break
+                    end
+                    current = parent
+                end
+                if matched then
+                    local ok, cf = pcall(function() return part.CFrame end)
+                    if ok and cf then table.insert(frames, { part = part, original = cf }) end
+                end
+            end
+        end
+        return #frames > 0 and frames or nil
+    end
+    local function farmCoinFramesChanged(frames)
+        if not frames then return false end
+        for _, entry in ipairs(frames) do
+            local part = entry.part
+            if part and part.Parent then
+                local ok, cf = pcall(function() return part.CFrame end)
+                if ok and cf and cf ~= entry.original then return true end
+            end
+        end
+        return false
+    end
     local function farmZeniPrompt(object)
         local point = object:FindFirstChild("InteractPoint", true)
         return point and farmPromptIn(point) or nil
@@ -2690,7 +2726,7 @@ local initialized, initError = pcall(function()
         end
         return false
     end
-    local function farmGoAndFire(prompt, generation, drawer, expectedAction, outsideObject, outsideState)
+    local function farmGoAndFire(prompt, generation, drawer, expectedAction, outsideObject, fireState)
         if not alive or not farmEnabled or ropeActive or generation ~= farmGeneration or not prompt.Parent or not prompt.Enabled then return false end
         local character = Players.LocalPlayer.Character
         local humanoid = character and character:FindFirstChildWhichIsA("Humanoid")
@@ -2768,46 +2804,57 @@ local initialized, initError = pcall(function()
                     local _, currentRoot = characterRoot()
                     local latestPosition = currentTarget()
                     if not latestPosition or (latestPosition - currentRoot.Position).Magnitude > prompt.MaxActivationDistance then return false end
-                    if outsideObject then
-                        -- Some executors yield inside fireproximityprompt even
-                        -- after the object moves. Watch confirmation from the
-                        -- farm thread instead of waiting for that call to return.
-                        if farmOutsideFlights[prompt] then return false end
-                        local state = outsideState or {}
-                        farmOutsideFlights[prompt] = state
-                        state.inFlight = true
-                        task.defer(function()
-                            local held = false
-                            local ok, err = pcall(function()
-                                if not valid() or unsafe() or not outsideObject.Parent then return end
-                                local location = promptPosition(prompt)
-                                if not location or (location - initialRoot.Position).Magnitude > prompt.MaxActivationDistance then return end
-                                if expectedAction ~= nil and farmSlideState(prompt) ~= expectedAction then return end
-                                -- Snapshot at the actual fire point, after flight.
-                                local snapshot = findPosition(outsideObject)
-                                if not snapshot then error("Không đọc được CFrame Zeni ngoài.") end
-                                -- If an earlier fire already moved the object,
-                                -- let the watcher confirm it rather than re-fire.
-                                if state.started and state.originalCFrame and snapshot ~= state.originalCFrame then return end
-                                acquireHold(prompt, "farm")
-                                held = true
-                                if not state.started then state.originalCFrame = snapshot end
-                                state.started = true
-                                fireproximityprompt(prompt)
-                            end)
-                            if held then releaseHold(prompt, "farm") end
-                            if farmOutsideFlights[prompt] == state then farmOutsideFlights[prompt] = nil end
-                            state.inFlight = false
-                            if not ok then backgroundError(err) end
+                    -- Queue the fire after arrival so a yielding executor does
+                    -- not block confirmation. Multiple in-flight calls share
+                    -- the farm hold until the last one finishes.
+                    local state = fireState or {}
+                    local inFlight = farmPromptFlights[prompt] or 0
+                    if inFlight >= 16 or (not state.started and inFlight > 0) then return false end
+                    farmPromptFlights[prompt] = inFlight + 1
+                    state.inFlight = (state.inFlight or 0) + 1
+                    task.defer(function()
+                        local ok, err = pcall(function()
+                            if not valid() or unsafe() then return end
+                            local location = promptPosition(prompt)
+                            if not location or (location - initialRoot.Position).Magnitude > prompt.MaxActivationDistance then return end
+                            local action = farmSlideState(prompt)
+                            if expectedAction ~= nil and action ~= expectedAction then return end
+                            if (drawer or prompt.Name == "slidePrompt") and action ~= "search" then return end
+                            if outsideObject then
+                                if not outsideObject.Parent then return end
+                                if not state.started then
+                                    -- If a prior pre-fire attempt failed, take a
+                                    -- fresh baseline just before the first fire.
+                                    state.originalCoinFrames = farmCoinFrames(outsideObject)
+                                    if not state.originalCoinFrames then
+                                        if not state.missingCoinNotified then
+                                            state.missingCoinNotified = true
+                                            notify("Không tìm thấy part Meshes/coin trong Zeni ngoài.", 8)
+                                        end
+                                        return
+                                    end
+                                    state.missingCoinNotified = false
+                                elseif farmCoinFramesChanged(state.originalCoinFrames) then
+                                    -- Never re-fire after any original coin moved.
+                                    return
+                                end
+                            end
+                            acquireHold(prompt, "farm")
+                            state.started = true
+                            state.lastFireAt = os.clock()
+                            fireproximityprompt(prompt)
                         end)
-                        return true, nil, state
-                    end
-                    local ok = pcall(function()
-                        acquireHold(prompt, "farm")
-                        fireproximityprompt(prompt)
+                        local count = (farmPromptFlights[prompt] or 1) - 1
+                        if count <= 0 then
+                            farmPromptFlights[prompt] = nil
+                            releaseHold(prompt, "farm")
+                        else
+                            farmPromptFlights[prompt] = count
+                        end
+                        state.inFlight = math.max((state.inFlight or 1) - 1, 0)
+                        if not ok then backgroundError(err) end
                     end)
-                    releaseHold(prompt, "farm")
-                    return ok
+                    return true, nil, state
                 elseif not unsafe() then
                     -- Flight failed for a reason other than an approaching enemy.
                     return false
@@ -2817,20 +2864,19 @@ local initialized, initError = pcall(function()
         return false
     end
 
-    local function farmWaitForConfirmation(job, generation, initialAction, originalCFrame, outsideState)
+    local function farmWaitForConfirmation(job, generation, initialAction, originalCoinFrames, fireState)
         local object, prompt = job.object, job.prompt
         local character = Players.LocalPlayer.Character
         local lastTarget = prompt.Parent and promptPosition(prompt) or nil
         local lastAttempt, lastRefresh = os.clock(), -math.huge
         while alive and farmEnabled and not ropeActive and generation == farmGeneration and Players.LocalPlayer.Character == character do
             if not object.Parent then return true end -- disappeared, no longer available
-            local baseline = outsideState and outsideState.originalCFrame or originalCFrame
-            local fireStarted = not outsideState or outsideState.started == true
+            local baseline = fireState and fireState.originalCoinFrames or originalCoinFrames
+            local fireStarted = not fireState or fireState.started == true
             if job.category == 1 and job.outside and fireStarted and baseline then
-                local ok, currentCFrame = pcall(findPosition, object)
-                if ok and currentCFrame and currentCFrame ~= baseline then
-                    -- Don't pick the same moved object for the very next job
-                    -- when another job exists. This is not a permanent cache.
+                if farmCoinFramesChanged(baseline) then
+                    -- Skip this object for only the next planning pass, not a
+                    -- permanent blacklist while the model still exists.
                     farmNextOutside = object
                     return true
                 end
@@ -2852,8 +2898,8 @@ local initialized, initError = pcall(function()
                         return true
                     end
                 end
-                -- Outside Zeni waits for its original CFrame to change (or the
-                -- model to disappear), even if the prompt disables first.
+                -- Outside Zeni waits for a captured coin CFrame to change (or
+                -- the model to disappear), even if its prompt disables first.
             else
                 if text == "restore" then
                     farmVisited[object] = farmHasZeni(object) and "opened" or "empty"
@@ -2874,9 +2920,10 @@ local initialized, initError = pcall(function()
             -- original action remains enabled, retry it at a limited rate;
             -- don't fire a different ActionText that appeared later.
             local sameAction = job.category == 1 and text == initialAction or job.category ~= 1 and text == "search"
-            if prompt.Parent and prompt.Enabled and sameAction and os.clock() - lastAttempt >= 1.25 then
+            local retryAfter = math.max(lastAttempt, fireState and fireState.lastFireAt or lastAttempt)
+            if prompt.Parent and prompt.Enabled and sameAction and os.clock() - retryAfter >= 0.2 then
                 lastAttempt = os.clock()
-                farmGoAndFire(prompt, generation, job.category == 2 and object or nil, initialAction, job.outside and object or nil, outsideState)
+                farmGoAndFire(prompt, generation, job.category == 2 and object or nil, initialAction, job.outside and object or nil, fireState)
             end
             task.wait() -- next scheduler tick; no fixed post-pickup delay
         end
@@ -2887,10 +2934,11 @@ local initialized, initError = pcall(function()
         if not object.Parent or not prompt.Parent or not prompt.Enabled then return false end
         local initialAction = farmSlideState(prompt)
         if initialAction ~= "search" then return false end
-        if not farmGoAndFire(prompt, generation, job.category == 2 and object or nil) then return false end
-        local pending = { job = job, initialAction = initialAction }
+        local fired, _, fireState = farmGoAndFire(prompt, generation, job.category == 2 and object or nil, initialAction)
+        if not fired then return false end
+        local pending = { job = job, initialAction = initialAction, fireState = fireState }
         farmPending = pending
-        local confirmed = farmWaitForConfirmation(job, generation, initialAction)
+        local confirmed = farmWaitForConfirmation(job, generation, initialAction, nil, fireState)
         if confirmed and farmPending == pending then farmPending = nil end
         return confirmed
     end
@@ -3200,7 +3248,7 @@ local initialized, initError = pcall(function()
                     if farmPending then
                         worked = true
                         local pending = farmPending
-                        if farmApi.waitForConfirmation(pending.job, generation, pending.initialAction, pending.originalCFrame, pending.outsideState) and farmPending == pending then farmPending = nil end
+                        if farmApi.waitForConfirmation(pending.job, generation, pending.initialAction, pending.originalCoinFrames, pending.fireState) and farmPending == pending then farmPending = nil end
                         return
                     end
                     if not farmApi.safety(nil, generation) then return end
@@ -3221,11 +3269,11 @@ local initialized, initError = pcall(function()
                     farmAttempts[job.object] = { time = os.clock() }
                     if job.category == 1 then
                         local initialAction = farmApi.slideState(job.prompt)
-                        local fired, originalCFrame, outsideState = farmApi.goAndFire(job.prompt, generation, nil, initialAction, job.outside and job.object or nil)
+                        local fired, originalCoinFrames, fireState = farmApi.goAndFire(job.prompt, generation, nil, initialAction, job.outside and job.object or nil)
                         if fired then
-                            local pending = { job = job, initialAction = initialAction, originalCFrame = originalCFrame, outsideState = outsideState }
+                            local pending = { job = job, initialAction = initialAction, originalCoinFrames = originalCoinFrames, fireState = fireState }
                             farmPending = pending
-                            if farmApi.waitForConfirmation(job, generation, initialAction, originalCFrame, outsideState) and farmPending == pending then farmPending = nil end
+                            if farmApi.waitForConfirmation(job, generation, initialAction, originalCoinFrames, fireState) and farmPending == pending then farmPending = nil end
                         end
                     else
                         farmApi.openContainer(job, generation)
