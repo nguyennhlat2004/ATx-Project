@@ -1305,6 +1305,8 @@ local initialized, initError = pcall(function()
         section:AddButton({ Title = "Show Hint Paper", Callback = runCallback(showHintPaper) })
     end
 
+    -- Keep Safe locals scoped so constrained executor compilers use fewer registers.
+    do
     local SafeSpySection = Main:AddSection("Safe Spy · Level 2–3")
     local safeSpyEnabled = false
     local safeSpyInstalled = false
@@ -1492,6 +1494,9 @@ local initialized, initError = pcall(function()
         end)
     })
 
+    end
+
+    do
     -- Safe input is deliberately GUI-driven. The outgoing remote observed by
     -- Safe Spy is never used to set or rotate a dial.
     local SafeInputSection = Main:AddSection("Auto Open Safe · Beta")
@@ -1668,6 +1673,8 @@ local initialized, initError = pcall(function()
             end)
         end)
     })
+
+    end
 
     local Level4Teleport = Main:AddSection("Teleport · Level 4")
 
