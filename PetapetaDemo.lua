@@ -1305,6 +1305,176 @@ local initialized, initError = pcall(function()
         section:AddButton({ Title = "Show Hint Paper", Callback = runCallback(showHintPaper) })
     end
 
+    local SafeSpySection = Main:AddSection("Safe Spy · Level 2–3")
+    local safeSpyEnabled = false
+    local safeSpyInstalled = false
+    local safeSpyLabel = ""
+    local safeSpyEntries = {}
+    local safeSpyWriteWarned = false
+    local safeSpyFile = "Petapeta_SafeSpy.json"
+
+    -- Small, bounded serialization of only arguments passed to Safe-named
+    -- remotes and the known memo event. Never sends or alters an invocation.
+    local function safeSpyValue(value, depth, seen)
+        local kind = typeof(value)
+        if kind == "nil" then return { type = "nil" } end
+        if kind == "boolean" or kind == "number" then
+            if kind == "number" and (value ~= value or math.abs(value) == math.huge) then
+                return { type = kind, value = tostring(value) }
+            end
+            return { type = kind, value = value }
+        end
+        if kind == "string" then return { type = kind, value = value:sub(1, 300) } end
+        if kind == "Instance" then
+            local ok, path = pcall(function() return value:GetFullName() end)
+            return { type = kind, value = ok and path or "<unavailable>" }
+        end
+        if kind == "table" then
+            if depth >= 4 then return { type = kind, truncated = "depth" } end
+            if seen[value] then return { type = kind, truncated = "cycle" } end
+            seen[value] = true
+            local entries, count = {}, 0
+            for key, item in pairs(value) do
+                count = count + 1
+                if count > 40 then break end
+                table.insert(entries, { key = safeSpyValue(key, depth + 1, seen), value = safeSpyValue(item, depth + 1, seen) })
+            end
+            seen[value] = nil
+            return { type = kind, entries = entries, truncated = count > 40 }
+        end
+        local ok, text = pcall(tostring, value)
+        return { type = kind, value = ok and text:sub(1, 300) or "<unavailable>" }
+    end
+    local function safeSpyUi()
+        local playerGui = Players.LocalPlayer:FindFirstChild("PlayerGui")
+        local gameUI = playerGui and playerGui:FindFirstChild("GameUI")
+        local lockUI = gameUI and gameUI:FindFirstChild("SafeLockUI")
+        if not lockUI then return { found = false } end
+        local result = { found = true, objects = {} }
+        local nodes = { lockUI }
+        for _, object in ipairs(lockUI:GetDescendants()) do table.insert(nodes, object) end
+        for index, object in ipairs(nodes) do
+            if index > 250 then result.truncated = true break end
+            local ok, entry = pcall(function()
+                local name = object:GetFullName()
+                local marker = name:find("SafeLockUI", 1, true)
+                local item = { path = marker and name:sub(marker) or object.Name, class = object.ClassName }
+                if object:IsA("GuiObject") then
+                    item.visible = object.Visible
+                    item.rotation = object.Rotation
+                end
+                if object:IsA("TextLabel") or object:IsA("TextButton") or object:IsA("TextBox") then
+                    item.text = object.Text:sub(1, 200)
+                end
+                if object:IsA("ValueBase") then item.value = safeSpyValue(object.Value, 0, {}) end
+                local attrs = object:GetAttributes()
+                if next(attrs) then item.attributes = safeSpyValue(attrs, 0, {}) end
+                return item
+            end)
+            if ok then table.insert(result.objects, entry) end
+        end
+        return result
+    end
+    local function safeSpyFlush()
+        if type(writefile) ~= "function" then return false end
+        local ok = pcall(function()
+            writefile(safeSpyFile, HttpService:JSONEncode({ version = 1, filter = "Safe-named remotes and MemoTextColorUpdateEvent only", entries = safeSpyEntries }))
+        end)
+        if not ok and not safeSpyWriteWarned then
+            safeSpyWriteWarned = true
+            notify("Safe Spy không ghi được file; dùng nút in log trong console.", 8)
+        end
+        return ok
+    end
+    local function safeSpyAppend(entry)
+        if #safeSpyEntries >= 150 then table.remove(safeSpyEntries, 1) end
+        table.insert(safeSpyEntries, entry)
+        safeSpyFlush()
+    end
+    local function safeSpyInstall()
+        if safeSpyInstalled then return true end
+        if type(hookmetamethod) ~= "function" or type(getnamecallmethod) ~= "function" then
+            notify("Safe Spy cần hookmetamethod và getnamecallmethod.", 8)
+            return false
+        end
+        local oldNamecall
+        local closure = function(remote, ...)
+            local method = getnamecallmethod()
+            if alive and safeSpyEnabled and (method == "FireServer" or method == "InvokeServer") then
+                local matchOk, matches = pcall(function()
+                    if not (remote:IsA("RemoteEvent") or remote:IsA("RemoteFunction")) then return false end
+                    return remote.Name:lower():find("safe", 1, true) ~= nil or remote.Name == "MemoTextColorUpdateEvent"
+                end)
+                if matchOk and matches then
+                    local args = table.pack(...)
+                    local capturedOk, captured = pcall(function()
+                        local encoded = {}
+                        for index = 1, math.min(args.n, 20) do encoded[index] = safeSpyValue(args[index], 0, {}) end
+                        return { type = "remote", time = os.time(), label = safeSpyLabel,
+                            remote = remote:GetFullName(), method = method, argumentCount = args.n, arguments = encoded }
+                    end)
+                    if capturedOk then
+                        task.defer(function()
+                            if alive then
+                                local ok, ui = pcall(safeSpyUi)
+                                if ok then captured.ui = ui end
+                                safeSpyAppend(captured)
+                            end
+                        end)
+                    end
+                end
+            end
+            return oldNamecall(remote, ...)
+        end
+        if type(newcclosure) == "function" then closure = newcclosure(closure) end
+        local ok, previous = pcall(function() return hookmetamethod(game, "__namecall", closure) end)
+        if not ok or type(previous) ~= "function" then
+            notify("Safe Spy không gắn được hook trên executor này.", 8)
+            return false
+        end
+        oldNamecall = previous
+        safeSpyInstalled = true
+        return true
+    end
+    SafeSpySection:AddInput("SafeSpyLabel", {
+        Title = "Chữ đang hiện trên 3 vòng",
+        Description = "Nhập đúng chữ trước mỗi lần bấm xác nhận Safe",
+        Default = "", Placeholder = "Ví dụ: AAA", Numeric = false, Finished = false,
+        Callback = runCallback(function(value) safeSpyLabel = type(value) == "string" and value:sub(1, 60) or "" end)
+    })
+    local safeSpyToggle
+    safeSpyToggle = SafeSpySection:AddToggle("SafeSpyEnabled", {
+        Title = "Safe Spy (chỉ ghi log)", Default = false,
+        Callback = runCallback(function(value)
+            if value and not safeSpyInstall() then
+                if safeSpyToggle then safeSpyToggle:SetValue(false) end
+                return
+            end
+            safeSpyEnabled = value
+            if value then
+                safeSpyAppend({ type = "start", time = os.time(), label = safeSpyLabel, ui = safeSpyUi() })
+                notify(type(writefile) == "function" and ("Safe Spy bật; log: " .. safeSpyFile) or "Safe Spy bật; executor không có writefile, dùng nút in log.", 8)
+            else
+                safeSpyFlush()
+            end
+        end)
+    })
+    SafeSpySection:AddButton({
+        Title = "Ghi trạng thái vòng Safe",
+        Description = "Chụp trạng thái GUI với nhãn đang nhập",
+        Callback = runCallback(function()
+            safeSpyAppend({ type = "snapshot", time = os.time(), label = safeSpyLabel, ui = safeSpyUi() })
+            notify("Đã ghi trạng thái Safe vào log.", 4)
+        end)
+    })
+    SafeSpySection:AddButton({
+        Title = "In Safe Spy log ra console",
+        Callback = runCallback(function()
+            print("[Nexus Safe Spy] " .. HttpService:JSONEncode({ version = 1, entries = safeSpyEntries }))
+            notify("Đã in Safe Spy log ra console.", 4)
+        end)
+    })
+
     local Level4Teleport = Main:AddSection("Teleport · Level 4")
 
     local teleportAllDolls
