@@ -2,6 +2,7 @@ local Players = game:GetService("Players")
 local CoreGui = game:GetService("CoreGui")
 local StarterGui = game:GetService("StarterGui")
 local Workspace = game:GetService("Workspace")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Lighting = game:GetService("Lighting")
 local HttpService = game:GetService("HttpService")
 
@@ -59,6 +60,7 @@ local initialized, initError = pcall(function()
     local alive = true
     local itemFolder
     local itemFolderConnections = {}
+    local farmSpawnedZeni = setmetatable({}, { __mode = "k" })
     local boxes = {}
     local keys = {}
     local dolls = {}
@@ -79,13 +81,60 @@ local initialized, initError = pcall(function()
     local syncCollectTargets
     local collectLastFired = setmetatable({}, { __mode = "k" })
     local lastKeyEquip = 0
-    local collectDefaults = { "Key", "Ofuda Box", "Zeni", "DollBlue", "DollRed", "DollWhite", "DollYellow", "DollBlackHead", "Lighter", "Dish", "Shiruwan", "Tyawan" }
+    local collectDefaults = { "Key", "Ofuda Box", "Zeni", "DollBlue", "DollRed", "DollWhite", "DollYellow", "DollBlackHead", "Lighter", "Dish", "Shiruwan", "Tyawan", "StepLadder", "Zataku", "Oke", "Key_UnderFloor", "Rope2", "Shovel", "Key_Shelf", "Toolbox" }
     for _, name in ipairs(collectDefaults) do collectKnown[name] = true end
     local function collectName(object)
         local name = object.Name
         if name == "OfudaBox" or name:match("^OfudaBox%d+$") then return "Ofuda Box" end
         if name:match("^Zeni_%d+$") then return "Zeni" end
         return name
+    end
+
+    local level9TargetSpecs = {
+        { name = "StepLadder", container = "SpawnedItems", path = { "StepLadder" }, promptPath = { "InteractPoint", "ItemInteractP" } },
+        { name = "Zataku", container = "Rooms", path = { "WarifuRoom", "Zataku" } },
+        { name = "Oke", container = "SpawnedItems", path = { "Oke" }, promptPath = { "InteractPoint", "ItemInteractP" } },
+        { name = "Key_UnderFloor", container = "SpawnedItems", path = { "Key_UnderFloor" }, promptPath = { "InteractPoint", "ItemInteractP" } },
+        { name = "Rope2", container = "SpawnedItems", path = { "Rope2" }, promptPath = { "InteractPoint", "ItemInteractP" } },
+        { name = "Shovel", container = "SpawnedItems", path = { "Shovel" }, promptPath = { "InteractPoint", "ItemInteractP" } },
+        { name = "Key_Shelf", container = "SpawnedItems", path = { "Key_Shelf" }, promptPath = { "InteractPoint", "ItemInteractP" } },
+        { name = "Toolbox", container = "Rooms", path = { "JanitorialRoom", "Toolbox" } }
+    }
+
+    local function level9FindPath(root, path)
+        local current = root
+        if not current then return nil end
+        for _, name in ipairs(path or {}) do
+            current = current and current:FindFirstChild(name)
+            if not current then return nil end
+        end
+        return current
+    end
+
+    local function getLevel9Targets()
+        local server = Workspace:FindFirstChild("Server")
+        local spawnedItems = server and server:FindFirstChild("SpawnedItems")
+        local generated = server and server:FindFirstChild("MapGenerated")
+        local rooms = generated and generated:FindFirstChild("Rooms")
+        local targets = {}
+        for _, spec in ipairs(level9TargetSpecs) do
+            local root
+            if spec.container == "SpawnedItems" then
+                root = spawnedItems
+            else
+                root = rooms
+            end
+            local object = level9FindPath(root, spec.path)
+            if object and object.Parent then
+                local prompt
+                if spec.promptPath then
+                    prompt = level9FindPath(object, spec.promptPath)
+                    if prompt and not prompt:IsA("ProximityPrompt") then prompt = nil end
+                end
+                table.insert(targets, { name = spec.name, object = object, prompt = prompt, spec = spec })
+            end
+        end
+        return targets
     end
     local fixDollHead = false
     local lastBackgroundError = 0
@@ -256,6 +305,9 @@ local initialized, initError = pcall(function()
 
     local function addItem(item)
         addBox(item)
+        if (item:IsA("Model") or item:IsA("BasePart") or item:IsA("Tool")) and item.Name:match("^Zeni_%d+$") then
+            farmSpawnedZeni[item] = true
+        end
         addKey(item, "item")
         if dollNames[item.Name] and (item:IsA("Model") or item:IsA("BasePart")) then
             dolls[item] = dollNames[item.Name]
@@ -269,6 +321,7 @@ local initialized, initError = pcall(function()
         disconnectAll(itemFolderConnections)
         table.clear(boxes)
         table.clear(dolls)
+        table.clear(farmSpawnedZeni)
         for key, entry in pairs(keys) do
             if entry.scope == "item" then removeKey(key) end
         end
@@ -288,6 +341,7 @@ local initialized, initError = pcall(function()
             guarded(function()
                 boxes[item] = nil
                 dolls[item] = nil
+                farmSpawnedZeni[item] = nil
                 removeKey(item)
             end)
         end))
@@ -334,10 +388,19 @@ local initialized, initError = pcall(function()
     local mapEspItems = {}
     local mapEspNames = { Rope = true, Lighter = true, Dish = true }
     local enemies = {}
+    local enemyRootParts = setmetatable({}, { __mode = "k" })
+    local enemyMotion = setmetatable({}, { __mode = "k" })
+    local lastEnemyScan = -math.huge
+    local enemyScanInterval = 0.25
+    local lastTargetSync = -math.huge
+    local targetSyncInterval = 0.5
     local espEntries = {}
     local espPlayerEnabled = false
     local espSelection = {}
-    local espValues = { "Key", "Ofuda Box", "Hint Paper", "Safe", "Doll", "Dish", "Lighter", "Rope", "Mop", "Zeni", "Shiruwan", "Tyawan", "Petapeta", "Tủ trốn" }
+    local level9EspEnabled = false
+    local level9DoorBreakEnabled = false
+    local level9DoorBreakGeneration = 0
+    local espValues = { "Key", "Ofuda Box", "Hint Paper", "Safe", "Doll", "Dish", "Lighter", "Rope", "Mop", "Zeni", "Shiruwan", "Tyawan", "Petapeta", "Tủ trốn", "Hộp Level 8", "Hộp dự đoán Kid" }
     local function normalizeEspName(name)
         if dollNames[name] then return "Doll" end
         for _, title in pairs(dollNames) do
@@ -348,6 +411,92 @@ local initialized, initError = pcall(function()
     end
     local espAllowed = {}
     for _, name in ipairs(espValues) do espAllowed[name] = true end
+
+    local function enemyPartValid(enemy, part)
+        if not enemy or not part then return false end
+        local ok, valid = pcall(function()
+            return part:IsA("BasePart") and part.Parent ~= nil and part:IsDescendantOf(enemy)
+        end)
+        return ok and valid == true
+    end
+
+    local function findEnemyPart(enemy)
+        local part = enemy:FindFirstChild("HumanoidRootPart", true)
+        if part and part:IsA("BasePart") then return part end
+        part = enemy.PrimaryPart
+        if part and part:IsA("BasePart") then return part end
+        return enemy:FindFirstChildWhichIsA("BasePart", true)
+    end
+
+    local function getEnemyPart(enemy)
+        if not enemy or not enemy.Parent then return nil end
+        local cached = enemyRootParts[enemy]
+        if cached == false then return nil end
+        if enemyPartValid(enemy, cached) then return cached end
+        local ok, part = pcall(findEnemyPart, enemy)
+        if not ok or not enemyPartValid(enemy, part) then
+            enemyRootParts[enemy] = false
+            enemyMotion[enemy] = nil
+            return nil
+        end
+        enemyRootParts[enemy] = part
+        return part
+    end
+
+    local function updateEnemyMotion(enemy, now)
+        if enemyRootParts[enemy] == false then enemyRootParts[enemy] = nil end
+        local part = getEnemyPart(enemy)
+        if not part then
+            enemyMotion[enemy] = nil
+            return
+        end
+        local position = part.Position
+        local previous = enemyMotion[enemy]
+        local velocity
+        if previous and previous.part == part then
+            local elapsed = now - previous.time
+            if elapsed > 0.03 and elapsed < 2 then
+                velocity = (position - previous.position) / elapsed
+            end
+        end
+        local ok, physicalVelocity = pcall(function() return part.AssemblyLinearVelocity end)
+        if (not velocity or velocity.Magnitude < 0.5) and ok and typeof(physicalVelocity) == "Vector3" and physicalVelocity.Magnitude >= 0.5 then
+            velocity = physicalVelocity
+        end
+        if velocity and velocity.Magnitude > 500 then velocity = nil end
+        enemyMotion[enemy] = { part = part, position = position, time = now, velocity = velocity }
+    end
+
+    local function getEnemyPosition(enemy)
+        local part = getEnemyPart(enemy)
+        return part and part.Position or nil
+    end
+
+    local function getEnemyVelocity(enemy)
+        local part = getEnemyPart(enemy)
+        local state = enemyMotion[enemy]
+        if part and state and state.part == part and state.velocity then return state.velocity end
+        if part then
+            local ok, velocity = pcall(function() return part.AssemblyLinearVelocity end)
+            if ok and typeof(velocity) == "Vector3" and velocity.Magnitude <= 500 then return velocity end
+        end
+        return nil
+    end
+
+    local function enemyNear(position, distance)
+        if not position then return false end
+        local limit = distance or 60
+        local limitSquared = limit * limit
+        for enemy in pairs(enemies) do
+            local part = getEnemyPart(enemy)
+            if part then
+                local delta = part.Position - position
+                if delta:Dot(delta) <= limitSquared then return true end
+            end
+        end
+        return false
+    end
+
     local syncEspTargets
     local featureConnections = {}
     local farmEnabled = false
@@ -360,10 +509,100 @@ local initialized, initError = pcall(function()
     local farmVisited = setmetatable({}, { __mode = "k" })
     local farmBlocked = setmetatable({}, { __mode = "k" })
     local farmAttempts = setmetatable({}, { __mode = "k" })
-    local farmPending
-    local farmNextOutside
-    local farmPromptFlights = setmetatable({}, { __mode = "k" })
-    local farmCompleteText = setmetatable({}, { __mode = "k" })
+    local farmMapZeni = setmetatable({}, { __mode = "k" })
+    local farmShelves = setmetatable({}, { __mode = "k" })
+    local farmZabutons = setmetatable({}, { __mode = "k" })
+    local farmZabutonRescans = setmetatable({}, { __mode = "k" })
+    local farmZabutonRescanStarted = setmetatable({}, { __mode = "k" })
+    local farmDrawerZeni = setmetatable({}, { __mode = "k" })
+    local farmZeniDrawerOwners = setmetatable({}, { __mode = "k" })
+    local farmSlidePrompts = setmetatable({}, { __mode = "k" })
+    local farmSlidePromptOwners = setmetatable({}, { __mode = "k" })
+    local farmZeniPromptCache = setmetatable({}, { __mode = "k" })
+    local farmEvadePoint
+    local farmEvadeDirection
+    local farmEvadeEnemy
+    local function clearFarmEvade()
+        farmEvadeAnchor = nil
+        farmEvadeCharacter = nil
+        farmEvadePoint = nil
+        farmEvadeDirection = nil
+        farmEvadeEnemy = nil
+    end
+    local function farmZeniNode(object)
+        return object and (object:IsA("Model") or object:IsA("BasePart") or object:IsA("Tool")) and object.Name:match("^Zeni_%d+$") ~= nil
+    end
+    local function farmDrawerNode(object)
+        return object and object.Name:match("^tana[123]$") ~= nil and object.Parent and object.Parent.Name == "Shelf"
+    end
+    local function trackFarmZeniNode(object, adding)
+        if adding then
+            if not farmZeniNode(object) or farmMapZeni[object] then return end
+            farmMapZeni[object] = true
+            local owners = {}
+            local parent = object.Parent
+            while parent and parent ~= mapFolder do
+                if farmDrawerNode(parent) then
+                    local contents = farmDrawerZeni[parent]
+                    if not contents then
+                        contents = setmetatable({}, { __mode = "k" })
+                        farmDrawerZeni[parent] = contents
+                    end
+                    contents[object] = true
+                    table.insert(owners, parent)
+                end
+                parent = parent.Parent
+            end
+            farmZeniDrawerOwners[object] = owners
+        else
+            farmMapZeni[object] = nil
+            for _, drawer in ipairs(farmZeniDrawerOwners[object] or {}) do
+                local contents = farmDrawerZeni[drawer]
+                if contents then
+                    contents[object] = nil
+                    if not next(contents) then farmDrawerZeni[drawer] = nil end
+                end
+            end
+            farmZeniDrawerOwners[object] = nil
+            farmZeniPromptCache[object] = nil
+        end
+    end
+    local function trackFarmSlidePrompt(prompt, adding)
+        if not prompt or not prompt:IsA("ProximityPrompt") then return end
+        if adding then
+            if prompt.Name ~= "slidePrompt" or farmSlidePromptOwners[prompt] then return end
+            local point = prompt.Parent
+            while point and point ~= mapFolder and point.Name ~= "InteractPoint" do
+                point = point.Parent
+            end
+            if not point or point == mapFolder then return end
+            local owner = point.Parent
+            local owners = { point }
+            farmSlidePrompts[point] = prompt
+            if owner and (farmDrawerNode(owner) or owner.Name == "Zabuton") then
+                farmSlidePrompts[owner] = prompt
+                table.insert(owners, owner)
+            end
+            farmSlidePromptOwners[prompt] = owners
+        else
+            for _, owner in ipairs(farmSlidePromptOwners[prompt] or {}) do
+                if farmSlidePrompts[owner] == prompt then farmSlidePrompts[owner] = nil end
+            end
+            farmSlidePromptOwners[prompt] = nil
+        end
+    end
+    local function clearFarmMapCaches()
+        table.clear(farmMapZeni)
+        table.clear(farmShelves)
+        table.clear(farmZabutons)
+        table.clear(farmZabutonRescans)
+        table.clear(farmZabutonRescanStarted)
+        table.clear(farmDrawerZeni)
+        table.clear(farmZeniDrawerOwners)
+        table.clear(farmSlidePrompts)
+        table.clear(farmSlidePromptOwners)
+        table.clear(farmZeniPromptCache)
+    end
     local instantEnabled = false
     local instantPrompts = {}
     local instantConnections = {}
@@ -436,6 +675,14 @@ local initialized, initError = pcall(function()
     end
 
     local function removeMapObject(object)
+        if farmZeniNode(object) or farmMapZeni[object] then trackFarmZeniNode(object, false) end
+        if object:IsA("ProximityPrompt") and (object.Name == "slidePrompt" or farmSlidePromptOwners[object]) then
+            trackFarmSlidePrompt(object, false)
+        end
+        farmShelves[object] = nil
+        farmZabutons[object] = nil
+        farmZabutonRescans[object] = nil
+        farmZabutonRescanStarted[object] = nil
         mapDoors[object] = nil
         mapTouches[object] = nil
         mapSafes[object] = nil
@@ -451,6 +698,10 @@ local initialized, initError = pcall(function()
     end
 
     local function addMapObject(object)
+        if farmZeniNode(object) then trackFarmZeniNode(object, true) end
+        if object.Name == "Shelf" then farmShelves[object] = true end
+        if object.Name == "Zabuton" then farmZabutons[object] = true end
+        if object:IsA("ProximityPrompt") and object.Name == "slidePrompt" then trackFarmSlidePrompt(object, true) end
         if mapEspNames[object.Name] and (object:IsA("Model") or object:IsA("BasePart") or object:IsA("Tool")) then
             mapEspItems[object] = true
         end
@@ -502,6 +753,7 @@ local initialized, initError = pcall(function()
         table.clear(dollMovePrompts)
         table.clear(mapHides)
         table.clear(mapEspItems)
+        clearFarmMapCaches()
         mapFolder = folder
         if not folder then
             return
@@ -522,11 +774,21 @@ local initialized, initError = pcall(function()
     end
 
     local oldRefreshPaths = refreshPaths
-    refreshPaths = function()
+    refreshPaths = function(forceEnemyScan)
         oldRefreshPaths()
         local server = Workspace:FindFirstChild("Server")
         local generated = server and server:FindFirstChild("MapGenerated")
         bindMap(generated and generated:FindFirstChild("Rooms"))
+        local now = os.clock()
+        if not forceEnemyScan and now - lastEnemyScan < enemyScanInterval then
+            if now - lastTargetSync >= targetSyncInterval then
+                lastTargetSync = now
+                if syncCollectTargets then syncCollectTargets() end
+                if syncEspTargets then syncEspTargets() end
+            end
+            return
+        end
+        lastEnemyScan = now
         local client = Workspace:FindFirstChild("Client")
         local enemyFolder = client and client:FindFirstChild("Enemy")
         local clientEnemy = enemyFolder and enemyFolder:FindFirstChild("ClientEnemy")
@@ -551,10 +813,20 @@ local initialized, initError = pcall(function()
         for enemy in pairs(currentEnemies) do
             if not lastEnemies[enemy] then appeared = true end
         end
+        for enemy in pairs(lastEnemies) do
+            if not currentEnemies[enemy] then
+                enemyRootParts[enemy] = nil
+                enemyMotion[enemy] = nil
+            end
+        end
         table.clear(enemies)
-        for enemy in pairs(currentEnemies) do enemies[enemy] = true end
+        for enemy in pairs(currentEnemies) do
+            enemies[enemy] = true
+            updateEnemyMotion(enemy, now)
+        end
         if notifyEnemy and appeared then notify("Petapeta đã xuất hiện!", 8) end
         lastEnemies = currentEnemies
+        lastTargetSync = now
         if syncCollectTargets then syncCollectTargets() end
         if syncEspTargets then syncEspTargets() end
     end
@@ -813,6 +1085,16 @@ local initialized, initError = pcall(function()
         return nil
     end
 
+    local function level9EspObject(target)
+        if renderPart(target.object) then return target.object end
+        local current = target.prompt and target.prompt.Parent
+        while current and current ~= target.object.Parent do
+            if current:IsA("BasePart") or current:IsA("Model") or current:IsA("Tool") then return current end
+            current = current.Parent
+        end
+        return target.object:FindFirstChildWhichIsA("BasePart", true)
+    end
+
     local function destroyEsp(object)
         local entry = espEntries[object]
         if entry then
@@ -986,6 +1268,14 @@ local initialized, initError = pcall(function()
             end
             if espSelection["Hộp dự đoán Kid"] then
                 for box in pairs(predicted) do wanted[box] = { "Level8KidGuess", "Dự đoán Kid", Color3.fromRGB(255, 120, 40) } end
+            end
+        end
+        if level9EspEnabled then
+            for _, target in ipairs(getLevel9Targets()) do
+                local object = level9EspObject(target)
+                if object and object.Parent then
+                    wanted[object] = { "Level9", "Level 9 · " .. target.name, Color3.fromRGB(255, 170, 60) }
+                end
             end
         end
         if espPlayerEnabled then
@@ -1316,13 +1606,13 @@ local initialized, initError = pcall(function()
         section:AddButton({ Title = "Show Hint Paper", Callback = runCallback(showHintPaper) })
     end
 
-    -- Keep Safe locals scoped so constrained executor compilers use fewer registers.
+    -- Share only the auto-read code label with Safe Spy; keep the other Safe locals scoped.
+    local safeSpyState = { label = "", rawAnswer = "", answerSource = "" }
     do
     local SafeSpySection = Main:AddSection("Safe Spy · Level 2–3")
     local safeSpyEnabled = false
     local safeSpyInstalled = false
     local safeSpyMode = "off"
-    local safeSpyLabel = ""
     local safeSpyEntries = {}
     local safeSpyWriteWarned = false
     local safeSpyFile = "Petapeta_SafeSpy.json"
@@ -1400,7 +1690,8 @@ local initialized, initError = pcall(function()
         end
         return ok
     end
-    -- This is an assumption, not a reading of game state or a captured arg.
+    -- Converts the auto-read answer's A-L position label for comparison only;
+    -- this does not invoke a remote or change a dial.
     local function safeSpyGuess(label)
         if type(label) ~= "string" then return nil end
         local code = label:upper():gsub("[%s,;:%-]", "")
@@ -1410,6 +1701,10 @@ local initialized, initError = pcall(function()
     local function safeSpyAppend(entry)
         entry.mode = entry.mode or safeSpyMode
         entry.guessedAlphabet123 = safeSpyGuess(entry.label)
+        if safeSpyState.rawAnswer ~= "" then
+            entry.autoReadAnswer = safeSpyState.rawAnswer
+            entry.autoReadSource = safeSpyState.answerSource
+        end
         if #safeSpyEntries >= 150 then table.remove(safeSpyEntries, 1) end
         table.insert(safeSpyEntries, entry)
         safeSpyFlush()
@@ -1432,14 +1727,16 @@ local initialized, initError = pcall(function()
                     local capturedOk, captured = pcall(function()
                         local encoded = {}
                         for index = 1, math.min(args.n, 20) do encoded[index] = safeSpyValue(args[index], 0, {}) end
-                        local result = { type = "remote", time = os.time(), label = safeSpyLabel, mode = "hook",
-                            remote = remote:GetFullName(), method = method, argumentCount = args.n, arguments = encoded }
-                        local guess, first = safeSpyGuess(safeSpyLabel), args[1]
+                        local result = { type = "remote", time = os.time(), label = safeSpyState.label,
+                            autoReadAnswer = safeSpyState.rawAnswer, autoReadSource = safeSpyState.answerSource,
+                            mode = "hook", remote = remote:GetFullName(), method = method,
+                            argumentCount = args.n, arguments = encoded }
+                        local guess, first = safeSpyGuess(safeSpyState.label), args[1]
                         if guess and type(first) == "table" and type(first[1]) == "number" and type(first[2]) == "number" and type(first[3]) == "number" then
                             local observed = { first[1], first[2], first[3] }
                             result.comparison = { observed = observed, expected = guess,
                                 matches = observed[1] == guess[1] and observed[2] == guess[2] and observed[3] == guess[3],
-                                note = "Comparison uses the manually entered label; it does not prove the selected letters." }
+                                note = "Comparison uses the auto-read code converted to A-L positions; it is diagnostic only and never rotates the rings." }
                         end
                         return result
                     end)
@@ -1465,20 +1762,14 @@ local initialized, initError = pcall(function()
         safeSpyInstalled = true
         return true
     end
-    SafeSpySection:AddInput("SafeSpyLabel", {
-        Title = "Chữ đang hiện trên 3 vòng",
-        Description = "Nhập đúng chữ trước mỗi lần bấm xác nhận Safe",
-        Default = "", Placeholder = "Ví dụ: AAA", Numeric = false, Finished = false,
-        Callback = runCallback(function(value) safeSpyLabel = type(value) == "string" and value:sub(1, 60) or "" end)
-    })
     local safeSpyToggle
     safeSpyToggle = SafeSpySection:AddToggle("SafeSpyEnabled", {
-        Title = "Safe Spy (chỉ ghi log)", Default = false,
+        Title = "Safe Spy (chỉ ghi log)", Description = "Tự gắn code Auto Safe đã đọc nếu có; không xoay vòng.", Default = false,
         Callback = runCallback(function(value)
             if value then
                 safeSpyMode = safeSpyInstall() and "hook" or "guess"
                 safeSpyEnabled = true
-                safeSpyAppend({ type = "start", time = os.time(), label = safeSpyLabel, ui = safeSpyUi() })
+                safeSpyAppend({ type = "start", time = os.time(), label = safeSpyState.label, ui = safeSpyUi() })
                 local status = safeSpyMode == "hook" and "Safe Spy: đang bắt remote." or "Không hook được: chỉ đoán A=1…L=12, KHÔNG bắt arg."
                 local output = type(writefile) == "function" and (" Log: " .. safeSpyFile) or " Không có writefile; dùng nút in log."
                 notify(status .. output, 10)
@@ -1491,9 +1782,9 @@ local initialized, initError = pcall(function()
     })
     SafeSpySection:AddButton({
         Title = "Ghi trạng thái vòng Safe",
-        Description = "Chụp trạng thái GUI với nhãn đang nhập",
+        Description = "Chụp trạng thái GUI và mã tự đọc nếu đã có",
         Callback = runCallback(function()
-            safeSpyAppend({ type = "snapshot", time = os.time(), label = safeSpyLabel, ui = safeSpyUi() })
+            safeSpyAppend({ type = "snapshot", time = os.time(), label = safeSpyState.label, ui = safeSpyUi() })
             notify("Đã ghi trạng thái Safe vào log.", 4)
         end)
     })
@@ -1511,31 +1802,163 @@ local initialized, initError = pcall(function()
     -- Safe input is deliberately GUI-driven. The outgoing remote observed by
     -- Safe Spy is never used to set or rotate a dial.
     local SafeInputSection = Main:AddSection("Auto Open Safe · Beta")
-    local safeInputCurrent = ""
-    local safeInputAnswer = ""
+    local safeInputCurrent = "AAA"
+    local safeInputCurrentRevision = 1
+    local safeInputAutoUsedCurrentRevision = 0
     local safeInputBusy = false
-    local function safeInputParse(text)
-        if type(text) ~= "string" then return nil end
-        local code = text:upper():gsub("<[^>]->", ""):gsub("[%s,;:%-]", "")
-        if not code:match("^[A-L][A-L][A-L]$") then return nil end
-        return { code:byte(1) - 64, code:byte(2) - 64, code:byte(3) - 64 }
-    end
-    local function safeInputGui()
-        local gui = Players.LocalPlayer:FindFirstChild("PlayerGui")
-        local gameUI = gui and gui:FindFirstChild("GameUI")
-        local lock = gameUI and gameUI:FindFirstChild("SafeLockUI")
-        if not lock then return nil end
-        local node = lock
-        while node and node ~= gui do
-            if node:IsA("GuiObject") and not node.Visible then return nil end
-            if node:IsA("ScreenGui") and not node.Enabled then return nil end
-            node = node.Parent
+    local safeInputAutoEnabled = false
+    local safeInputAutoGeneration = 0
+    local safeInputAutoLock
+    local safeInputAutoProcessedLock
+    local safeInputAutoLastWarn = 0
+    local safeInputClickBackend
+    local safeInputClickEntries = {}
+    local safeInputClickLogPath = "Petapeta_SafeClickLog.json"
+
+    -- The current answer uses A-L directly: A=1, B=2, ... L=12.
+    -- No legacy Katakana-to-position inference is used.
+    local safeDialSymbolOrder = { "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L" }
+    local safeDialSymbolIndex = {}
+    for index, symbol in ipairs(safeDialSymbolOrder) do safeDialSymbolIndex[symbol] = index end
+
+    local function safeInputLog(eventName, fields)
+        local entry = { event = eventName, time = os.time() }
+        for key, value in pairs(fields or {}) do entry[key] = value end
+        if #safeInputClickEntries >= 160 then table.remove(safeInputClickEntries, 1) end
+        table.insert(safeInputClickEntries, entry)
+        local ok, encoded = pcall(function() return HttpService:JSONEncode(entry) end)
+        if ok then
+            print("[Nexus SafeClick] " .. encoded)
+        else
+            print("[Nexus SafeClick] " .. tostring(eventName) .. " (JSON encode failed)")
         end
-        return lock
     end
+
+    local function safeInputFlushClickLog()
+        if type(writefile) ~= "function" then return false end
+        return pcall(function()
+            writefile(safeInputClickLogPath, HttpService:JSONEncode({ version = 1, entries = safeInputClickEntries }))
+        end)
+    end
+
+    local function safeInputParseCurrent(text)
+        if type(text) ~= "string" or not text:match("%S") then text = "AAA" end
+        local code = text:upper():gsub("<[^>]->", ""):gsub("[%s,;:%-]", "")
+        if not code:match("^[A-L][A-L][A-L]$") then return nil, code end
+        return { code:byte(1) - 64, code:byte(2) - 64, code:byte(3) - 64 }, code
+    end
+
+    local function safeInputCurrentIsDefault()
+        local _, code = safeInputParseCurrent(safeInputCurrent)
+        return code == "AAA"
+    end
+
+    local function safeInputCurrentReady()
+        return safeInputCurrentRevision > safeInputAutoUsedCurrentRevision or safeInputCurrentIsDefault()
+    end
+
+    local function safeInputCodeTokens(text)
+        if type(text) ~= "string" then return nil end
+        local code = text:gsub("<[^>]->", ""):gsub("[%s%p]", ""):upper()
+        if not code:match("^[A-L][A-L][A-L]$") then return nil end
+        return { code:sub(1, 1), code:sub(2, 2), code:sub(3, 3) }, code
+    end
+
+    local function safeInputParseAnswer(text)
+        local chars, rawCode = safeInputCodeTokens(text)
+        if not chars then return nil end
+        local indices = {}
+        for index, char in ipairs(chars) do
+            indices[index] = safeDialSymbolIndex[char]
+        end
+        return indices, rawCode, chars
+    end
+
+    local function safeInputReadHudCode()
+        local playerGui = Players.LocalPlayer:FindFirstChild("PlayerGui")
+        local gameUI = playerGui and playerGui:FindFirstChild("GameUI")
+        local memo = gameUI and gameUI:FindFirstChild("Cp2SafeCode")
+        memo = memo and memo:FindFirstChild("MemoFolder")
+        if not memo then return nil end
+        local parts = {}
+        for index = 1, 3 do
+            local entry = memo:FindFirstChild(string.format("Code%02d", index))
+            local label = entry and (entry:FindFirstChild("ParamLabel", true) or entry:FindFirstChildWhichIsA("TextLabel", true))
+            if not label or not label:IsA("TextLabel") or label.Text == "" then return nil end
+            parts[index] = label.Text
+        end
+        return table.concat(parts), "PlayerGui.GameUI.Cp2SafeCode.MemoFolder"
+    end
+
+    local function safeInputReadAnswer()
+        local hudText, hudSource = safeInputReadHudCode()
+        if hudText then
+            local indices, rawCode, symbols = safeInputParseAnswer(hudText)
+            if indices then return indices, rawCode, symbols, hudSource end
+        end
+
+        refreshPaths()
+        local _, root = characterRoot()
+        local nearestPaper = root and closestHint(root)
+        local orderedPapers = {}
+        if nearestPaper then table.insert(orderedPapers, nearestPaper) end
+        for paper in pairs(mapPapers) do
+            if paper ~= nearestPaper and paper.Parent then table.insert(orderedPapers, paper) end
+        end
+        for _, paper in ipairs(orderedPapers) do
+            local label = hintLabel(paper)
+            if label and label.Text ~= "" then
+                local indices, rawCode, symbols = safeInputParseAnswer(label.Text)
+                if indices then
+                    local ok, source = pcall(function() return paper:GetFullName() end)
+                    return indices, rawCode, symbols, "HintPaper: " .. (ok and source or paper.Name)
+                end
+            end
+        end
+        return nil, nil, nil, "Không đọc được mã 3 ký tự từ Cp2SafeCode hoặc HintPaper."
+    end
+
+    local function safeInputCircle(lock, index)
+        if not lock then return nil end
+        local name = "Circle" .. tostring(index)
+        return lock:FindFirstChild(name) or lock:FindFirstChild(name, true)
+    end
+
+    local function safeInputButton(lock, index, direction)
+        local circle = safeInputCircle(lock, index)
+        if not circle then return nil, nil, nil end
+        local side = circle:FindFirstChild(direction) or circle:FindFirstChild(direction, true)
+        if not side then return nil, circle, nil end
+        if side:IsA("GuiButton") then return side, circle, side end
+        local named = side:FindFirstChild("Button", true)
+        if named and named:IsA("GuiButton") then return named, circle, side end
+        local descendant = side:FindFirstChildWhichIsA("GuiButton", true)
+        if descendant then return descendant, circle, side end
+        -- Older UI builds attach a click handler directly to a Frame.
+        if side:IsA("GuiObject") then return side, circle, side end
+        return nil, circle, side
+    end
+
+    local function safeInputButtonInfo(button)
+        local info = { name = button and button.Name, class = button and button.ClassName }
+        if not button then return info end
+        local okPath, path = pcall(function() return button:GetFullName() end)
+        info.path = okPath and path or button.Name
+        local okGeometry = pcall(function()
+            local position, size = button.AbsolutePosition, button.AbsoluteSize
+            info.position = { x = position.X, y = position.Y }
+            info.size = { x = size.X, y = size.Y }
+            info.center = { x = position.X + size.X / 2, y = position.Y + size.Y / 2 }
+            info.rotation = button.Rotation
+            info.visible = button.Visible
+        end)
+        if not okGeometry then info.geometryError = true end
+        return info
+    end
+
     local function safeInputButtons(lock, index, direction)
-        local circle = lock and lock:FindFirstChild("Circle" .. index)
-        local side = circle and circle:FindFirstChild(direction)
+        local circle = safeInputCircle(lock, index)
+        local side = circle and (circle:FindFirstChild(direction) or circle:FindFirstChild(direction, true))
         if not side then return {} end
         local buttons, seen = {}, {}
         local function add(object)
@@ -1550,24 +1973,26 @@ local initialized, initError = pcall(function()
         for _, object in ipairs(side:GetDescendants()) do
             if object:IsA("GuiButton") then add(object) end
         end
-        add(side) -- A Frame may own event connections instead of its child.
+        add(side) -- Some game versions attach input connections to a Frame.
         return buttons
     end
+
     local function safeInputVisible(button)
         if not button or not button.Parent then return false end
         local node = button
-        local gui = Players.LocalPlayer:FindFirstChild("PlayerGui")
-        while node and node ~= gui do
+        local playerGui = Players.LocalPlayer:FindFirstChild("PlayerGui")
+        while node and node ~= playerGui do
             if node:IsA("GuiObject") and not node.Visible then return false end
             if node:IsA("ScreenGui") and not node.Enabled then return false end
             node = node.Parent
         end
-        return node == gui
+        return node == playerGui
     end
-    -- Visual change is only an indication that the UI reacted; it does not
-    -- prove the correct letter or server-side unlock. Ignore button animation.
+
+    -- UI change is evidence only that a click path produced a visible reaction;
+    -- it does not prove a correct letter or a server-side safe unlock.
     local function safeInputVisual(lock, index)
-        local circle = lock and lock:FindFirstChild("Circle" .. index)
+        local circle = safeInputCircle(lock, index)
         if not circle then return nil end
         local values = {}
         local objects = { circle }
@@ -1587,11 +2012,10 @@ local initialized, initError = pcall(function()
         end
         return #values > 0 and table.concat(values, "|") or nil
     end
+
     local function safeInputMethods(button)
         local methods = {}
-        -- Each method triggers only one signal, never an arbitrary series of
-        -- down/up/click events that might turn the dial more than once.
-        for _, signalName in ipairs({ "MouseButton1Click", "Activated", "MouseButton1Down", "MouseButton1Up" }) do
+        local function addSignal(signalName)
             local function fireArguments()
                 if signalName == "MouseButton1Down" or signalName == "MouseButton1Up" then
                     local p, size = button.AbsolutePosition, button.AbsoluteSize
@@ -1600,43 +2024,52 @@ local initialized, initError = pcall(function()
                 if signalName == "Activated" then return nil, 1 end
                 return
             end
-            local ok, signal = pcall(function() return button[signalName] end)
-            if ok and signal then
-                if type(getconnections) == "function" then
-                    local got, list = pcall(getconnections, signal)
-                    if got and type(list) == "table" then
-                        local fires, callbacks = {}, {}
-                        for _, connection in ipairs(list) do
-                            local enabledOk, enabled = pcall(function() return connection.Enabled end)
-                            if not enabledOk or enabled ~= false then
-                                local fireOk, fire = pcall(function() return connection.Fire end)
-                                if not fireOk or type(fire) ~= "function" then
-                                    fireOk, fire = pcall(function() return connection.fire end)
-                                end
-                                if fireOk and type(fire) == "function" then table.insert(fires, {connection, fire}) end
-                                local fnOk, fn = pcall(function() return connection.Function end)
-                                if fnOk and type(fn) == "function" then table.insert(callbacks, fn) end
+            local okSignal, signal = pcall(function() return button[signalName] end)
+            if not okSignal or not signal then return end
+            if type(getconnections) == "function" then
+                local got, list = pcall(getconnections, signal)
+                if got and type(list) == "table" then
+                    local fires, callbacks = {}, {}
+                    for _, connection in ipairs(list) do
+                        local enabledOk, enabled = pcall(function() return connection.Enabled end)
+                        if not enabledOk or enabled ~= false then
+                            local fireOk, fire = pcall(function() return connection.Fire end)
+                            if not fireOk or type(fire) ~= "function" then
+                                fireOk, fire = pcall(function() return connection.fire end)
                             end
-                        end
-                        if #fires > 0 then
-                            table.insert(methods, { name = "getconnections.Fire/" .. signalName, call = function()
-                                for _, pair in ipairs(fires) do pair[2](pair[1], fireArguments()) end
-                            end })
-                        end
-                        if #callbacks > 0 then
-                            table.insert(methods, { name = "getconnections.Function/" .. signalName, call = function()
-                                for _, fn in ipairs(callbacks) do fn(fireArguments()) end
-                            end })
+                            if fireOk and type(fire) == "function" then table.insert(fires, { connection, fire }) end
+                            local fnOk, fn = pcall(function() return connection.Function end)
+                            if fnOk and type(fn) == "function" then table.insert(callbacks, fn) end
                         end
                     end
-                end
-                if type(firesignal) == "function" then
-                    table.insert(methods, { name = "firesignal/" .. signalName, call = function() firesignal(signal, fireArguments()) end })
+                    if #fires > 0 then
+                        table.insert(methods, {
+                            name = "getconnections.Fire/" .. signalName,
+                            connectionCount = #fires,
+                            call = function()
+                                for _, pair in ipairs(fires) do pair[2](pair[1], fireArguments()) end
+                            end
+                        })
+                    end
+                    if #callbacks > 0 then
+                        table.insert(methods, {
+                            name = "getconnections.Function/" .. signalName,
+                            connectionCount = #callbacks,
+                            call = function() for _, fn in ipairs(callbacks) do fn(fireArguments()) end end
+                        })
+                    end
                 end
             end
+            if type(firesignal) == "function" then
+                table.insert(methods, {
+                    name = "firesignal/" .. signalName,
+                    call = function() firesignal(signal, fireArguments()) end
+                })
+            end
         end
-        -- Executor mouse primitives are optional. Move to the actual button
-        -- center before clicking; never use a stale cursor position.
+        for _, signalName in ipairs({ "MouseButton1Click", "Activated", "MouseButton1Down", "MouseButton1Up" }) do
+            addSignal(signalName)
+        end
         if type(mousemoveabs) == "function" and type(mouse1click) == "function" then
             table.insert(methods, { name = "mousemoveabs + mouse1click", call = function()
                 local p, z = button.AbsolutePosition, button.AbsoluteSize
@@ -1655,12 +2088,28 @@ local initialized, initError = pcall(function()
                 mouse1release()
             end })
         end
+        -- Retain the local build's executor fallback, but it is only accepted
+        -- after the same visual-state check as every other method.
+        local okService, virtualInput = pcall(function() return game:GetService("VirtualInputManager") end)
+        local okMethod, sendMouse
+        if okService and virtualInput then okMethod, sendMouse = pcall(function() return virtualInput.SendMouseButtonEvent end) end
+        if okMethod and type(sendMouse) == "function" then
+            table.insert(methods, { name = "VirtualInputManager:SendMouseButtonEvent", call = function()
+                local p, z = button.AbsolutePosition, button.AbsoluteSize
+                if z.X <= 0 or z.Y <= 0 then error("Nút chưa có kích thước.") end
+                local x, y = p.X + z.X / 2, p.Y + z.Y / 2
+                virtualInput:SendMouseButtonEvent(x, y, 0, true, game, 0)
+                task.wait(0.06)
+                virtualInput:SendMouseButtonEvent(x, y, 0, false, game, 0)
+            end })
+        end
         return methods
     end
+
     local safeInputPreferred
     local function safeInputClick(lock, index, direction)
         local buttons = safeInputButtons(lock, index, direction)
-        if #buttons == 0 then return false, "Không thấy nút " .. direction .. " của Circle" .. index .. "." end
+        if #buttons == 0 then return false, { error = "Không thấy nút " .. direction .. " của Circle" .. index .. "." } end
         local methods = {}
         for _, button in ipairs(buttons) do
             if safeInputVisible(button) then
@@ -1670,7 +2119,7 @@ local initialized, initError = pcall(function()
                 end
             end
         end
-        if #methods == 0 then return false, "Không có cách nhấn UI khả dụng ngoài VIM." end
+        if #methods == 0 then return false, { error = "Không có phương thức bấm UI khả dụng." } end
         if safeInputPreferred then
             for i, method in ipairs(methods) do
                 if method.name == safeInputPreferred then table.insert(methods, 1, table.remove(methods, i)) break end
@@ -1678,111 +2127,345 @@ local initialized, initError = pcall(function()
         end
         local tried, lastError = {}, nil
         for _, method in ipairs(methods) do
-            if not alive or safeInputGui() ~= lock then return false, "UI Safe đã đóng." end
+            if not alive or safeInputGui() ~= lock then return false, { error = "UI Safe đã đóng." } end
             if safeInputVisible(method.button) then
                 local before = safeInputVisual(lock, index)
-                if not before then return false, "Không đọc được trạng thái vòng để kiểm tra; dừng để tránh bấm sai." end
+                if not before then return false, { error = "Không đọc được trạng thái vòng để kiểm tra; dừng để tránh bấm sai." } end
                 table.insert(tried, method.name)
                 local ok, err = pcall(method.call)
                 if not ok then lastError = tostring(err) end
-                -- Even if a method errors, it may have partially executed.
-                -- Observe before trying another method and never assume a
-                -- successful Lua call means that the game accepted the click.
                 for _ = 1, 5 do
                     task.wait(0.15)
-                    if not alive or safeInputGui() ~= lock then return false, "UI Safe đã đóng; kiểm tra lại vòng." end
+                    if not alive or safeInputGui() ~= lock then return false, { error = "UI Safe đã đóng; kiểm tra lại vòng." } end
                     local after = safeInputVisual(lock, index)
                     if after and after ~= before then
                         safeInputPreferred = method.name
-                        return true, method.name
+                        safeInputClickBackend = { method = method.name }
+                        local info = safeInputButtonInfo(method.button)
+                        info.method = method.name
+                        info.connectionCount = method.connectionCount
+                        safeInputLog("click_backend_selected", { method = method.name, tried = tried, button = info })
+                        return true, info
                     end
                 end
             end
         end
         local suffix = lastError and ("; lỗi cuối: " .. lastError:sub(1, 120)) or ""
-        return false, "Chưa thấy Circle" .. index .. " thay đổi sau " .. #tried .. " cách. Kiểm tra chữ hiện tại trước khi thử lại" .. suffix
+        return false, { error = "Chưa thấy Circle" .. index .. " thay đổi sau " .. #tried .. " cách. Kiểm tra chữ hiện tại trước khi thử lại" .. suffix, tried = tried }
     end
+
+    local function safeInputCircleSnapshot(lock, index)
+        local circle = safeInputCircle(lock, index)
+        local labels = {}
+        if not circle then return labels end
+        local objects = { circle }
+        for _, object in ipairs(circle:GetDescendants()) do table.insert(objects, object) end
+        for _, object in ipairs(objects) do
+            if #labels >= 32 then break end
+            if object:IsA("TextLabel") or object:IsA("TextButton") or object:IsA("TextBox") then
+                local text = object.Text
+                if type(text) == "string" and text:match("%S") then
+                    local position = object.AbsolutePosition
+                    table.insert(labels, {
+                        name = object.Name,
+                        text = text:sub(1, 40),
+                        layoutOrder = object.LayoutOrder,
+                        position = { x = position.X, y = position.Y },
+                        rotation = object.Rotation
+                    })
+                end
+            end
+        end
+        return labels
+    end
+
+    local function safeInputBuildPlan(lock)
+        local current, currentCode = safeInputParseCurrent(safeInputCurrent)
+        if not current then return nil, nil, "Nhập giá trị hiện tại dạng 3 chữ A–L; để trống sẽ dùng AAA." end
+        local answer, rawAnswer, answerSymbols, source = safeInputReadAnswer()
+        if not answer then return nil, nil, source or "Không đọc được đáp án Safe." end
+        lock = lock or safeInputGui()
+        if not lock then return nil, nil, "Mở UI Safe trước khi chạy." end
+
+        local plan = {}
+        local rotations = 0
+        local circlePaths = {}
+        local seenCircles = {}
+        local initialCircleText = {}
+        for index = 1, 3 do
+            local right = (answer[index] - current[index]) % 12
+            local left = (current[index] - answer[index]) % 12
+            local direction, count = "Right", right
+            if left < right then direction, count = "Left", left end
+            local circle = safeInputCircle(lock, index)
+            if not circle then return nil, nil, "Không tìm thấy SafeLockUI.Circle" .. index .. "." end
+            if seenCircles[circle] then return nil, nil, "Circle" .. index .. " trỏ nhầm cùng UI object với Circle" .. seenCircles[circle] .. "." end
+            seenCircles[circle] = index
+            initialCircleText[index] = safeInputCircleSnapshot(lock, index)
+            local okPath, path = pcall(function() return circle:GetFullName() end)
+            circlePaths[index] = okPath and path or circle.Name
+            local sidePath, buttonInfo
+            if count > 0 then
+                local button, _, side = safeInputButton(lock, index, direction)
+                if not button then return nil, nil, "Không thấy nút " .. direction .. " của Circle" .. index .. "." end
+                local okSide, resolvedSidePath = pcall(function() return side:GetFullName() end)
+                sidePath = okSide and resolvedSidePath or (side and side.Name)
+                buttonInfo = safeInputButtonInfo(button)
+            end
+            table.insert(plan, {
+                index = index,
+                direction = direction,
+                count = count,
+                currentIndex = current[index],
+                targetIndex = answer[index],
+                targetSymbol = answerSymbols[index],
+                sidePath = sidePath,
+                buttonInfo = buttonInfo
+            })
+            rotations = rotations + count
+        end
+
+        safeSpyState.label = string.char(64 + answer[1]) .. string.char(64 + answer[2]) .. string.char(64 + answer[3])
+        safeSpyState.rawAnswer = rawAnswer
+        safeSpyState.answerSource = source
+        local planInfo = {
+            source = source,
+            rawAnswer = rawAnswer,
+            targetSymbols = answerSymbols,
+            targetIndices = answer,
+            symbolOrder = safeDialSymbolOrder,
+            initialCircleText = initialCircleText,
+            clickBackend = safeInputClickBackend and safeInputClickBackend.method or "auto-pick-on-first-click",
+            currentInput = currentCode,
+            currentIndices = current,
+            circles = circlePaths,
+            steps = plan
+        }
+        return plan, rotations, nil, planInfo
+    end
+
+    local function safeInputThreatened()
+        refreshPaths()
+        local player = Players.LocalPlayer
+        local character = player and player.Character
+        local root = character and character:FindFirstChild("HumanoidRootPart")
+        if not root or not root.Parent then return true end
+        if enemyNear(root.Position, 60) then return true end
+        local safe = nearest(mapSafes, root)
+        local safeCFrame = safe and findPosition(safe)
+        return safeCFrame ~= nil and enemyNear(safeCFrame.Position, 60)
+    end
+
+    local function safeInputRunPlan(lock, plan, rotations, auto, token, planInfo)
+        if safeInputBusy then return false end
+        if auto and not safeInputCurrentReady() then return false end
+        if auto and not safeInputCurrentIsDefault() then
+            safeInputAutoUsedCurrentRevision = safeInputCurrentRevision
+        end
+        safeInputBusy = true
+        if auto then safeInputAutoProcessedLock = lock end
+        safeInputLog("plan", planInfo or { rotations = rotations })
+        if rotations == 0 then
+            safeInputLog("plan_no_click", { rotations = 0, note = "All three target indices already match current input." })
+            safeInputBusy = false
+            notify("Đáp án đã trùng giá trị hiện tại; không cần xoay. Hãy kiểm tra rồi tự xác nhận Safe.", 10)
+            return true
+        end
+        -- The click backend is selected per attempt and accepted only after
+        -- the targeted circle visibly changes.
+        task.spawn(function()
+            local ok, err = pcall(function()
+                for _, step in ipairs(plan) do
+                    for rotation = 1, step.count do
+                        if not alive or safeInputGui() ~= lock then
+                            error("UI Safe đã đóng; hãy kiểm tra lại các vòng.", 0)
+                        end
+                        if auto then
+                            if not safeInputAutoEnabled or token ~= safeInputAutoGeneration then
+                                error("Auto Safe đã tắt.", 0)
+                            end
+                            while true do
+                                if not alive or safeInputGui() ~= lock then
+                                    error("UI Safe đã đóng; hãy kiểm tra lại các vòng.", 0)
+                                end
+                                if not safeInputAutoEnabled or token ~= safeInputAutoGeneration then
+                                    error("Auto Safe đã tắt.", 0)
+                                end
+                                if not safeInputThreatened() then break end
+                                task.wait(0.2)
+                            end
+                        end
+                        local _, circle, side = safeInputButton(lock, step.index, step.direction)
+                        local okSide, sidePath = pcall(function() return side and side:GetFullName() end)
+                        local before = safeInputCircleSnapshot(lock, step.index)
+                        local clicked, clickInfo = safeInputClick(lock, step.index, step.direction)
+                        if not clicked then
+                            safeInputLog("click_failed", {
+                                circle = step.index, direction = step.direction, rotation = rotation,
+                                targetIndex = step.targetIndex, targetSymbol = step.targetSymbol,
+                                button = clickInfo and clickInfo.path, side = okSide and sidePath or nil,
+                                method = clickInfo and clickInfo.method,
+                                error = clickInfo and clickInfo.error, before = before,
+                                circlePath = circle and circle:GetFullName() or nil
+                            })
+                            safeInputFlushClickLog()
+                            error(clickInfo and clickInfo.error or "Không bấm được nút Safe.", 0)
+                        end
+                        task.wait(0.35)
+                        local after = safeInputCircleSnapshot(lock, step.index)
+                        local beforeJson = HttpService:JSONEncode(before)
+                        local afterJson = HttpService:JSONEncode(after)
+                        safeInputLog("click", {
+                            circle = step.index,
+                            direction = step.direction,
+                            rotation = rotation,
+                            rotationsForCircle = step.count,
+                            currentIndex = step.currentIndex,
+                            targetIndex = step.targetIndex,
+                            targetSymbol = step.targetSymbol,
+                            method = clickInfo and clickInfo.method,
+                            signal = clickInfo and clickInfo.signal,
+                            connectionCount = clickInfo and clickInfo.connectionCount,
+                            firedConnections = clickInfo and clickInfo.firedConnections,
+                            button = clickInfo,
+                            sidePath = okSide and sidePath or nil,
+                            circlePath = circle and circle:GetFullName() or nil,
+                            before = before,
+                            after = after,
+                            visibleTextChanged = beforeJson ~= afterJson
+                        })
+                    end
+                end
+                if alive then
+                    notify("Đã thử xoay " .. rotations .. " lần. Kiểm tra từng vòng rồi tự xác nhận Safe.", 10)
+                end
+            end)
+            safeInputBusy = false
+            safeInputFlushClickLog()
+            if not ok and alive then
+                local intentionallyStopped = auto and (not safeInputAutoEnabled or token ~= safeInputAutoGeneration)
+                if not intentionallyStopped then notify("Auto Safe dừng: " .. tostring(err), 10) end
+            end
+        end)
+        return true
+    end
+
+
     SafeInputSection:AddInput("SafeInputCurrent", {
-        Title = "Chữ hiện tại trên 3 vòng", Description = "Nhập đúng theo thứ tự vòng 1–3 trước khi chạy",
-        Default = "", Placeholder = "Ví dụ: AAA", Numeric = false, Finished = false,
-        Callback = runCallback(function(value) safeInputCurrent = type(value) == "string" and value or "" end)
-    })
-    SafeInputSection:AddInput("SafeInputAnswer", {
-        Title = "Đáp án Safe (A–L)", Description = "Để trống để thử đọc Hint Paper",
-        Default = "", Placeholder = "Ví dụ: ADB", Numeric = false, Finished = false,
-        Callback = runCallback(function(value) safeInputAnswer = type(value) == "string" and value or "" end)
+        Title = "Vị trí hiện tại 3 vòng", Description = "Nhập A–L theo vòng 1–3; để trống dùng AAA. Đáp án tự đọc. Đổi Safe thì cập nhật vị trí hiện tại.",
+        Default = "AAA", Placeholder = "Mặc định AAA", Numeric = false, Finished = false,
+        Callback = runCallback(function(value)
+            local nextValue = type(value) == "string" and value or ""
+            if nextValue ~= safeInputCurrent then
+                safeInputCurrent = nextValue
+                safeInputCurrentRevision = safeInputCurrentRevision + 1
+            end
+        end)
     })
     SafeInputSection:AddButton({
         Title = "Test bấm Safe: Circle1 Right",
-        Description = "Thử từng cách ngoài VIM; vòng có thể xoay, kiểm tra chữ sau khi thử.",
+        Description = "Thử từng cách; chỉ tiếp tục khi Circle1 có phản hồi trực quan. Kiểm tra chữ hiện tại sau khi thử.",
         Callback = runCallback(function()
             if safeInputBusy then return end
             local lock = safeInputGui()
             if not lock then notify("Mở UI Safe trước khi thử.", 8) return end
             safeInputBusy = true
             task.spawn(function()
-                local ok, changed, detail = pcall(safeInputClick, lock, 1, "Right")
+                local ok, changed, info = pcall(safeInputClick, lock, 1, "Right")
                 safeInputBusy = false
                 if alive then
-                    if ok and changed then notify("Vòng có phản hồi với " .. tostring(detail) .. ". Kiểm tra chữ hiện tại.", 9)
-                    else notify("Test Safe dừng: " .. tostring(ok and detail or changed), 10) end
+                    if ok and changed then
+                        notify("Circle1 có phản hồi với " .. tostring(info and info.method or "không rõ phương thức") .. ". Kiểm tra chữ hiện tại.", 9)
+                    else
+                        local detail = ok and info and info.error or changed
+                        notify("Test Safe dừng: " .. tostring(detail), 10)
+                    end
                 end
             end)
         end)
     })
     SafeInputSection:AddButton({
-        Title = "Auto Open Safe (Beta)", Description = "Xoay UI; kiểm tra kết quả và xác nhận thủ công",
+        Title = "Preview Safe plan (không bấm)",
+        Description = "Đọc code và in vị trí/hướng/lượt từng vòng ra console trước khi xoay",
         Callback = runCallback(function()
-            if safeInputBusy then return end
-            local current = safeInputParse(safeInputCurrent)
-            if not current then notify("Nhập đúng 3 chữ hiện tại của vòng, từ A đến L.", 8) return end
-            local answer = safeInputParse(safeInputAnswer)
-            if not answer and not safeInputAnswer:match("%S") then
-                refreshPaths()
-                local _, root = characterRoot()
-                local paper = closestHint(root)
-                local label = paper and hintLabel(paper)
-                answer = label and safeInputParse(label.Text)
-            end
-            if not answer then notify("Không đọc được đáp án A–L; hãy nhập 3 chữ vào ô đáp án.", 8) return end
             local lock = safeInputGui()
-            if not lock then notify("Mở UI Safe trước khi chạy.", 8) return end
-            local plan = {}
-            for index = 1, 3 do
-                local right = (answer[index] - current[index]) % 12
-                local left = (current[index] - answer[index]) % 12
-                local direction, count = "Right", right
-                if left < right then direction, count = "Left", left end
-                if count > 0 and #safeInputButtons(lock, index, direction) == 0 then
-                    notify("Không thấy nút " .. direction .. " của Circle" .. index .. ".", 8)
-                    return
-                end
-                table.insert(plan, { index = index, direction = direction, count = count })
-            end
-            safeInputBusy = true
-            task.spawn(function()
-                local ok, err = pcall(function()
-                    local rotations = 0
-                    for _, step in ipairs(plan) do
-                        for _ = 1, step.count do
-                            if not alive or safeInputGui() ~= lock then error("UI Safe đã đóng; hãy kiểm tra lại các vòng.", 0) end
-                            local clicked, why = safeInputClick(lock, step.index, step.direction)
-                            if not clicked then error(why, 0) end
-                            rotations = rotations + 1
-                            task.wait(0.35)
-                        end
-                    end
-                    if alive then
-                        notify("Đã thấy vòng phản hồi " .. rotations .. " lần (" .. tostring(safeInputPreferred or "không rõ") .. "). Kiểm tra chữ rồi tự xác nhận Safe.", 10)
-                    end
-                end)
-                safeInputBusy = false
-                -- Do not update the current input automatically: button events
-                -- may be ignored or coalesced by the game.
-                if not ok and alive then notify("Auto Safe dừng: " .. tostring(err), 10) end
-            end)
+            local plan, rotations, why, planInfo = safeInputBuildPlan(lock)
+            if not plan then notify(why, 8) return end
+            safeInputLog("plan_preview", planInfo)
+            notify("Đã in plan (" .. rotations .. " lượt) ra console; chưa bấm nút nào.", 8)
         end)
     })
+    SafeInputSection:AddButton({
+        Title = "Auto Open Safe (Beta)", Description = "Xoay bằng UI; kiểm tra kết quả và xác nhận thủ công",
+        Callback = runCallback(function()
+            if safeInputBusy then return end
+            local lock = safeInputGui()
+            local plan, rotations, why, planInfo = safeInputBuildPlan(lock)
+            if not plan then notify(why, 8) return end
+            local auto = safeInputAutoEnabled
+            safeInputRunPlan(lock, plan, rotations, auto, auto and safeInputAutoGeneration or nil, planInfo)
+        end)
+    })
+    SafeInputSection:AddToggle("AutoSafe", {
+        Title = "Auto Safe (Beta)",
+        Description = "Chạy một lần khi Safe UI hiện; dùng UI, chờ nếu quái cách người chơi/Safe dưới 60 studs; vẫn xác nhận thủ công.",
+        Default = false,
+        Callback = runCallback(function(value)
+            safeInputAutoEnabled = value
+            safeInputAutoGeneration = safeInputAutoGeneration + 1
+        end)
+    })
+    SafeInputSection:AddButton({
+        Title = "In Safe Click log",
+        Description = "In phương thức bấm, Circle/path, tọa độ và text trước/sau ra console",
+        Callback = runCallback(function()
+            print("[Nexus SafeClickLog] " .. HttpService:JSONEncode({ version = 1, entries = safeInputClickEntries }))
+            local saved = safeInputFlushClickLog()
+            notify(saved and ("Đã in log và lưu " .. safeInputClickLogPath .. ".") or "Đã in log ra console; executor không lưu được file.", 6)
+        end)
+    })
+
+    task.spawn(function()
+        while alive do
+            local lock = safeInputGui()
+            if not lock then
+                safeInputAutoLock = nil
+                safeInputAutoProcessedLock = nil
+                safeInputAutoLastWarn = 0
+            else
+                if safeInputAutoLock ~= lock then
+                    safeInputAutoLock = lock
+                    safeInputAutoProcessedLock = nil
+                    safeInputAutoLastWarn = 0
+                end
+                if safeInputAutoEnabled and safeInputAutoProcessedLock ~= lock and not safeInputBusy then
+                    if not safeInputCurrentReady() then
+                        if os.clock() - safeInputAutoLastWarn >= 8 then
+                            safeInputAutoLastWarn = os.clock()
+                            notify("Auto Safe đang chờ: nhập lại vị trí hiện tại A–L của Safe này; để trống hoặc AAA sẽ dùng mặc định.", 8)
+                        end
+                    else
+                        local ok, plan, rotations, why, planInfo = pcall(safeInputBuildPlan, lock)
+                        if not ok then
+                            why = tostring(plan)
+                            plan = nil
+                            planInfo = nil
+                        end
+                        if plan then
+                            local token = safeInputAutoGeneration
+                            if not safeInputThreatened() then
+                                safeInputRunPlan(lock, plan, rotations, true, token, planInfo)
+                            end
+                        elseif os.clock() - safeInputAutoLastWarn >= 8 then
+                            safeInputAutoLastWarn = os.clock()
+                            notify("Auto Safe đang chờ: " .. tostring(why), 8)
+                        end
+                    end
+                end
+            end
+            task.wait(0.2)
+        end
+    end)
 
     end
 
@@ -2235,8 +2918,22 @@ local initialized, initError = pcall(function()
         end)
     })
 
-    do
+    do -- Chapter 2 UI/helpers are scoped to stay below executor local limits
+    local Chapter2EspSection = Chapter2:AddSection("ESP")
+    local Chapter2TeleportSection = Chapter2:AddSection("Teleport")
     local Level7Section = Chapter2:AddSection("Level 7")
+    local Level9Section = Chapter2:AddSection("Level 9")
+
+    Chapter2EspSection:AddToggle("Level9ESP", {
+        Title = "Level 9 ESP",
+        Description = "Hiện StepLadder, Zataku, Oke, Key_UnderFloor, Rope2, Shovel, Key_Shelf và Toolbox.",
+        Default = false,
+        Callback = runCallback(function(value)
+            level9EspEnabled = value
+            refreshPaths()
+            collectEsp()
+        end)
+    })
     local zodiacNames = {
         rat = "Chuột", mouse = "Chuột", ox = "Trâu", cow = "Trâu", bull = "Trâu",
         tiger = "Hổ", rabbit = "Mèo/Thỏ", hare = "Mèo/Thỏ", dragon = "Rồng",
@@ -2252,7 +2949,55 @@ local initialized, initError = pcall(function()
         local client = Workspace:FindFirstChild("Client")
         local mirror = client and client:FindFirstChild("Mirror")
         local mirrorRooms = mirror and mirror:FindFirstChild("Rooms")
+        local serverData = generated or serverRooms
+        local mirrorData = mirror or mirrorRooms
         local numberAssets = {}
+
+        local function allObjects(container)
+            local objects = {}
+            if not container then return objects end
+            table.insert(objects, container)
+            for _, object in ipairs(container:GetDescendants()) do table.insert(objects, object) end
+            return objects
+        end
+
+        local function numberFromName(name)
+            local normalized = tostring(name or ""):lower():gsub("[%s%p_]", "")
+            local token = normalized:match("^no(%d+)$") or normalized:match("^number(%d+)$") or normalized:match("^num(%d+)$") or normalized:match("^code(%d+)$")
+            local number = tonumber(token)
+            if number and number >= 1 and number <= 3 then return number end
+            return nil
+        end
+
+        local function numberFromText(text)
+            if type(text) ~= "string" then return nil end
+            local normalized = text:lower():match("^%s*(.-)%s*$")
+            local token = normalized:match("^no[%s%p]*(%d+)$")
+                or normalized:match("^number[%s%p]*(%d+)$")
+                or normalized:match("^num[%s%p]*(%d+)$")
+                or normalized:match("^code[%s%p]*(%d+)$")
+                or normalized:match("^([1-3])$")
+            local number = tonumber(token)
+            if number and number >= 1 and number <= 3 then return number end
+            return nil
+        end
+
+        local function numberForObject(object)
+            local number = numberFromName(object.Name)
+            if number then return number end
+            if object:IsA("ValueBase") then
+                local value = object.Value
+                if type(value) == "number" and value >= 1 and value <= 3 and value % 1 == 0 then return value end
+                number = numberFromText(tostring(value))
+                if number then return number end
+            end
+            if object:IsA("TextLabel") or object:IsA("TextButton") or object:IsA("TextBox") then
+                number = numberFromText(object.Text)
+                if number then return number end
+            end
+            return nil
+        end
+
         local function assetIds(object)
             local ids = {}
             for _, property in ipairs({ "Image", "Texture", "TextureID", "ColorMap" }) do
@@ -2266,46 +3011,63 @@ local initialized, initError = pcall(function()
             end
             return ids
         end
+
         local function learnNumberAssets(container)
-            if not container then return end
-            for _, parent in ipairs(container:GetDescendants()) do
+            for _, parent in ipairs(allObjects(container)) do
                 if parent.Name == "EtoNum" then
-                    for _, object in ipairs(parent:GetDescendants()) do
-                        local number = tonumber(object.Name:lower():match("^no[_%s%-]*(%d+)$"))
-                        if number and number >= 1 and number <= 3 then
-                            for id in pairs(assetIds(object)) do
-                                numberAssets[id] = numberAssets[id] or {}
-                                numberAssets[id][number] = true
+                    for _, marker in ipairs(allObjects(parent)) do
+                        local number = numberForObject(marker)
+                        if number then
+                            -- No2 may be a wrapper with the actual ImageLabel nested below it.
+                            for _, assetObject in ipairs(allObjects(marker)) do
+                                for id in pairs(assetIds(assetObject)) do
+                                    numberAssets[id] = numberAssets[id] or {}
+                                    numberAssets[id][number] = true
+                                end
                             end
                         end
                     end
                 end
             end
         end
-        learnNumberAssets(serverRooms)
-        learnNumberAssets(mirrorRooms)
+
+        learnNumberAssets(serverData)
+        learnNumberAssets(mirrorData)
+
+        local function nearestEtoNum(eto, container)
+            local current = eto.Parent
+            while current and current ~= container do
+                if current.Name == "EtoNum" then return current end
+                local numberPart = current:FindFirstChild("EtoNum")
+                if numberPart then return numberPart end
+                current = current.Parent
+            end
+            return nil
+        end
+
         local function examine(container, source)
-            if not container then return end
-            for _, eto in ipairs(container:GetDescendants()) do
-                if eto.Name == "Eto" and eto.Parent then
+            for _, eto in ipairs(allObjects(container)) do
+                if eto.Name == "Eto" then
                     pcall(function()
-                        local numberPart = eto.Parent:FindFirstChild("EtoNum")
+                        local numberPart = nearestEtoNum(eto, container)
                         if not numberPart then return end
                         local animals = {}
                         local numbers = {}
-                        for _, object in ipairs(eto:GetDescendants()) do
+                        for _, object in ipairs(allObjects(eto)) do
                             local name = object.Name:lower():gsub("[%s_%-]", "")
                             if zodiacNames[name] then animals[zodiacNames[name]] = true end
                         end
-                        for _, object in ipairs(numberPart:GetDescendants()) do
-                            local number = tonumber(object.Name:lower():match("^no[_%s%-]*(%d+)$"))
-                            if number and number >= 1 and number <= 3 then numbers[number] = true end
+                        for _, object in ipairs(allObjects(numberPart)) do
+                            local number = numberForObject(object)
+                            if number then numbers[number] = true end
                             for id in pairs(assetIds(object)) do
                                 local mapped = numberAssets[id]
                                 if mapped then
-                                    local unique, count
-                                    count = 0
-                                    for known in pairs(mapped) do unique = known count = count + 1 end
+                                    local unique, count = nil, 0
+                                    for known in pairs(mapped) do
+                                        unique = known
+                                        count = count + 1
+                                    end
                                     if count == 1 then numbers[unique] = true end
                                 end
                             end
@@ -2321,11 +3083,12 @@ local initialized, initError = pcall(function()
                 end
             end
         end
-        examine(serverRooms, "Server")
-        examine(mirrorRooms, "Mirror")
+
+        examine(serverData, "Server")
+        examine(mirrorData, "Mirror")
         local lines = {}
         for number = 1, 3 do
-            if found[number] then
+            if found[number] and next(found[number]) then
                 local names = {}
                 for animal in pairs(found[number]) do table.insert(names, animal) end
                 table.sort(names)
@@ -2335,6 +3098,8 @@ local initialized, initError = pcall(function()
                     if found[number][animal].Mirror then table.insert(sources, "Mirror") end
                     table.insert(lines, number .. "?: " .. animal .. " (" .. table.concat(sources, "/") .. "; chưa xác thực)")
                 end
+            else
+                table.insert(lines, number .. ": chưa đọc được EtoNum.No" .. number .. " (đang kiểm tra tên, Text/Value và asset lồng nhau).")
             end
         end
         -- Onsen stores its number as an ImageLabel, not necessarily in a
@@ -2388,7 +3153,11 @@ local initialized, initError = pcall(function()
         Title = "Notify Zodiac Code",
         Callback = runCallback(function()
             local lines = getLevel7Hints()
-            if #lines > 0 then notify(table.concat(lines, "\n"), 30) end
+            if #lines > 0 then
+                notify(table.concat(lines, "\n"), 30)
+            else
+                notify("Chưa tìm thấy dữ liệu Eto/EtoNum của Level 7.", 8)
+            end
         end)
     })
     local function teleportLevel7(targets)
@@ -2397,7 +3166,7 @@ local initialized, initError = pcall(function()
         local cf = target and findPosition(target)
         if cf then teleportTo(target, nil, cf.Position.Y + 3) end
     end
-    Level7Section:AddButton({
+    Chapter2TeleportSection:AddButton({
         Title = "Teleport To Mop",
         Callback = runCallback(function()
             refreshPaths()
@@ -2421,7 +3190,7 @@ local initialized, initError = pcall(function()
         { title = "Teleport To Toilet", room = "Toilet", path = {} }
     }) do
         local info = destination
-        Level7Section:AddButton({
+        Chapter2TeleportSection:AddButton({
             Title = info.title,
             Callback = runCallback(function()
                 local rooms = level7Rooms()
@@ -2440,6 +3209,71 @@ local initialized, initError = pcall(function()
             end)
         })
     end
+
+    local function teleportLevel9Target(targetName)
+        refreshPaths()
+        local targetInfo
+        for _, target in ipairs(getLevel9Targets()) do
+            if target.name == targetName then
+                targetInfo = target
+                break
+            end
+        end
+        if not targetInfo then error("Không tìm thấy mục tiêu Level 9: " .. targetName .. ".") end
+        local target = targetInfo.prompt and targetInfo.prompt.Parent or targetInfo.object
+        if not findPosition(target) then target = targetInfo.object end
+        teleportTo(target)
+    end
+
+    for _, spec in ipairs(level9TargetSpecs) do
+        local targetName = spec.name
+        Chapter2TeleportSection:AddButton({
+            Title = "Teleport To " .. targetName .. " (Level 9)",
+            Callback = runCallback(function()
+                teleportLevel9Target(targetName)
+            end)
+        })
+    end
+
+    Level9Section:AddToggle("AutoBreakDoorLevel9", {
+        Title = "Auto Break Door",
+        Description = "Liên tục gọi JailCellHit tới GaolDoor khi bật; tắt toggle để dừng.",
+        Default = false,
+        Callback = runCallback(function(value)
+            level9DoorBreakEnabled = value
+            level9DoorBreakGeneration = level9DoorBreakGeneration + 1
+            local generation = level9DoorBreakGeneration
+            if not value then return end
+            task.spawn(function()
+                local lastNotice = 0
+                while alive and level9DoorBreakEnabled and generation == level9DoorBreakGeneration do
+                    local server = Workspace:FindFirstChild("Server")
+                    local generated = server and server:FindFirstChild("MapGenerated")
+                    local rooms = generated and generated:FindFirstChild("Rooms")
+                    local jailCell = rooms and rooms:FindFirstChild("JailCell")
+                    local gaol = jailCell and jailCell:FindFirstChild("Gaol")
+                    local door = gaol and gaol:FindFirstChild("GaolDoor")
+                    local remote = ReplicatedStorage:FindFirstChild("PlayerStage9GimmickEvent")
+                    if remote and remote:IsA("RemoteEvent") and door then
+                        local args = {}
+                        args[1] = "JailCellHit"
+                        args[2] = door
+                        local ok, err = pcall(function()
+                            remote:FireServer(unpack(args))
+                        end)
+                        if not ok and os.clock() - lastNotice >= 5 then
+                            lastNotice = os.clock()
+                            notify("Auto Break Door lỗi: " .. tostring(err), 6)
+                        end
+                    elseif os.clock() - lastNotice >= 5 then
+                        lastNotice = os.clock()
+                        notify("Auto Break Door đang chờ PlayerStage9GimmickEvent hoặc JailCell.Gaol.GaolDoor.", 6)
+                    end
+                    task.wait(0.2)
+                end
+            end)
+        end)
+    })
 
     local Level8Section = Chapter2:AddSection("Level 8")
     Level8Section:AddToggle("Level8BoxesEsp", {
@@ -2551,7 +3385,7 @@ local initialized, initError = pcall(function()
             end
         end)
     end
-    end -- Chapter 2 Level 7/8 helpers
+    end -- Chapter 2 UI and Level 7/8/9 helpers
 
     local Aura = Main:AddSection("Collect Aura")
     local collectDropdown = Aura:AddDropdown("CollectTargets", {
@@ -2588,6 +3422,7 @@ local initialized, initError = pcall(function()
                 end
             end
         end
+        for _, target in ipairs(getLevel9Targets()) do remember(target.object) end
         if changed then
             local values = {}
             for name in pairs(collectKnown) do table.insert(values, name) end
@@ -2672,10 +3507,8 @@ local initialized, initError = pcall(function()
             end
             farmEnabled = value
             farmGeneration = farmGeneration + 1
-            farmEvadeAnchor = nil
-            farmEvadeCharacter = nil
-            farmPending = nil
-            farmNextOutside = nil
+            clearFarmEvade()
+            if value then refreshPaths(true) end
             if not value then
                 if farmFlying then flySerial = flySerial + 1 end
                 if not ropeActive then stopFarmHover() end
@@ -2686,29 +3519,43 @@ local initialized, initError = pcall(function()
     })
 
     -- Keep farm helpers in their own scope for executors with a 200-local limit.
-    local farmApi = {}
+    local farmApi = {
+        pending = nil,
+        nextOutside = nil,
+        promptFlights = setmetatable({}, { __mode = "k" }),
+        completeText = setmetatable({}, { __mode = "k" })
+    }
     do
+    local FARM_ENEMY_RADIUS = 60
+    local FARM_EVADE_DISTANCE = 120
     local function farmPromptIn(object, named)
         if not object then return nil end
-        for _, prompt in ipairs(object:GetDescendants()) do
-            if prompt:IsA("ProximityPrompt") and prompt.Enabled and (not named or prompt.Name == named) then
-                return prompt
-            end
+        if named then
+            local prompt = object:FindFirstChild(named, true)
+            return prompt and prompt:IsA("ProximityPrompt") and prompt or nil
         end
-        return nil
+        return object:FindFirstChildWhichIsA("ProximityPrompt", true)
     end
     local function farmSlidePrompt(object)
         if not object then return nil end
-        for _, prompt in ipairs(object:GetDescendants()) do
-            if prompt:IsA("ProximityPrompt") and prompt.Name == "slidePrompt" then return prompt end
+        local cached = farmSlidePrompts[object]
+        if cached and cached.Parent and cached:IsA("ProximityPrompt") and cached.Name == "slidePrompt" then
+            local ok, inside = pcall(function() return cached:IsDescendantOf(object) end)
+            if ok and inside then return cached end
         end
+        local prompt = object:FindFirstChild("slidePrompt", true)
+        if prompt and prompt:IsA("ProximityPrompt") then
+            farmSlidePrompts[object] = prompt
+            return prompt
+        end
+        farmSlidePrompts[object] = nil
         return nil
     end
     local function farmSlideState(prompt)
         return prompt and prompt.ActionText:lower():match("^%s*(.-)%s*$") or ""
     end
     local function farmZeniObject(object)
-        return (object:IsA("Model") or object:IsA("BasePart") or object:IsA("Tool")) and object.Name:match("^Zeni_%d+$") ~= nil
+        return farmZeniNode(object)
     end
     -- Meshes/coin can be an instance name containing a slash or a coin
     -- nested under a Meshes container. Preserve every matching BasePart.
@@ -2747,41 +3594,83 @@ local initialized, initError = pcall(function()
         return false
     end
     local function farmZeniPrompt(object)
-        local point = object:FindFirstChild("InteractPoint", true)
-        return point and farmPromptIn(point) or nil
+        local cached = farmZeniPromptCache[object]
+        if cached and cached.Parent and cached:IsA("ProximityPrompt") then
+            local ok, inside = pcall(function() return cached:IsDescendantOf(object) end)
+            if ok and inside then return cached end
+        end
+        local point = object and object:FindFirstChild("InteractPoint", true)
+        local prompt = point and farmPromptIn(point) or nil
+        farmZeniPromptCache[object] = prompt
+        return prompt
     end
     local function farmHasZeni(object)
         if not object or not object.Parent then return false end
-        for _, child in ipairs(object:GetDescendants()) do
-            if farmZeniObject(child) then return true end
+        local contents = farmDrawerZeni[object]
+        if not contents then return false end
+        for item in pairs(contents) do
+            local ok, found = pcall(function()
+                return item.Parent ~= nil and item:IsDescendantOf(object)
+            end)
+            if ok and found then return true end
+            contents[item] = nil
         end
+        if not next(contents) then farmDrawerZeni[object] = nil end
         return false
     end
+
+    local function farmScheduleZabutonRescan(object)
+        if farmZabutonRescanStarted[object] then return end
+        farmZabutonRescanStarted[object] = true
+        local now = os.clock()
+        farmZabutonRescans[object] = {
+            nextAt = now + 0.22,
+            untilAt = now + 3,
+            forced = setmetatable({}, { __mode = "k" })
+        }
+    end
+
+    local function farmAttemptPending(object, category)
+        local attempt = farmAttempts[object]
+        if not attempt then return false end
+        local prompt = attempt.prompt
+        local parentChanged = not object.Parent or attempt.parent ~= object.Parent
+        local promptGone = not prompt or not prompt.Parent
+        local actionChanged = prompt and prompt.Parent and prompt.ActionText ~= attempt.action
+        if parentChanged or promptGone or actionChanged then
+            farmAttempts[object] = nil
+            return false
+        end
+        if not prompt.Enabled then return true end
+        local cooldown = category == 1 and 1.25 or 2
+        if os.clock() - attempt.time < cooldown then return true end
+        farmAttempts[object] = nil
+        return false
+    end
+
     local function farmJobs(root)
         local jobs = {}
         local seenZeni = {}
-        -- Sample enemy locations once per planning pass. Distance to the
-        -- nearest enemy matters when more than one enemy is present.
+        -- Use the cached enemy roots, reading only their live Position each pass.
         local enemyPositions = {}
         for enemy in pairs(enemies) do
-            if enemy.Parent then
-                pcall(function()
-                    local part = enemy:FindFirstChild("HumanoidRootPart", true) or enemy.PrimaryPart or enemy:FindFirstChildWhichIsA("BasePart", true)
-                    if part and part:IsA("BasePart") and part.Parent then
-                        table.insert(enemyPositions, part.Position)
-                    end
-                end)
-            end
+            local part = getEnemyPart(enemy)
+            if part and part.Parent then table.insert(enemyPositions, part.Position) end
         end
+        local queuedZeni = {}
         local function addJob(category, object, prompt, fromDrawer, outside)
-            if not prompt or not prompt.Parent or not prompt.Enabled then return end
-            if category == 1 and farmCompleteText[object] then
-                if farmSlideState(prompt) == farmCompleteText[object] then return end
-                farmCompleteText[object] = nil
+            if not object or not object.Parent or not prompt or not prompt.Parent then return end
+            if category == 1 and queuedZeni[object] then return end
+            if category == 1 and farmApi.completeText[object] then
+                if farmSlideState(prompt) == farmApi.completeText[object] then return end
+                farmApi.completeText[object] = nil
             end
             if category ~= 1 and (farmVisited[object] or farmBlocked[object]) then return end
-            local attempt = farmAttempts[object]
-            if attempt and os.clock() - attempt.time < (category == 1 and 1.25 or 2) then return end
+            if not prompt.Enabled then
+                farmAttemptPending(object, category)
+                return
+            end
+            if farmAttemptPending(object, category) then return end
             local position = promptPosition(prompt)
             if not position then return end
             local enemyDistance
@@ -2789,57 +3678,134 @@ local initialized, initError = pcall(function()
                 local distance = (position - enemyPosition).Magnitude
                 if not enemyDistance or distance < enemyDistance then enemyDistance = distance end
             end
-            table.insert(jobs, { category = category, object = object, prompt = prompt, fromDrawer = fromDrawer, outside = outside == true, distance = (position - root.Position).Magnitude, enemyDistance = enemyDistance })
+            table.insert(jobs, {
+                category = category,
+                object = object,
+                prompt = prompt,
+                fromDrawer = fromDrawer,
+                outside = outside == true,
+                distance = (position - root.Position).Magnitude,
+                enemyDistance = enemyDistance
+            })
+            if category == 1 then queuedZeni[object] = true end
         end
-        if itemFolder then
-            for _, item in ipairs(itemFolder:GetChildren()) do
-                if farmZeniObject(item) then
-                    seenZeni[item] = true
-                    addJob(1, item, farmZeniPrompt(item), false, true)
+
+        for item in pairs(farmSpawnedZeni) do
+            if item.Parent and farmZeniObject(item) then
+                seenZeni[item] = true
+                addJob(1, item, farmZeniPrompt(item), nil, true)
+            else
+                farmSpawnedZeni[item] = nil
+            end
+        end
+
+        for object in pairs(farmMapZeni) do
+            if object.Parent and not seenZeni[object] then
+                local parent = object.Parent
+                local inside = false
+                local openedContainer = false
+                local fromDrawer = false
+                local excluded = false
+                while parent and parent ~= mapFolder do
+                    if farmDrawerNode(parent) then
+                        fromDrawer = true
+                        if farmVisited[parent] or farmBlocked[parent] then openedContainer = true end
+                    elseif parent.Name == "Zabuton" then
+                        if farmVisited[parent] or farmBlocked[parent] then openedContainer = true end
+                    end
+                    if parent.Name == "Chabudai" then
+                        inside = true
+                        excluded = true
+                        break
+                    elseif parent.Name == "Shelf" or parent.Name == "Zabuton" then
+                        inside = true
+                        break
+                    end
+                    parent = parent.Parent
+                end
+                if not excluded and (not inside or openedContainer) then
+                    seenZeni[object] = true
+                    addJob(1, object, farmZeniPrompt(object), fromDrawer, false)
                 end
             end
         end
-        if mapFolder then
-            for _, object in ipairs(mapFolder:GetDescendants()) do
-                if farmZeniObject(object) and not seenZeni[object] then
-                    local parent = object.Parent
-                    local inside = false
-                    local openedContainer = false
-                    local fromDrawer = false
-                    while parent and parent ~= mapFolder do
-                        if parent.Name:match("^tana[123]$") and parent.Parent and parent.Parent.Name == "Shelf" then fromDrawer = true end
-                        if (parent.Name:match("^tana[123]$") or parent.Name == "Zabuton") and (farmVisited[parent] or farmBlocked[parent]) then openedContainer = true end
-                        if parent.Name == "Shelf" or parent.Name == "Zabuton" or parent.Name == "Chabudai" then inside = true break end
-                        parent = parent.Parent
+
+        for shelf in pairs(farmShelves) do
+            if shelf.Parent then
+                for index = 1, 3 do
+                    local drawer = shelf:FindFirstChild("tana" .. index)
+                    if drawer then
+                        local point = drawer:FindFirstChild("InteractPoint")
+                        local prompt = farmSlidePrompt(point or drawer)
+                        local state = farmSlideState(prompt)
+                        if state == "restore" then
+                            farmVisited[drawer] = "opened"
+                            farmBlocked[drawer] = nil
+                            farmAttempts[drawer] = nil
+                        elseif state == "search" and farmHasZeni(drawer) then
+                            addJob(2, drawer, prompt)
+                        end
                     end
-                    if not inside or openedContainer then addJob(1, object, farmZeniPrompt(object), fromDrawer) end
-                elseif object.Name == "Shelf" then
-                    for index = 1, 3 do
-                        local drawer = object:FindFirstChild("tana" .. index)
-                        if drawer then
-                            local point = drawer:FindFirstChild("InteractPoint")
-                            local prompt = point and farmSlidePrompt(point)
-                            local state = farmSlideState(prompt)
-                            if state == "restore" then
-                                farmVisited[drawer] = "opened"
-                                farmBlocked[drawer] = nil
-                            elseif state == "search" and farmHasZeni(drawer) then
-                                addJob(2, drawer, prompt)
+                end
+            end
+        end
+
+        for object in pairs(farmZabutons) do
+            if object.Parent then
+                local prompt = farmSlidePrompt(object)
+                local state = farmSlideState(prompt)
+                if state == "restore" then
+                    farmVisited[object] = "opened"
+                    farmBlocked[object] = nil
+                    farmAttempts[object] = nil
+                    farmScheduleZabutonRescan(object)
+                elseif state == "search" then
+                    farmZabutonRescans[object] = nil
+                    farmZabutonRescanStarted[object] = nil
+                    addJob(3, object, prompt)
+                end
+            end
+        end
+
+        local rescanNow = os.clock()
+        for zabuton, rescan in pairs(farmZabutonRescans) do
+            if not zabuton.Parent or rescanNow > rescan.untilAt then
+                farmZabutonRescans[zabuton] = nil
+            elseif rescanNow >= rescan.nextAt then
+                rescan.nextAt = rescanNow + 0.2
+                local cushionCF = findPosition(zabuton)
+                if cushionCF then
+                    local candidates = {}
+                    for item in pairs(farmSpawnedZeni) do candidates[item] = true end
+                    for item in pairs(farmMapZeni) do candidates[item] = true end
+                    for _, item in ipairs(zabuton:GetDescendants()) do
+                        if farmZeniNode(item) then candidates[item] = true end
+                    end
+                    if itemFolder then
+                        for _, item in ipairs(itemFolder:GetChildren()) do
+                            if farmZeniNode(item) then candidates[item] = true end
+                        end
+                    end
+                    for item in pairs(candidates) do
+                        if item.Parent and farmZeniNode(item) then
+                            local itemCF = findPosition(item)
+                            if itemCF and (itemCF.Position - cushionCF.Position).Magnitude <= 30 then
+                                seenZeni[item] = true
+                                if not rescan.forced[item] then
+                                    rescan.forced[item] = true
+                                    farmAttempts[item] = nil
+                                    farmVisited[item] = nil
+                                    farmBlocked[item] = nil
+                                    farmApi.completeText[item] = nil
+                                end
+                                addJob(1, item, farmZeniPrompt(item), nil, farmSpawnedZeni[item] == true or item.Parent == itemFolder)
                             end
                         end
                     end
-                elseif object.Name == "Zabuton" then
-                    local prompt = farmSlidePrompt(object)
-                    local state = farmSlideState(prompt)
-                    if state == "restore" then
-                        farmVisited[object] = "opened"
-                        farmBlocked[object] = nil
-                    elseif state == "search" then
-                        addJob(3, object, prompt)
-                    end
                 end
             end
         end
+
         table.sort(jobs, function(a, b)
             if a.category ~= b.category then return a.category < b.category end
             if a.enemyDistance and b.enemyDistance and a.enemyDistance ~= b.enemyDistance then
@@ -2849,46 +3815,59 @@ local initialized, initError = pcall(function()
         end)
         return jobs
     end
-    local function farmEnemyPosition(enemy)
-        if not enemy or not enemy.Parent then return nil end
-        local ok, result = pcall(function()
-            local part = enemy:FindFirstChild("HumanoidRootPart", true) or enemy.PrimaryPart or enemy:FindFirstChildWhichIsA("BasePart", true)
-            return part and part:IsA("BasePart") and part.Parent and part.Position or nil
-        end)
-        return ok and result or nil
+
+    local function farmEnemyNear(position)
+        return enemyNear(position, FARM_ENEMY_RADIUS)
     end
-    local function farmThreat(reference, target)
-        local chosen, position, closest, chosenReference
+
+    local function farmNearestThreat(anchor, targetPosition)
+        local bestEnemy, bestReference, bestDistance
         for enemy in pairs(enemies) do
-            local pos = farmEnemyPosition(enemy)
-            if pos then
-                local distance = (pos - reference).Magnitude
-                local nearReference = reference
-                if target then
-                    local other = (pos - target).Magnitude
-                    if other < distance then distance, nearReference = other, target end
+            local position = getEnemyPosition(enemy)
+            if position then
+                local distance = (position - anchor).Magnitude
+                local reference = anchor
+                if targetPosition then
+                    local targetDistance = (position - targetPosition).Magnitude
+                    if targetDistance < distance then
+                        distance = targetDistance
+                        reference = targetPosition
+                    end
                 end
-                if distance <= 60 and (not closest or distance < closest) then
-                    chosen, position, closest, chosenReference = enemy, pos, distance, nearReference
+                if distance <= FARM_ENEMY_RADIUS and (not bestDistance or distance < bestDistance) then
+                    bestEnemy, bestReference, bestDistance = enemy, reference, distance
                 end
             end
         end
-        return chosen, position, chosenReference
+        return bestEnemy, bestReference
     end
-    local function farmEnemyNear(position)
-        return farmThreat(position, nil) ~= nil
+
+    local function farmEvadeAxis(enemy, reference)
+        local velocity = getEnemyVelocity(enemy)
+        local xSpeed = velocity and velocity.X or 0
+        local zSpeed = velocity and velocity.Z or 0
+        if math.max(math.abs(xSpeed), math.abs(zSpeed)) < 0.5 then
+            -- If studs/second cannot be sampled yet, use a one-time away-from-threat fallback.
+            local position = getEnemyPosition(enemy)
+            if position then
+                xSpeed = reference.X - position.X
+                zSpeed = reference.Z - position.Z
+            end
+        end
+        if math.abs(xSpeed) >= math.abs(zSpeed) then
+            return Vector3.new(xSpeed < 0 and -1 or 1, 0, 0)
+        end
+        return Vector3.new(0, 0, zSpeed < 0 and -1 or 1)
     end
-    -- The saved position is fixed throughout the evade cycle; never compare
-    -- an elevated/moving player with the enemy as the return reference.
+
     local function farmSafety(targetPosition, generation)
+        local safetyMap = mapFolder
         local function active()
-            return alive and farmEnabled and not ropeActive and generation == farmGeneration
+            return alive and farmEnabled and not ropeActive and generation == farmGeneration and mapFolder == safetyMap
         end
         if not active() then return false end
         local character, root = characterRoot()
-        if farmEvadeCharacter ~= character then
-            farmEvadeAnchor, farmEvadeCharacter = nil, nil
-        end
+        if farmEvadeCharacter ~= character then clearFarmEvade() end
         local savedTarget
         local function target()
             local position
@@ -2901,49 +3880,41 @@ local initialized, initError = pcall(function()
             return savedTarget
         end
         local function threatened(reference)
-            return farmThreat(reference, target()) ~= nil
+            local currentTarget = target()
+            return farmEnemyNear(reference) or (currentTarget and farmEnemyNear(currentTarget))
         end
+
         if not farmEvadeAnchor then
-            if not threatened(root.Position) then return true end
-            farmEvadeAnchor, farmEvadeCharacter = root.Position, character
-        end
-        local anchor = farmEvadeAnchor
-        refreshPaths()
-        local enemy, firstPosition, passReference = farmThreat(anchor, target())
-        if not enemy then
-            -- A cancelled earlier cycle may leave the character displaced.
-            passReference = anchor
-        end
-        local secondPosition = firstPosition
-        local elapsed = 0
-        if enemy then
-            local started = os.clock()
-            task.wait(0.15)
-            elapsed = math.max(os.clock() - started, 0.001)
-            if not active() or Players.LocalPlayer.Character ~= character or not root.Parent then return false end
             refreshPaths()
-            secondPosition = farmEnemyPosition(enemy)
+            local targetNow = target()
+            local enemy, reference = farmNearestThreat(root.Position, targetNow)
+            if not enemy then return true end
+            -- A full scan/sample is rare: do it only once after a threat is found.
+            refreshPaths(true)
+            targetNow = target()
+            enemy, reference = farmNearestThreat(root.Position, targetNow)
+            if not enemy then return true end
+            farmEvadeAnchor = root.Position
+            farmEvadeCharacter = character
+            farmEvadeEnemy = enemy
+            farmEvadeDirection = farmEvadeAxis(enemy, reference or root.Position)
+            -- Move 120 studs along the measured horizontal X/Z travel axis; keep original Y.
+            farmEvadePoint = farmEvadeAnchor + farmEvadeDirection * FARM_EVADE_DISTANCE
         end
-        local dx, dz = 0, 0
-        if firstPosition and secondPosition then
-            dx = (secondPosition.X - firstPosition.X) / elapsed
-            dz = (secondPosition.Z - firstPosition.Z) / elapsed
+
+        local anchor = farmEvadeAnchor
+        local evadePoint = farmEvadePoint
+        local direction = farmEvadeDirection
+        local selectedEnemy = farmEvadeEnemy
+        if not anchor or not evadePoint or not direction then return false end
+
+        local function selectedEnemyPassed()
+            if not selectedEnemy or not selectedEnemy.Parent then return true end
+            local position = getEnemyPosition(selectedEnemy)
+            if not position then return true end
+            local progress = (position - anchor):Dot(direction)
+            return progress >= FARM_EVADE_DISTANCE
         end
-        -- If the sampled enemy is stationary, choose the cardinal direction
-        -- away from it; no movement direction is inferred from a zero vector.
-        if math.max(math.abs(dx), math.abs(dz)) < 0.25 then
-            local current = secondPosition or firstPosition
-            if current then dx, dz = anchor.X - current.X, anchor.Z - current.Z end
-            if math.max(math.abs(dx), math.abs(dz)) < 0.001 then dx = 1 end
-        end
-        local unit
-        if math.abs(dx) >= math.abs(dz) then
-            unit = Vector3.new(dx >= 0 and 1 or -1, 0, 0)
-        else
-            unit = Vector3.new(0, 0, dz >= 0 and 1 or -1)
-        end
-        local escape = enemy and (anchor + unit * 30) or root.Position
-        local passed = not enemy or not secondPosition or (secondPosition - passReference):Dot(unit) >= 0
         local function fly(point, cancel)
             if not active() or flyActive then return false end
             stopFarmHover()
@@ -2953,40 +3924,41 @@ local initialized, initError = pcall(function()
             if active() and Players.LocalPlayer.Character == character then startFarmHover() end
             return ok and active() and Players.LocalPlayer.Character == character
         end
+
         while active() and Players.LocalPlayer.Character == character and root.Parent do
             refreshPaths()
-            if (root.Position - escape).Magnitude > 1 then
-                if not fly(escape, function() return not active() end) then return false end
+            local targetNow = target()
+            local stillThreatened = farmEnemyNear(anchor) or (targetNow and farmEnemyNear(targetNow))
+            local position = selectedEnemy and getEnemyPosition(selectedEnemy) or nil
+            local safelyPast = selectedEnemyPassed()
+            if position and not stillThreatened then
+                local clearOfAnchor = (position - anchor).Magnitude > FARM_ENEMY_RADIUS
+                local clearOfTarget = not targetNow or (position - targetNow).Magnitude > FARM_ENEMY_RADIUS
+                if clearOfAnchor and clearOfTarget then safelyPast = true end
+            end
+            if not stillThreatened and safelyPast then
+                local returned = fly(anchor, function()
+                    if not active() then return true end
+                    if os.clock() - lastEnemyScan >= enemyScanInterval then refreshPaths() end
+                    return threatened(anchor)
+                end)
+                if returned then
+                    refreshPaths()
+                    if not threatened(anchor) then
+                        clearFarmEvade()
+                        return true
+                    end
+                elseif not active() or Players.LocalPlayer.Character ~= character then
+                    return false
+                end
+            end
+
+            if (root.Position - evadePoint).Magnitude > 1 then
+                if not fly(evadePoint, function() return not active() end) then return false end
             elseif not hoverConnection then
                 startFarmHover()
             end
-            while active() and Players.LocalPlayer.Character == character and root.Parent do
-                refreshPaths()
-                local current = farmEnemyPosition(enemy)
-                if enemy and not enemy.Parent then passed = true end
-                if current and (current - passReference):Dot(unit) >= 0 then passed = true end
-                -- Wait for the enemy to pass the closest original reference,
-                -- and for all enemies to be clear of both references and the
-                -- escape point. No repeated Y offsets or moving-root checks.
-                if passed and not threatened(anchor) and not farmEnemyNear(escape) then break end
-                task.wait(0.1)
-            end
-            if not active() or Players.LocalPlayer.Character ~= character or not root.Parent then return false end
-            local returned = fly(anchor, function()
-                if not active() then return true end
-                refreshPaths()
-                return threatened(anchor) or farmEnemyNear(escape)
-            end)
-            if returned then
-                refreshPaths()
-                if not threatened(anchor) and not farmEnemyNear(escape) then
-                    farmEvadeAnchor, farmEvadeCharacter = nil, nil
-                    return true
-                end
-            elseif not active() or (not threatened(anchor) and not farmEnemyNear(escape)) then
-                return false
-            end
-            task.wait(0.05)
+            task.wait(0.2)
         end
         return false
     end
@@ -2995,9 +3967,10 @@ local initialized, initError = pcall(function()
         local character = Players.LocalPlayer.Character
         local humanoid = character and character:FindFirstChildWhichIsA("Humanoid")
         local initialRoot = character and character:FindFirstChild("HumanoidRootPart")
+        local startingMap = mapFolder
         if not humanoid or humanoid.Health <= 0 or not initialRoot then return false end
         local function valid()
-            return alive and farmEnabled and not ropeActive and generation == farmGeneration
+            return alive and farmEnabled and not ropeActive and generation == farmGeneration and mapFolder == startingMap
                 and Players.LocalPlayer.Character == character and humanoid.Parent and humanoid.Health > 0 and initialRoot.Parent
                 and prompt.Parent and prompt.Enabled and (not drawer or farmHasZeni(drawer))
         end
@@ -3011,8 +3984,8 @@ local initialized, initError = pcall(function()
             return promptPosition(prompt)
         end
         local function unsafe()
-            local pos = currentTarget()
-            return not pos or farmEnemyNear(pos) or farmEnemyNear(initialRoot.Position)
+            local position = currentTarget()
+            return not position or farmEnemyNear(position) or farmEnemyNear(initialRoot.Position)
         end
         local function flyTo(target, abortIfUnsafe)
             if flyActive or not valid() then return false end
@@ -3072,9 +4045,9 @@ local initialized, initError = pcall(function()
                     -- not block confirmation. Multiple in-flight calls share
                     -- the farm hold until the last one finishes.
                     local state = fireState or {}
-                    local inFlight = farmPromptFlights[prompt] or 0
+                    local inFlight = farmApi.promptFlights[prompt] or 0
                     if inFlight >= 16 or (not state.started and inFlight > 0) then return false end
-                    farmPromptFlights[prompt] = inFlight + 1
+                    farmApi.promptFlights[prompt] = inFlight + 1
                     state.inFlight = (state.inFlight or 0) + 1
                     task.defer(function()
                         local ok, err = pcall(function()
@@ -3108,12 +4081,12 @@ local initialized, initError = pcall(function()
                             state.lastFireAt = os.clock()
                             fireproximityprompt(prompt)
                         end)
-                        local count = (farmPromptFlights[prompt] or 1) - 1
+                        local count = (farmApi.promptFlights[prompt] or 1) - 1
                         if count <= 0 then
-                            farmPromptFlights[prompt] = nil
+                            farmApi.promptFlights[prompt] = nil
                             releaseHold(prompt, "farm")
                         else
-                            farmPromptFlights[prompt] = count
+                            farmApi.promptFlights[prompt] = count
                         end
                         state.inFlight = math.max((state.inFlight or 1) - 1, 0)
                         if not ok then backgroundError(err) end
@@ -3131,9 +4104,10 @@ local initialized, initError = pcall(function()
     local function farmWaitForConfirmation(job, generation, initialAction, originalCoinFrames, fireState)
         local object, prompt = job.object, job.prompt
         local character = Players.LocalPlayer.Character
+        local startingMap = mapFolder
         local lastTarget = prompt.Parent and promptPosition(prompt) or nil
         local lastAttempt, lastRefresh = os.clock(), -math.huge
-        while alive and farmEnabled and not ropeActive and generation == farmGeneration and Players.LocalPlayer.Character == character do
+        while alive and farmEnabled and not ropeActive and generation == farmGeneration and mapFolder == startingMap and Players.LocalPlayer.Character == character do
             if not object.Parent then return true end -- disappeared, no longer available
             local baseline = fireState and fireState.originalCoinFrames or originalCoinFrames
             local fireStarted = not fireState or fireState.started == true
@@ -3141,7 +4115,7 @@ local initialized, initError = pcall(function()
                 if farmCoinFramesChanged(baseline) then
                     -- Skip this object for only the next planning pass, not a
                     -- permanent blacklist while the model still exists.
-                    farmNextOutside = object
+                    farmApi.nextOutside = object
                     return true
                 end
             end
@@ -3149,7 +4123,15 @@ local initialized, initError = pcall(function()
                 if job.category == 1 and not job.outside then return true end
                 if job.category ~= 1 then
                     local replacement = farmSlidePrompt(object)
-                    if replacement and replacement.Parent then prompt = replacement end
+                    if replacement and replacement.Parent then
+                        prompt = replacement
+                    else
+                        farmVisited[object] = farmHasZeni(object) and "opened" or "empty"
+                        farmBlocked[object] = nil
+                        farmAttempts[object] = nil
+                        if job.category == 3 then farmScheduleZabutonRescan(object) end
+                        return true
+                    end
                 end
             end
             local text = farmSlideState(prompt)
@@ -3158,7 +4140,7 @@ local initialized, initError = pcall(function()
                     -- Map/container Zeni retains the prompt-based confirmation.
                     if not prompt.Parent or not prompt.Enabled then return true end
                     if text == "collected" or text == "picked up" or text == "obtained" or text == "claimed" or (initialAction == "search" and text == "restore") then
-                        farmCompleteText[object] = text -- skip only while this success text remains
+                        farmApi.completeText[object] = text -- skip only while this success text remains
                         return true
                     end
                 end
@@ -3168,6 +4150,8 @@ local initialized, initError = pcall(function()
                 if text == "restore" then
                     farmVisited[object] = farmHasZeni(object) and "opened" or "empty"
                     farmBlocked[object] = nil
+                    farmAttempts[object] = nil
+                    if job.category == 3 then farmScheduleZabutonRescan(object) end
                     return true
                 end
             end
@@ -3201,9 +4185,9 @@ local initialized, initError = pcall(function()
         local fired, _, fireState = farmGoAndFire(prompt, generation, job.category == 2 and object or nil, initialAction)
         if not fired then return false end
         local pending = { job = job, initialAction = initialAction, fireState = fireState }
-        farmPending = pending
+        farmApi.pending = pending
         local confirmed = farmWaitForConfirmation(job, generation, initialAction, nil, fireState)
-        if confirmed and farmPending == pending then farmPending = nil end
+        if farmApi.pending == pending then farmApi.pending = nil end
         return confirmed
     end
 
@@ -3216,7 +4200,7 @@ local initialized, initError = pcall(function()
     end
 
     local configPath = "PetapetaDemo_Config.json"
-    local configIds = { "EspTargets", "EspPlayers", "NightVision", "InstantInteraction", "Noclip", "TPWalk", "TPWalkSpeed", "CollectTargets", "CollectAuraEnabled", "FixDollHead", "DeleteDoor", "NotifyPetapeta", "Level8BoxesEsp", "Level8KidGuessEsp" }
+    local configIds = { "EspTargets", "EspPlayers", "Level8BoxesEsp", "Level8KidGuessEsp", "Level8AutoKidBox", "Level9ESP", "AutoBreakDoorLevel9", "NightVision", "InstantInteraction", "Noclip", "TPWalk", "TPWalkSpeed", "CollectTargets", "CollectAuraEnabled", "FixDollHead", "DeleteDoor", "NotifyPetapeta", "AutoSafe" }
     local configAvailable = type(isfile) == "function" and type(readfile) == "function" and type(writefile) == "function"
     local configReady = false
     local configDirty = false
@@ -3408,9 +4392,12 @@ local initialized, initError = pcall(function()
         env.PetapetaCleanup = function()
             saveConfig()
             alive = false
+            level9DoorBreakEnabled = false
+            level9DoorBreakGeneration = level9DoorBreakGeneration + 1
             farmEnabled = false
             ropeActive = false
             farmGeneration = farmGeneration + 1
+            clearFarmEvade()
             stopFarmHover()
             farmRestoreShelves()
             for prompt in pairs(farmHolds) do releaseHold(prompt, "farm") end
@@ -3438,6 +4425,8 @@ local initialized, initError = pcall(function()
             end
             table.clear(boxes)
             table.clear(dolls)
+            table.clear(farmSpawnedZeni)
+            clearFarmMapCaches()
             nightVision = false
             for property, value in pairs(lightingOriginal) do
                 pcall(function() Lighting[property] = value end)
@@ -3507,18 +4496,24 @@ local initialized, initError = pcall(function()
                     local generation = farmGeneration
                     local _, root = characterRoot()
                     refreshPaths()
-                    if mapFolder and farmMap ~= mapFolder then
+                    if farmMap ~= mapFolder then
                         farmRestoreShelves()
                         farmMap = mapFolder
+                        clearFarmEvade()
                         farmVisited = setmetatable({}, { __mode = "k" })
                         farmBlocked = setmetatable({}, { __mode = "k" })
                         farmAttempts = setmetatable({}, { __mode = "k" })
-                        farmCompleteText = setmetatable({}, { __mode = "k" })
+                        farmApi.completeText = setmetatable({}, { __mode = "k" })
+                        farmApi.pending = nil
+                        farmApi.nextOutside = nil
+                        table.clear(farmApi.promptFlights)
                     end
-                    if farmPending then
+                    if farmApi.pending then
                         worked = true
-                        local pending = farmPending
-                        if farmApi.waitForConfirmation(pending.job, generation, pending.initialAction, pending.originalCoinFrames, pending.fireState) and farmPending == pending then farmPending = nil end
+                        local pending = farmApi.pending
+                        local ok, err = pcall(farmApi.waitForConfirmation, pending.job, generation, pending.initialAction, pending.originalCoinFrames, pending.fireState)
+                        if farmApi.pending == pending then farmApi.pending = nil end
+                        if not ok then error(err) end
                         return
                     end
                     if not farmApi.safety(nil, generation) then return end
@@ -3526,8 +4521,8 @@ local initialized, initError = pcall(function()
                     local job = jobs[1]
                     -- Deprioritize the just-confirmed outside object for this
                     -- planning pass only; no lasting blacklist while it exists.
-                    local excluded = farmNextOutside
-                    farmNextOutside = nil
+                    local excluded = farmApi.nextOutside
+                    farmApi.nextOutside = nil
                     if excluded and job and job.object == excluded then
                         job = nil
                         for _, candidate in ipairs(jobs) do
@@ -3536,14 +4531,19 @@ local initialized, initError = pcall(function()
                     end
                     if not job then return end
                     worked = true
-                    farmAttempts[job.object] = { time = os.clock() }
+                    farmAttempts[job.object] = {
+                        time = os.clock(), prompt = job.prompt,
+                        action = job.prompt.ActionText, parent = job.object.Parent
+                    }
                     if job.category == 1 then
                         local initialAction = farmApi.slideState(job.prompt)
                         local fired, originalCoinFrames, fireState = farmApi.goAndFire(job.prompt, generation, nil, initialAction, job.outside and job.object or nil)
                         if fired then
                             local pending = { job = job, initialAction = initialAction, originalCoinFrames = originalCoinFrames, fireState = fireState }
-                            farmPending = pending
-                            if farmApi.waitForConfirmation(job, generation, initialAction, originalCoinFrames, fireState) and farmPending == pending then farmPending = nil end
+                            farmApi.pending = pending
+                            local ok, err = pcall(farmApi.waitForConfirmation, job, generation, initialAction, originalCoinFrames, fireState)
+                            if farmApi.pending == pending then farmApi.pending = nil end
+                            if not ok then error(err) end
                         end
                     else
                         farmApi.openContainer(job, generation)
@@ -3632,6 +4632,7 @@ local initialized, initError = pcall(function()
                     if itemFolder then
                         for _, item in ipairs(itemFolder:GetChildren()) do scanItem(item) end
                     end
+                    for _, target in ipairs(getLevel9Targets()) do scanItem(target.object) end
                     for safe in pairs(mapSafes) do
                         if safe.Parent then
                             local unlocked = safe:FindFirstChild("Unlocked")
