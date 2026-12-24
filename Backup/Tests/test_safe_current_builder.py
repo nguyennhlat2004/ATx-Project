@@ -1,50 +1,58 @@
 import os
 from pathlib import Path
-ROOT=Path(__file__).resolve().parents[2]
-OUT=Path(os.environ.get('PETAPETA_TEST_OUTPUT','/tmp/petapeta-mock-tests'));OUT.mkdir(parents=True,exist_ok=True)
-s=(ROOT/'PetapetaDemo.lua').read_text(encoding='utf-8')
-a=s.index('    local function safeInputCircle(lock, index)');b=s.index('    local function safeInputCircleSnapshot(lock, index)',a);code=s[a:b]
-assert 'VirtualInputManager' not in code
+ROOT=Path(__file__).resolve().parents[2];OUT=Path(os.environ.get('PETAPETA_TEST_OUTPUT','/tmp/petapeta-mock-tests'));OUT.mkdir(parents=True,exist_ok=True)
+s=(ROOT/'PetapetaDemo.lua').read_text(encoding='utf-8');a=s.index('    do\n    (function()\n        -- User-requested SafeLock event:');b=s.index('    local Level4Teleport = ',a);code=s[a:b]
+assert 'safeInput' not in code and 'VirtualInputManager' not in code and 'MemoTextColorUpdateEvent' not in code
 pre=r'''
-local function mk(class,name,parent)
- local o={ClassName=class,Name=name,Parent=parent,Visible=true,Enabled=true,children={},Rotation=0,Position='0',AbsolutePosition={X=20,Y=30},AbsoluteSize={X=50,Y=40}}
- function o:IsA(c) return self.ClassName==c or (c=='GuiObject' and (self.ClassName=='Frame' or self.ClassName=='TextButton' or self.ClassName=='TextLabel' or self.ClassName=='ImageButton' or self.ClassName=='ImageLabel')) or (c=='GuiButton' and (self.ClassName=='TextButton' or self.ClassName=='ImageButton')) end
- function o:FindFirstChild(n,r) for _,v in ipairs(self.children) do if v.Name==n then return v end end;if r then for _,v in ipairs(self:GetDescendants()) do if v.Name==n then return v end end end end
- function o:FindFirstChildWhichIsA(c,r) for _,v in ipairs(r and self:GetDescendants() or self.children) do if v:IsA(c) then return v end end end
- function o:GetDescendants() local all={};local function walk(x) for _,v in ipairs(x.children) do table.insert(all,v);walk(v) end end;walk(self);return all end
- function o:GetFullName() return self.Name end
- if parent then table.insert(parent.children,o) end;return o
-end
-local gui=mk('PlayerGui','PlayerGui');local lock=mk('Frame','SafeLockUI',gui)
-local circle=mk('Frame','Circle1',lock);local label=mk('TextLabel','Letter',circle);label.Text='A';label.TextColor3='white'
-local image=mk('ImageButton','Dial',circle);image.Image='one';image.ImageRectOffset='0';image.ImageRectSize='0';image.ImageColor3='white';image.ImageTransparency=0
-local left=mk('TextButton','Left',circle);local right=mk('TextButton','Right',circle)
-for _,button in ipairs({left,right}) do for _,e in ipairs({'MouseButton1Click','Activated','MouseButton1Down','MouseButton1Up'}) do button[e]={event=e,button=button} end end
-local Players={LocalPlayer={FindFirstChild=function(_,n) if n=='PlayerGui' then return gui end end}}
-local alive=true;local safeInputClickBackend;local methodCalls=0;local mode='fire'
-local function safeInputGui() return lock.Visible and lock or nil end
-local function safeInputLog() end
-local task={wait=function() end}
-local function getconnections(sig)
- if sig.event~='MouseButton1Click' or mode=='signal' or mode=='none' then return {} end
- return {{Enabled=true,Fire=function()
-  methodCalls+=1
-  if mode=='fire' then label.Text='B'
-  elseif mode=='image' then image.Image='two'
-  elseif mode=='color' then label.TextColor3='red'
-  elseif mode=='control' then right.Position='hover' end
- end,Function=function() if mode=='function' then methodCalls+=1;label.Text='B' end end}}
-end
-local function firesignal(sig) if mode=='signal' and sig.event=='Activated' then methodCalls+=1;label.Text='B' end end
+local vmt={};vmt.__index=function(t,k) if k=='Magnitude' then return math.sqrt(t.X*t.X+t.Y*t.Y+t.Z*t.Z) end end
+vmt.__sub=function(a,b) return setmetatable({X=a.X-b.X,Y=a.Y-b.Y,Z=a.Z-b.Z},vmt) end
+local function vec(x) return setmetatable({X=x,Y=0,Z=0},vmt) end
+local node={}
+function node:IsA(c) return self.ClassName==c end
+function node:GetChildren() local out={};for _,v in ipairs(self.children) do if v.Parent==self then table.insert(out,v) end end;return out end
+function node:FindFirstChild(n) for _,v in ipairs(self:GetChildren()) do if v.Name==n then return v end end end
+local function new(c,n,p) local o=setmetatable({ClassName=c,Name=n,Parent=p,children={}}, {__index=node});if p then table.insert(p.children,o) end;return o end
+local world=new('Folder','World');local mapFolder=new('Folder','Rooms',world)
+local room=new('Model','Room',mapFolder);local props=new('Model','Props',room);local safe=new('Model','Safe',props);safe.position=vec(10)
+local room2=new('Model','Room',mapFolder);local props2=new('Model','Props',room2);local safe2=new('Model','Safe',props2);safe2.position=vec(50)
+local notProps=new('Model','Other',room);local decoy=new('Model','Safe',notProps);decoy.position=vec(1)
+local paper=new('Model','HintPaper',room);local label={Text='GGD'};local mapPapers={[paper]=true}
+local hintLabels={[paper]=label};local function hintLabel(p) return hintLabels[p] end
+local function findPosition(o) return o.position and {Position=o.position} or nil end
+local character=new('Model','Character',world);local root=new('Part','HumanoidRootPart',character);root.Position=vec(0)
+local Players={LocalPlayer={Character=character}}
+local ReplicatedStorage=new('Folder','ReplicatedStorage',world);local handler=new('Folder','RoomHandler',ReplicatedStorage);local remote=new('RemoteEvent','SafeLock',handler)
+local calls={};local shouldError=false
+function remote:FireServer(...) if shouldError then error('simulated send error') end;table.insert(calls,table.pack(...)) end
+local safeSpyState={label='',rawAnswer='',answerSource=''};local notes={};local function notify(t) table.insert(notes,tostring(t)) end
+local function refreshPaths() end;local function runCallback(f) return f end
+local buttons={};local section={AddButton=function(_,cfg) buttons[cfg.Title]=cfg.Callback end};local Main={AddSection=function() return section end}
 '''
 post=r'''
-local function reset(m) mode=m;safeInputPreferred=nil;safeInputClickBackend=nil;methodCalls=0;label.Text='A';label.TextColor3='white';image.Image='one';right.Position='0';lock.Visible=true end
-for _,m in ipairs({'fire','image','color','function','signal'}) do
- reset(m);local ok,info=safeInputClick(lock,1,'Right');assert(ok,m..':'..tostring(info and info.error));assert(methodCalls>=1);assert(info.method)
-end
-reset('control');local ok,info=safeInputClick(lock,1,'Right');assert(not ok and info.error:find('Chưa thấy',1,true))
-reset('none');ok,info=safeInputClick(lock,1,'Right');assert(not ok and info.error:find('Chưa thấy',1,true))
-reset('fire');lock.Visible=false;ok,info=safeInputClick(lock,1,'Right');assert(not ok)
-print('SAFE_CURRENT_NO_VIM_VISUAL_BUTTON_COLOR_AND_FALLBACK_OK')
+local click=buttons['Open Safe (Hint Paper)'];assert(type(click)=='function')
+click();assert(#calls==1 and calls[1].n==2 and calls[1][2]==safe)
+assert(calls[1][1][1]==7 and calls[1][1][2]==7 and calls[1][1][3]==4 and #calls[1][1]==3)
+assert(safeSpyState.label=='GGD' and safeSpyState.rawAnswer=='GGD' and safeSpyState.answerSource=='HintPaper')
+assert(#notes==0,'successful FireServer is not announced as success')
+-- Multiple same-code copies are allowed; a different Hint Paper blocks sending.
+local paper2=new('Model','HintPaper',room2);hintLabels[paper2]={Text='G G D'};mapPapers[paper2]=true
+click();assert(#calls==2 and calls[2][2]==safe)
+hintLabels[paper2].Text='ABC';click();assert(#calls==2 and notes[#notes]:find('khác nhau',1,true))
+mapPapers[paper2]=nil
+-- Numeric positions may use 10-12 with separators.
+label.Text='10, 11, 12';click();assert(#calls==3 and calls[3][1][1]==10 and calls[3][1][2]==11 and calls[3][1][3]==12)
+assert(safeSpyState.label=='JKL' and safeSpyState.rawAnswer=='10,11,12')
+label.Text='774';click();assert(#calls==4 and calls[4][1][1]==7 and calls[4][1][2]==7 and calls[4][1][3]==4)
+-- Reject unknown kana and invalid/out-of-range or incomplete strings rather than guessing.
+for _,bad in ipairs({'ニルイ','13,2,3','AA','GGD more','0,7,4',''}) do label.Text=bad;click();assert(#calls==4,bad) end
+-- A different/absent remote or safe must not cause an invocation.
+label.Text='GGD';remote.ClassName='Folder';click();assert(#calls==4 and notes[#notes]:find('RemoteEvent',1,true));remote.ClassName='RemoteEvent'
+safe.Parent=nil;safe2.Parent=nil;click();assert(#calls==4 and notes[#notes]:find('Room.Props.Safe',1,true))
+safe.Parent=props;safe2.Parent=props2
+-- The nearest exact Room.Props.Safe is chosen, not an unrelated model named Safe.
+root.Position=vec(49);click();assert(#calls==5 and calls[5][2]==safe2)
+-- When a fire raises, there is no retry.
+shouldError=true;click();assert(#calls==5 and notes[#notes]:find('Gửi SafeLock lỗi',1,true))
+print('SAFE_HINT_PAPER_FIRE_ONCE_EXACT_ARGS_AND_GUARDS_OK')
 '''
 (OUT/'test_safe_current.luau').write_text(pre+code+post,encoding='utf-8')

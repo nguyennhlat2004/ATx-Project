@@ -58,7 +58,8 @@ setfenv(chunk,env)
 local ok,msg=pcall(chunk)
 assert(ok,tostring(msg))
 for _,n in ipairs(notices) do assert(not tostring(n):find('Không thể khởi tạo'), tostring(n)) end
-assert(ids.SafeInputCurrent and buttons['Auto Open Safe (Beta)'] and Fluent.Options.AutoSafe and Fluent.Options.Level9ESP)
+assert(buttons['Open Safe (Hint Paper)'] and Fluent.Options.Level9ESP)
+assert(not ids.SafeInputCurrent and not buttons['Auto Open Safe (Beta)'] and not Fluent.Options.AutoSafe)
 print('FULL_DEMO_INIT_WITH_FLUENT_MOCK_OK')
 '''
 open(TEST_OUTPUT / 'test_demo_init.luau', 'w', encoding='utf-8').write(pre+'\nlocal source=[===[\n'+source+'\n]===]\n'+post)

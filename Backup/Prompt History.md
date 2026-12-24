@@ -264,3 +264,23 @@ Người dùng gửi ảnh `Screenshot_20261224_175934_Roblox.png`: Notify hiệ
 ```text
 Lỗi Lv7 notify và lỗi dự đoán lv 8 Phải Lưu Lại Cái Box chứ ko mất model kid là hết cái xác định
 ```
+
+### 23 — nguyên văn yêu cầu
+
+```text
+local args = {
+
+[1] = {
+    [1] = 7,
+    [2] = 7,
+    [3] = 4
+},
+[2] = workspace.Server.MapGenerated.Rooms.Room.Props.Safe
+}
+
+game:GetService("ReplicatedStorage").RoomHandler.SafeLock:FireServer(unpack(args))
+
+Với cả xóa hết auto oppen sàe cuz chỉ giwux cái mới này tức khi bấm là fire luôn, thay tham số vô theo Hint Papar
+```
+
+Khi được hỏi Hint Paper nào đi với `{7,7,4}`, người dùng chọn **GGD**.

@@ -1805,7 +1805,7 @@ local initialized, initError = pcall(function()
     end
     local safeSpyToggle
     safeSpyToggle = SafeSpySection:AddToggle("SafeSpyEnabled", {
-        Title = "Safe Spy (chỉ ghi log)", Description = "Tự gắn code Auto Safe đã đọc nếu có; không xoay vòng.", Default = false,
+        Title = "Safe Spy (chỉ ghi log)", Description = "Ghi arg SafeLock và mã Hint Paper đã đọc; không xoay vòng.", Default = false,
         Callback = runCallback(function(value)
             if value then
                 safeSpyMode = safeSpyInstall() and "hook" or "guess"
@@ -1841,669 +1841,93 @@ local initialized, initError = pcall(function()
 
     do
     (function()
-    -- Safe input is deliberately GUI-driven. The outgoing remote observed by
-    -- Safe Spy is never used to set or rotate a dial.
-    local SafeInputSection = Main:AddSection("Auto Open Safe · Beta")
-    local safeInputCurrent = "AAA"
-    local safeInputCurrentRevision = 1
-    local safeInputAutoUsedCurrentRevision = 0
-    local safeInputBusy = false
-    local safeInputAutoEnabled = false
-    local safeInputAutoGeneration = 0
-    local safeInputAutoLock
-    local safeInputAutoProcessedLock
-    local safeInputAutoLastWarn = 0
-    local safeInputClickBackend
-    local safeInputClickEntries = {}
-    local safeInputClickLogPath = "Petapeta_SafeClickLog.json"
-
-    -- The current answer uses A-L directly: A=1, B=2, ... L=12.
-    -- No legacy Katakana-to-position inference is used.
-    local safeDialSymbolOrder = { "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L" }
-    local safeDialSymbolIndex = {}
-    for index, symbol in ipairs(safeDialSymbolOrder) do safeDialSymbolIndex[symbol] = index end
-
-    local function safeInputLog(eventName, fields)
-        local entry = { event = eventName, time = os.time() }
-        for key, value in pairs(fields or {}) do entry[key] = value end
-        if #safeInputClickEntries >= 160 then table.remove(safeInputClickEntries, 1) end
-        table.insert(safeInputClickEntries, entry)
-        local ok, encoded = pcall(function() return HttpService:JSONEncode(entry) end)
-        if ok then
-            print("[Nexus SafeClick] " .. encoded)
-        else
-            print("[Nexus SafeClick] " .. tostring(eventName) .. " (JSON encode failed)")
-        end
-    end
-
-    local function safeInputFlushClickLog()
-        if type(writefile) ~= "function" then return false end
-        return pcall(function()
-            writefile(safeInputClickLogPath, HttpService:JSONEncode({ version = 1, entries = safeInputClickEntries }))
-        end)
-    end
-
-    local function safeInputParseCurrent(text)
-        if type(text) ~= "string" or not text:match("%S") then text = "AAA" end
-        local code = text:upper():gsub("<[^>]->", ""):gsub("[%s,;:%-]", "")
-        if not code:match("^[A-L][A-L][A-L]$") then return nil, code end
-        return { code:byte(1) - 64, code:byte(2) - 64, code:byte(3) - 64 }, code
-    end
-
-    local function safeInputCurrentIsDefault()
-        local _, code = safeInputParseCurrent(safeInputCurrent)
-        return code == "AAA"
-    end
-
-    local function safeInputCurrentReady()
-        return safeInputCurrentRevision > safeInputAutoUsedCurrentRevision or safeInputCurrentIsDefault()
-    end
-
-    local function safeInputCodeTokens(text)
-        if type(text) ~= "string" then return nil end
-        local code = text:gsub("<[^>]->", ""):gsub("[%s%p]", ""):upper()
-        if not code:match("^[A-L][A-L][A-L]$") then return nil end
-        return { code:sub(1, 1), code:sub(2, 2), code:sub(3, 3) }, code
-    end
-
-    local function safeInputParseAnswer(text)
-        local chars, rawCode = safeInputCodeTokens(text)
-        if not chars then return nil end
-        local indices = {}
-        for index, char in ipairs(chars) do
-            indices[index] = safeDialSymbolIndex[char]
-        end
-        return indices, rawCode, chars
-    end
-
-    local function safeInputReadHudCode()
-        local playerGui = Players.LocalPlayer:FindFirstChild("PlayerGui")
-        local gameUI = playerGui and playerGui:FindFirstChild("GameUI")
-        local memo = gameUI and gameUI:FindFirstChild("Cp2SafeCode")
-        memo = memo and memo:FindFirstChild("MemoFolder")
-        if not memo then return nil end
-        local parts = {}
-        for index = 1, 3 do
-            local entry = memo:FindFirstChild(string.format("Code%02d", index))
-            local label = entry and (entry:FindFirstChild("ParamLabel", true) or entry:FindFirstChildWhichIsA("TextLabel", true))
-            if not label or not label:IsA("TextLabel") or label.Text == "" then return nil end
-            parts[index] = label.Text
-        end
-        return table.concat(parts), "PlayerGui.GameUI.Cp2SafeCode.MemoFolder"
-    end
-
-    local function safeInputReadAnswer()
-        local hudText, hudSource = safeInputReadHudCode()
-        if hudText then
-            local indices, rawCode, symbols = safeInputParseAnswer(hudText)
-            if indices then return indices, rawCode, symbols, hudSource end
-        end
-
-        refreshPaths()
-        local _, root = characterRoot()
-        local nearestPaper = root and closestHint(root)
-        local orderedPapers = {}
-        if nearestPaper then table.insert(orderedPapers, nearestPaper) end
-        for paper in pairs(mapPapers) do
-            if paper ~= nearestPaper and paper.Parent then table.insert(orderedPapers, paper) end
-        end
-        for _, paper in ipairs(orderedPapers) do
-            local label = hintLabel(paper)
-            if label and label.Text ~= "" then
-                local indices, rawCode, symbols = safeInputParseAnswer(label.Text)
-                if indices then
-                    local ok, source = pcall(function() return paper:GetFullName() end)
-                    return indices, rawCode, symbols, "HintPaper: " .. (ok and source or paper.Name)
-                end
+        -- User-requested SafeLock event: one button press sends one request.
+        -- Hint Paper is authoritative; do not spin the GUI or send the memo event.
+        local section = Main:AddSection("Open Safe")
+        local function parseHint(text)
+            if type(text) ~= "string" then return nil end
+            local plain = text:gsub("<[^>]->", "")
+            local letters = plain:upper():gsub("[%s,;:%-%_|/]", "")
+            if letters:match("^[A-L][A-L][A-L]$") then
+                return { letters:byte(1) - 64, letters:byte(2) - 64, letters:byte(3) - 64 }, letters
             end
+            -- Also accept three explicit numerical positions, separated so
+            -- positions 10-12 cannot be confused with individual digits.
+            local a, b, c = plain:match("^%s*(%d%d?)[%s,;:/|%-]+(%d%d?)[%s,;:/|%-]+(%d%d?)%s*$")
+            if not a then a, b, c = plain:match("^%s*([1-9])([1-9])([1-9])%s*$") end
+            if not a then return nil end
+            local values = { tonumber(a), tonumber(b), tonumber(c) }
+            for _, n in ipairs(values) do if not n or n < 1 or n > 12 then return nil end end
+            return values, table.concat(values, ",")
         end
-        return nil, nil, nil, "Không đọc được mã 3 ký tự từ Cp2SafeCode hoặc HintPaper."
-    end
-
-    local function safeInputCircle(lock, index)
-        if not lock then return nil end
-        local name = "Circle" .. tostring(index)
-        return lock:FindFirstChild(name) or lock:FindFirstChild(name, true)
-    end
-
-    local function safeInputButton(lock, index, direction)
-        local circle = safeInputCircle(lock, index)
-        if not circle then return nil, nil, nil end
-        local side = circle:FindFirstChild(direction) or circle:FindFirstChild(direction, true)
-        if not side then return nil, circle, nil end
-        if side:IsA("GuiButton") then return side, circle, side end
-        local named = side:FindFirstChild("Button", true)
-        if named and named:IsA("GuiButton") then return named, circle, side end
-        local descendant = side:FindFirstChildWhichIsA("GuiButton", true)
-        if descendant then return descendant, circle, side end
-        -- Older UI builds attach a click handler directly to a Frame.
-        if side:IsA("GuiObject") then return side, circle, side end
-        return nil, circle, side
-    end
-
-    local function safeInputButtonInfo(button)
-        local info = { name = button and button.Name, class = button and button.ClassName }
-        if not button then return info end
-        local okPath, path = pcall(function() return button:GetFullName() end)
-        info.path = okPath and path or button.Name
-        local okGeometry = pcall(function()
-            local position, size = button.AbsolutePosition, button.AbsoluteSize
-            info.position = { x = position.X, y = position.Y }
-            info.size = { x = size.X, y = size.Y }
-            info.center = { x = position.X + size.X / 2, y = position.Y + size.Y / 2 }
-            info.rotation = button.Rotation
-            info.visible = button.Visible
-        end)
-        if not okGeometry then info.geometryError = true end
-        return info
-    end
-
-    local function safeInputButtons(lock, index, direction)
-        local circle = safeInputCircle(lock, index)
-        local side = circle and (circle:FindFirstChild(direction) or circle:FindFirstChild(direction, true))
-        if not side then return {} end
-        local buttons, seen = {}, {}
-        local function add(object)
-            if object and object:IsA("GuiObject") and not seen[object] then
-                seen[object] = true
-                table.insert(buttons, object)
-            end
-        end
-        if side:IsA("GuiButton") then add(side) end
-        local named = side:FindFirstChild("Button", true)
-        if named and named:IsA("GuiButton") then add(named) end
-        for _, object in ipairs(side:GetDescendants()) do
-            if object:IsA("GuiButton") then add(object) end
-        end
-        add(side) -- Some game versions attach input connections to a Frame.
-        return buttons
-    end
-
-    local function safeInputVisible(button)
-        if not button or not button.Parent then return false end
-        local node = button
-        local playerGui = Players.LocalPlayer:FindFirstChild("PlayerGui")
-        while node and node ~= playerGui do
-            if node:IsA("GuiObject") and not node.Visible then return false end
-            if node:IsA("ScreenGui") and not node.Enabled then return false end
-            node = node.Parent
-        end
-        return node == playerGui
-    end
-
-    -- UI change is evidence only that a click path produced a visible reaction;
-    -- it does not prove a correct letter or a server-side safe unlock.
-    local function safeInputVisual(lock, index)
-        local circle = safeInputCircle(lock, index)
-        if not circle then return nil end
-        local values = {}
-        local objects = { circle }
-        for _, item in ipairs(circle:GetDescendants()) do table.insert(objects, item) end
-        local left = circle:FindFirstChild("Left") or circle:FindFirstChild("Left", true)
-        local right = circle:FindFirstChild("Right") or circle:FindFirstChild("Right", true)
-        for i, object in ipairs(objects) do
-            local node, isControl = object, false
-            while node and node ~= circle do
-                if node == left or node == right then isControl = true break end
-                node = node.Parent
-            end
-            if object:IsA("GuiObject") and not isControl then
-                local ok, value = pcall(function()
-                    local entry = tostring(i) .. ":" .. tostring(object.Visible) .. ":" .. tostring(object.Rotation) .. ":" .. tostring(object.Position)
-                    if object:IsA("TextLabel") or object:IsA("TextBox") or object:IsA("TextButton") then
-                        entry ..= ":" .. object.Text .. ":" .. tostring(object.TextColor3) .. ":" .. tostring(object.TextTransparency)
-                    end
-                    if object:IsA("ImageLabel") or object:IsA("ImageButton") then
-                        entry ..= ":" .. object.Image .. ":" .. tostring(object.ImageRectOffset) .. ":" .. tostring(object.ImageRectSize)
-                            .. ":" .. tostring(object.ImageColor3) .. ":" .. tostring(object.ImageTransparency)
-                    end
-                    return entry
-                end)
-                if ok then table.insert(values, value) end
-            end
-        end
-        return #values > 0 and table.concat(values, "|") or nil
-    end
-
-    local function safeInputMethods(button)
-        local methods = {}
-        local function addSignal(signalName)
-            local function fireArguments()
-                if signalName == "MouseButton1Down" or signalName == "MouseButton1Up" then
-                    local p, size = button.AbsolutePosition, button.AbsoluteSize
-                    return p.X + size.X / 2, p.Y + size.Y / 2
-                end
-                if signalName == "Activated" then return nil, 1 end
-                return
-            end
-            local okSignal, signal = pcall(function() return button[signalName] end)
-            if not okSignal or not signal then return end
-            if type(getconnections) == "function" then
-                local got, list = pcall(getconnections, signal)
-                if got and type(list) == "table" then
-                    local fires, callbacks = {}, {}
-                    for _, connection in ipairs(list) do
-                        local enabledOk, enabled = pcall(function() return connection.Enabled end)
-                        if not enabledOk or enabled ~= false then
-                            local fireOk, fire = pcall(function() return connection.Fire end)
-                            if not fireOk or type(fire) ~= "function" then
-                                fireOk, fire = pcall(function() return connection.fire end)
-                            end
-                            if fireOk and type(fire) == "function" then table.insert(fires, { connection, fire }) end
-                            local fnOk, fn = pcall(function() return connection.Function end)
-                            if fnOk and type(fn) == "function" then table.insert(callbacks, fn) end
+        local function readHint()
+            local answer, raw
+            for paper in pairs(mapPapers) do
+                if paper.Parent then
+                    local label = hintLabel(paper)
+                    local values, current
+                    if label then values, current = parseHint(label.Text) end
+                    if values then
+                        if answer and (answer[1] ~= values[1] or answer[2] ~= values[2] or answer[3] ~= values[3]) then
+                            return nil, nil, "Hint Paper có nhiều mã khác nhau; chưa gửi để tránh mở sai."
                         end
-                    end
-                    if #fires > 0 then
-                        table.insert(methods, {
-                            name = "getconnections.Fire/" .. signalName,
-                            connectionCount = #fires,
-                            call = function()
-                                for _, pair in ipairs(fires) do pair[2](pair[1], fireArguments()) end
-                            end
-                        })
-                    end
-                    if #callbacks > 0 then
-                        table.insert(methods, {
-                            name = "getconnections.Function/" .. signalName,
-                            connectionCount = #callbacks,
-                            call = function() for _, fn in ipairs(callbacks) do fn(fireArguments()) end end
-                        })
+                        answer, raw = values, current
                     end
                 end
             end
-            if type(firesignal) == "function" then
-                table.insert(methods, {
-                    name = "firesignal/" .. signalName,
-                    call = function() firesignal(signal, fireArguments()) end
-                })
-            end
+            if not answer then return nil, nil, "Không đọc được mã Hint Paper A–L hoặc ba số 1–12; chưa gửi." end
+            return answer, raw
         end
-        for _, signalName in ipairs({ "MouseButton1Click", "Activated", "MouseButton1Down", "MouseButton1Up" }) do
-            addSignal(signalName)
-        end
-        if type(mousemoveabs) == "function" and type(mouse1click) == "function" then
-            table.insert(methods, { name = "mousemoveabs + mouse1click", call = function()
-                local p, z = button.AbsolutePosition, button.AbsoluteSize
-                if z.X <= 0 or z.Y <= 0 then error("Nút chưa có kích thước.") end
-                mousemoveabs(p.X + z.X / 2, p.Y + z.Y / 2)
-                mouse1click()
-            end })
-        end
-        if type(mousemoveabs) == "function" and type(mouse1press) == "function" and type(mouse1release) == "function" then
-            table.insert(methods, { name = "mousemoveabs + mouse1press/release", call = function()
-                local p, z = button.AbsolutePosition, button.AbsoluteSize
-                if z.X <= 0 or z.Y <= 0 then error("Nút chưa có kích thước.") end
-                mousemoveabs(p.X + z.X / 2, p.Y + z.Y / 2)
-                mouse1press()
-                task.wait(0.06)
-                mouse1release()
-            end })
-        end
-        return methods
-    end
-
-    local safeInputPreferred
-    local function safeInputClick(lock, index, direction)
-        local buttons = safeInputButtons(lock, index, direction)
-        if #buttons == 0 then return false, { error = "Không thấy nút " .. direction .. " của Circle" .. index .. "." } end
-        local methods = {}
-        for _, button in ipairs(buttons) do
-            if safeInputVisible(button) then
-                for _, method in ipairs(safeInputMethods(button)) do
-                    method.button = button
-                    table.insert(methods, method)
-                end
-            end
-        end
-        if #methods == 0 then return false, { error = "Không có phương thức bấm UI khả dụng." } end
-        if safeInputPreferred then
-            for i, method in ipairs(methods) do
-                if method.name == safeInputPreferred then table.insert(methods, 1, table.remove(methods, i)) break end
-            end
-        end
-        local tried, lastError = {}, nil
-        for _, method in ipairs(methods) do
-            if not alive or safeInputGui() ~= lock then return false, { error = "UI Safe đã đóng." } end
-            if safeInputVisible(method.button) then
-                local before = safeInputVisual(lock, index)
-                if not before then return false, { error = "Không đọc được trạng thái vòng để kiểm tra; dừng để tránh bấm sai." } end
-                table.insert(tried, method.name)
-                local ok, err = pcall(method.call)
-                if not ok then lastError = tostring(err) end
-                for _ = 1, 5 do
-                    task.wait(0.15)
-                    if not alive or safeInputGui() ~= lock then return false, { error = "UI Safe đã đóng; kiểm tra lại vòng." } end
-                    local after = safeInputVisual(lock, index)
-                    if after and after ~= before then
-                        safeInputPreferred = method.name
-                        safeInputClickBackend = { method = method.name }
-                        local info = safeInputButtonInfo(method.button)
-                        info.method = method.name
-                        info.connectionCount = method.connectionCount
-                        safeInputLog("click_backend_selected", { method = method.name, tried = tried, button = info })
-                        return true, info
-                    end
-                end
-            end
-        end
-        local suffix = lastError and ("; lỗi cuối: " .. lastError:sub(1, 120)) or ""
-        return false, { error = "Chưa thấy Circle" .. index .. " thay đổi sau " .. #tried .. " cách. Kiểm tra chữ hiện tại trước khi thử lại" .. suffix, tried = tried }
-    end
-
-    local function safeInputCircleSnapshot(lock, index)
-        local circle = safeInputCircle(lock, index)
-        local labels = {}
-        if not circle then return labels end
-        local objects = { circle }
-        for _, object in ipairs(circle:GetDescendants()) do table.insert(objects, object) end
-        for _, object in ipairs(objects) do
-            if #labels >= 32 then break end
-            if object:IsA("TextLabel") or object:IsA("TextButton") or object:IsA("TextBox") then
-                local text = object.Text
-                if type(text) == "string" and text:match("%S") then
-                    local position = object.AbsolutePosition
-                    table.insert(labels, {
-                        name = object.Name,
-                        text = text:sub(1, 40),
-                        layoutOrder = object.LayoutOrder,
-                        position = { x = position.X, y = position.Y },
-                        rotation = object.Rotation
-                    })
-                end
-            end
-        end
-        return labels
-    end
-
-    local function safeInputBuildPlan(lock)
-        local current, currentCode = safeInputParseCurrent(safeInputCurrent)
-        if not current then return nil, nil, "Nhập giá trị hiện tại dạng 3 chữ A–L; để trống sẽ dùng AAA." end
-        local answer, rawAnswer, answerSymbols, source = safeInputReadAnswer()
-        if not answer then return nil, nil, source or "Không đọc được đáp án Safe." end
-        lock = lock or safeInputGui()
-        if not lock then return nil, nil, "Mở UI Safe trước khi chạy." end
-
-        local plan = {}
-        local rotations = 0
-        local circlePaths = {}
-        local seenCircles = {}
-        local initialCircleText = {}
-        for index = 1, 3 do
-            local right = (answer[index] - current[index]) % 12
-            local left = (current[index] - answer[index]) % 12
-            local direction, count = "Right", right
-            if left < right then direction, count = "Left", left end
-            local circle = safeInputCircle(lock, index)
-            if not circle then return nil, nil, "Không tìm thấy SafeLockUI.Circle" .. index .. "." end
-            if seenCircles[circle] then return nil, nil, "Circle" .. index .. " trỏ nhầm cùng UI object với Circle" .. seenCircles[circle] .. "." end
-            seenCircles[circle] = index
-            initialCircleText[index] = safeInputCircleSnapshot(lock, index)
-            local okPath, path = pcall(function() return circle:GetFullName() end)
-            circlePaths[index] = okPath and path or circle.Name
-            local sidePath, buttonInfo
-            if count > 0 then
-                local button, _, side = safeInputButton(lock, index, direction)
-                if not button then return nil, nil, "Không thấy nút " .. direction .. " của Circle" .. index .. "." end
-                local okSide, resolvedSidePath = pcall(function() return side:GetFullName() end)
-                sidePath = okSide and resolvedSidePath or (side and side.Name)
-                buttonInfo = safeInputButtonInfo(button)
-            end
-            table.insert(plan, {
-                index = index,
-                direction = direction,
-                count = count,
-                currentIndex = current[index],
-                targetIndex = answer[index],
-                targetSymbol = answerSymbols[index],
-                sidePath = sidePath,
-                buttonInfo = buttonInfo
-            })
-            rotations = rotations + count
-        end
-
-        safeSpyState.label = string.char(64 + answer[1]) .. string.char(64 + answer[2]) .. string.char(64 + answer[3])
-        safeSpyState.rawAnswer = rawAnswer
-        safeSpyState.answerSource = source
-        local planInfo = {
-            source = source,
-            rawAnswer = rawAnswer,
-            targetSymbols = answerSymbols,
-            targetIndices = answer,
-            symbolOrder = safeDialSymbolOrder,
-            initialCircleText = initialCircleText,
-            clickBackend = safeInputClickBackend and safeInputClickBackend.method or "auto-pick-on-first-click",
-            currentInput = currentCode,
-            currentIndices = current,
-            circles = circlePaths,
-            steps = plan
-        }
-        return plan, rotations, nil, planInfo
-    end
-
-    local function safeInputThreatened()
-        refreshPaths()
-        local player = Players.LocalPlayer
-        local character = player and player.Character
-        local root = character and character:FindFirstChild("HumanoidRootPart")
-        if not root or not root.Parent then return true end
-        if enemyApi.enemyNear(root.Position, 60) then return true end
-        local safe = nearest(mapSafes, root)
-        local safeCFrame = safe and findPosition(safe)
-        return safeCFrame ~= nil and enemyApi.enemyNear(safeCFrame.Position, 60)
-    end
-
-    local function safeInputRunPlan(lock, plan, rotations, auto, token, planInfo)
-        if safeInputBusy then return false end
-        if auto and not safeInputCurrentReady() then return false end
-        if auto and not safeInputCurrentIsDefault() then
-            safeInputAutoUsedCurrentRevision = safeInputCurrentRevision
-        end
-        safeInputBusy = true
-        if auto then safeInputAutoProcessedLock = lock end
-        safeInputLog("plan", planInfo or { rotations = rotations })
-        if rotations == 0 then
-            safeInputLog("plan_no_click", { rotations = 0, note = "All three target indices already match current input." })
-            safeInputBusy = false
-            notify("Đáp án đã trùng giá trị hiện tại; không cần xoay. Hãy kiểm tra rồi tự xác nhận Safe.", 10)
-            return true
-        end
-        -- The click backend is selected per attempt and accepted only after
-        -- the targeted circle visibly changes.
-        task.spawn(function()
-            local ok, err = pcall(function()
-                for _, step in ipairs(plan) do
-                    for rotation = 1, step.count do
-                        if not alive or safeInputGui() ~= lock then
-                            error("UI Safe đã đóng; hãy kiểm tra lại các vòng.", 0)
-                        end
-                        if auto then
-                            if not safeInputAutoEnabled or token ~= safeInputAutoGeneration then
-                                error("Auto Safe đã tắt.", 0)
-                            end
-                            while true do
-                                if not alive or safeInputGui() ~= lock then
-                                    error("UI Safe đã đóng; hãy kiểm tra lại các vòng.", 0)
+        local function findTarget(root)
+            if not mapFolder then return nil end
+            local best, bestDistance, first, count = nil, nil, nil, 0
+            for _, room in ipairs(mapFolder:GetChildren()) do
+                if room.Name == "Room" then
+                    for _, props in ipairs(room:GetChildren()) do
+                        if props.Name == "Props" then
+                            for _, object in ipairs(props:GetChildren()) do
+                                if object.Name == "Safe" and object.Parent == props then
+                                    count += 1
+                                    first = first or object
+                                    local ok, cf = pcall(findPosition, object)
+                                    if root and ok and cf then
+                                        local distance = (cf.Position - root.Position).Magnitude
+                                        if not bestDistance or distance < bestDistance then best, bestDistance = object, distance end
+                                    end
                                 end
-                                if not safeInputAutoEnabled or token ~= safeInputAutoGeneration then
-                                    error("Auto Safe đã tắt.", 0)
-                                end
-                                if not safeInputThreatened() then break end
-                                task.wait(0.2)
                             end
                         end
-                        local _, circle, side = safeInputButton(lock, step.index, step.direction)
-                        local okSide, sidePath = pcall(function() return side and side:GetFullName() end)
-                        local before = safeInputCircleSnapshot(lock, step.index)
-                        local clicked, clickInfo = safeInputClick(lock, step.index, step.direction)
-                        if not clicked then
-                            safeInputLog("click_failed", {
-                                circle = step.index, direction = step.direction, rotation = rotation,
-                                targetIndex = step.targetIndex, targetSymbol = step.targetSymbol,
-                                button = clickInfo and clickInfo.path, side = okSide and sidePath or nil,
-                                method = clickInfo and clickInfo.method,
-                                error = clickInfo and clickInfo.error, before = before,
-                                circlePath = circle and circle:GetFullName() or nil
-                            })
-                            safeInputFlushClickLog()
-                            error(clickInfo and clickInfo.error or "Không bấm được nút Safe.", 0)
-                        end
-                        task.wait(0.35)
-                        local after = safeInputCircleSnapshot(lock, step.index)
-                        local beforeJson = HttpService:JSONEncode(before)
-                        local afterJson = HttpService:JSONEncode(after)
-                        safeInputLog("click", {
-                            circle = step.index,
-                            direction = step.direction,
-                            rotation = rotation,
-                            rotationsForCircle = step.count,
-                            currentIndex = step.currentIndex,
-                            targetIndex = step.targetIndex,
-                            targetSymbol = step.targetSymbol,
-                            method = clickInfo and clickInfo.method,
-                            signal = clickInfo and clickInfo.signal,
-                            connectionCount = clickInfo and clickInfo.connectionCount,
-                            firedConnections = clickInfo and clickInfo.firedConnections,
-                            button = clickInfo,
-                            sidePath = okSide and sidePath or nil,
-                            circlePath = circle and circle:GetFullName() or nil,
-                            before = before,
-                            after = after,
-                            visibleTextChanged = beforeJson ~= afterJson
-                        })
-                    end
-                end
-                if alive then
-                    notify("Đã thử xoay " .. rotations .. " lần. Kiểm tra từng vòng rồi tự xác nhận Safe.", 10)
-                end
-            end)
-            safeInputBusy = false
-            safeInputFlushClickLog()
-            if not ok and alive then
-                local intentionallyStopped = auto and (not safeInputAutoEnabled or token ~= safeInputAutoGeneration)
-                if not intentionallyStopped then notify("Auto Safe dừng: " .. tostring(err), 10) end
-            end
-        end)
-        return true
-    end
-
-
-    SafeInputSection:AddInput("SafeInputCurrent", {
-        Title = "Vị trí hiện tại 3 vòng", Description = "Nhập A–L theo vòng 1–3; để trống dùng AAA. Đáp án tự đọc. Đổi Safe thì cập nhật vị trí hiện tại.",
-        Default = "AAA", Placeholder = "Mặc định AAA", Numeric = false, Finished = false,
-        Callback = runCallback(function(value)
-            local nextValue = type(value) == "string" and value or ""
-            if nextValue ~= safeInputCurrent then
-                safeInputCurrent = nextValue
-                safeInputCurrentRevision = safeInputCurrentRevision + 1
-            end
-        end)
-    })
-    SafeInputSection:AddButton({
-        Title = "Test bấm Safe: Circle1 Right",
-        Description = "Thử từng cách; chỉ tiếp tục khi Circle1 có phản hồi trực quan. Kiểm tra chữ hiện tại sau khi thử.",
-        Callback = runCallback(function()
-            if safeInputBusy then return end
-            local lock = safeInputGui()
-            if not lock then notify("Mở UI Safe trước khi thử.", 8) return end
-            safeInputBusy = true
-            task.spawn(function()
-                local ok, changed, info = pcall(safeInputClick, lock, 1, "Right")
-                safeInputBusy = false
-                if alive then
-                    if ok and changed then
-                        notify("Circle1 có phản hồi với " .. tostring(info and info.method or "không rõ phương thức") .. ". Kiểm tra chữ hiện tại.", 9)
-                    else
-                        local detail = ok and info and info.error or changed
-                        notify("Test Safe dừng: " .. tostring(detail), 10)
-                    end
-                end
-            end)
-        end)
-    })
-    SafeInputSection:AddButton({
-        Title = "Preview Safe plan (không bấm)",
-        Description = "Đọc code và in vị trí/hướng/lượt từng vòng ra console trước khi xoay",
-        Callback = runCallback(function()
-            local lock = safeInputGui()
-            local plan, rotations, why, planInfo = safeInputBuildPlan(lock)
-            if not plan then notify(why, 8) return end
-            safeInputLog("plan_preview", planInfo)
-            notify("Đã in plan (" .. rotations .. " lượt) ra console; chưa bấm nút nào.", 8)
-        end)
-    })
-    SafeInputSection:AddButton({
-        Title = "Auto Open Safe (Beta)", Description = "Xoay bằng UI; kiểm tra kết quả và xác nhận thủ công",
-        Callback = runCallback(function()
-            if safeInputBusy then return end
-            local lock = safeInputGui()
-            local plan, rotations, why, planInfo = safeInputBuildPlan(lock)
-            if not plan then notify(why, 8) return end
-            local auto = safeInputAutoEnabled
-            safeInputRunPlan(lock, plan, rotations, auto, auto and safeInputAutoGeneration or nil, planInfo)
-        end)
-    })
-    SafeInputSection:AddToggle("AutoSafe", {
-        Title = "Auto Safe (Beta)",
-        Description = "Chạy một lần khi Safe UI hiện; dùng UI, chờ nếu quái cách người chơi/Safe dưới 60 studs; vẫn xác nhận thủ công.",
-        Default = false,
-        Callback = runCallback(function(value)
-            safeInputAutoEnabled = value
-            safeInputAutoGeneration = safeInputAutoGeneration + 1
-        end)
-    })
-    SafeInputSection:AddButton({
-        Title = "In Safe Click log",
-        Description = "In phương thức bấm, Circle/path, tọa độ và text trước/sau ra console",
-        Callback = runCallback(function()
-            print("[Nexus SafeClickLog] " .. HttpService:JSONEncode({ version = 1, entries = safeInputClickEntries }))
-            local saved = safeInputFlushClickLog()
-            notify(saved and ("Đã in log và lưu " .. safeInputClickLogPath .. ".") or "Đã in log ra console; executor không lưu được file.", 6)
-        end)
-    })
-
-    task.spawn(function()
-        while alive do
-            local lock = safeInputGui()
-            if not lock then
-                safeInputAutoLock = nil
-                safeInputAutoProcessedLock = nil
-                safeInputAutoLastWarn = 0
-            else
-                if safeInputAutoLock ~= lock then
-                    safeInputAutoLock = lock
-                    safeInputAutoProcessedLock = nil
-                    safeInputAutoLastWarn = 0
-                end
-                if safeInputAutoEnabled and safeInputAutoProcessedLock ~= lock and not safeInputBusy then
-                    if not safeInputCurrentReady() then
-                        if os.clock() - safeInputAutoLastWarn >= 8 then
-                            safeInputAutoLastWarn = os.clock()
-                            notify("Auto Safe đang chờ: nhập lại vị trí hiện tại A–L của Safe này; để trống hoặc AAA sẽ dùng mặc định.", 8)
-                        end
-                    else
-                        local ok, plan, rotations, why, planInfo = pcall(safeInputBuildPlan, lock)
-                        if not ok then
-                            why = tostring(plan)
-                            plan = nil
-                            planInfo = nil
-                        end
-                        if plan then
-                            local token = safeInputAutoGeneration
-                            if not safeInputThreatened() then
-                                safeInputRunPlan(lock, plan, rotations, true, token, planInfo)
-                            end
-                        elseif os.clock() - safeInputAutoLastWarn >= 8 then
-                            safeInputAutoLastWarn = os.clock()
-                            notify("Auto Safe đang chờ: " .. tostring(why), 8)
-                        end
                     end
                 end
             end
-            task.wait(0.2)
+            if best then return best end
+            if count == 1 then return first end
+            return nil
         end
-    end)
-
+        section:AddButton({
+            Title = "Open Safe (Hint Paper)",
+            Description = "Đọc Hint Paper và gửi SafeLock một lần; không xoay UI.",
+            Callback = runCallback(function()
+                refreshPaths()
+                local values, raw, why = readHint()
+                if not values then notify(why, 8) return end
+                local player = Players.LocalPlayer
+                local character = player and player.Character
+                local root = character and character:FindFirstChild("HumanoidRootPart")
+                local safe = findTarget(root)
+                if not safe or not safe.Parent then notify("Không xác định được Room.Props.Safe; chưa gửi.", 8) return end
+                local handler = ReplicatedStorage:FindFirstChild("RoomHandler")
+                local remote = handler and handler:FindFirstChild("SafeLock")
+                if not remote or not remote:IsA("RemoteEvent") then notify("Không thấy RemoteEvent RoomHandler.SafeLock; chưa gửi.", 8) return end
+                safeSpyState.label = string.char(64 + values[1], 64 + values[2], 64 + values[3])
+                safeSpyState.rawAnswer = raw
+                safeSpyState.answerSource = "HintPaper"
+                local args = { values, safe }
+                local ok, err = pcall(function() remote:FireServer(unpack(args)) end)
+                if not ok then notify("Gửi SafeLock lỗi: " .. tostring(err), 8) end
+                -- A successful FireServer call is not proof the server opened it.
+            end)
+        })
     end)()
     end
 
@@ -4401,7 +3825,7 @@ local initialized, initError = pcall(function()
     local saveConfig
     ;(function()
     local configPath = "PetapetaDemo_Config.json"
-    local configIds = { "EspTargets", "EspPlayers", "Level8BoxesEsp", "Level8KidGuessEsp", "Level8AutoKidBox", "Level9ESP", "AutoBreakDoorLevel9", "NightVision", "InstantInteraction", "Noclip", "TPWalk", "TPWalkSpeed", "CollectTargets", "CollectAuraEnabled", "FixDollHead", "DeleteDoor", "NotifyPetapeta", "AutoSafe" }
+    local configIds = { "EspTargets", "EspPlayers", "Level8BoxesEsp", "Level8KidGuessEsp", "Level8AutoKidBox", "Level9ESP", "AutoBreakDoorLevel9", "NightVision", "InstantInteraction", "Noclip", "TPWalk", "TPWalkSpeed", "CollectTargets", "CollectAuraEnabled", "FixDollHead", "DeleteDoor", "NotifyPetapeta" }
     local configAvailable = type(isfile) == "function" and type(readfile) == "function" and type(writefile) == "function"
     local configReady = false
     local configDirty = false

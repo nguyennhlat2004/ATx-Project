@@ -1,5 +1,11 @@
 # Kiểm thử và giới hạn
 
+## SafeLock theo Hint Paper — cập nhật mới nhất
+
+- Đã thay Auto Safe xoay UI cũ bằng nút gửi một lần `RoomHandler.SafeLock` với hai tham số: bảng 3 số và instance `Room.Props.Safe`. User xác nhận `GGD` ứng với `{7,7,4}`. Bản mới không còn UI xoay vòng, AutoSafe toggle hay VIM.
+- Mock `test_safe_current_builder.py`: `GGD` ra `{7,7,4}`, đúng đối tượng Safe, đúng hai tham số và một fire/click; nhiều giấy giống nhau, giấy khác mã (không fire), ba số 10–12, Hint không hợp lệ/Katakana (không đoán), sai/thiếu remote/Safe, Safe gần nhất và lỗi FireServer.
+- Test chỉ mô phỏng. Chưa kiểm tra game/server thực và không xác nhận mở thành công. Chữ Nhật trong log cũ chưa có mapping được xác minh; khi gặp sẽ không gửi. Các mục kiểm thử Safe UI cũ bên dưới chỉ mang tính lịch sử, không còn áp dụng cho Auto Safe hiện tại.
+
 ## Level 7 Zodiac và Level 8 Kid — cập nhật tiếp theo
 
 - Ảnh user cho thấy `Onsen Mirror2 ... 71788217602282`. Đã tra thumbnail công khai từ Roblox Thumbnails API và xem trực tiếp: asset là chữ số 2 trong vòng tròn. Điều này chỉ xác định số, **không xác định con vật**. Code xử lý tài nguyên nguyên ảnh đã biết và Eto cùng đường dẫn; chưa có asset mapping đủ cho mọi trường hợp. Nút log chỉ in tên/cây và thuộc tính liên quan ra console, không tự upload log.
@@ -27,7 +33,7 @@ Các lỗi trên được xác định từ code và compile/mock. Không có �
 ## Kiểm thử hiện tại
 
 - Luau 0.748 compile Demo `-O0`, `-O1` và Luau 0.700 `-O0`.
-- Mock khởi tạo toàn Demo và các toggle hiện có; mock Safe hiện tại (nút hiển thị ImageButton, thay màu, loại animation nút, fallback không VIM); mock Enemy API với khoảng cách/tốc độ; mock Farm pending khi chưa xác nhận, lỗi và thành công.
+- Mock khởi tạo toàn Demo và các toggle hiện có; mock SafeLock đọc Hint Paper và gửi đúng tham số; mock Enemy API với khoảng cách/tốc độ; mock Farm pending khi chưa xác nhận, lỗi và thành công.
 - Các bộ mock cũ được chạy trên phiên bản trước cập nhật ngoài, **không áp dụng như bằng chứng cho bản mới**. Phạm vi suite bản mới còn hạn chế; chưa xác nhận toàn bộ Farm, Level 8/9, Safe thực tế trong Roblox.
 - Không có Roblox/executor/server trong môi trường này. Khi còn lỗi game, cần ảnh/console/log để phân biệt.
 

@@ -8,14 +8,13 @@
 - Sau mỗi thay đổi, cập nhật `Backup/` với yêu cầu, lịch sử có thể khôi phục, logic, kiểm thử và hạn chế. Repo công khai; không đăng bí mật.
 - Không báo thừa khi item vắng/chờ; lỗi kỹ thuật quan trọng cần báo. Không đổ lỗi Delta/executor nếu chưa có bằng chứng.
 
-## Safe Level 2–3
+## Safe Level 2–3 — cơ chế mới nhất
 
-- Ba vòng có 12 ký tự. Người dùng mô tả Right tăng một nấc, Left giảm; giả định A=1…L=12 chưa xác minh toàn diện.
-- Chỉ dùng UI `PlayerGui.GameUI.SafeLockUI.Circle1/2/3.Left/Right` để xoay. `MemoTextColorUpdateEvent`/arg chỉ để theo dõi hoặc xác nhận, không dùng để giả xoay.
-- Bản GitHub gần nhất mặc định chữ hiện tại `AAA` (cần kiểm tra/chỉnh theo thực tế), tự đọc đáp án `Cp2SafeCode.MemoFolder` hoặc Hint Paper; tính đường ngắn nhất. Có nút Preview plan, Test, Auto và log; người dùng phải kiểm tra từng vòng và xác nhận bằng tay. Không có ô nhập đáp án thủ công trong bản này.
-- Không dùng VIM theo yêu cầu mới: thử các signal connection, firesignal và primitive chuột nếu có. Sau mỗi cách quan sát vòng; phản hồi giao diện không chứng minh đúng chữ hay Safe mở. Nút Test có thể làm vòng xoay, cần nhập lại chữ thực tế sau đó. Không biết các phương pháp có hoạt động trong Roblox hay không nếu chưa thử.
-- Logic quan sát gồm Frame/nhãn/nút hình và chữ của phần hiển thị, Visibility, Rotation, Position, Text, Image, vùng ảnh, màu/độ trong; bỏ subtree Left/Right để tránh tính hiệu ứng nút. UI khác cấu trúc hoặc animation có thể gây âm/dương tính giả.
-- Safe Spy chỉ theo dõi các remote liên quan và ghi log có giới hạn. Delta được người dùng xác nhận UNC 100%; không suy đoán lỗi do thiếu UNC.
+- Người dùng yêu cầu xóa toàn bộ Auto Open Safe cũ: không còn UI xoay vòng, AutoSafe toggle, plan hay click log cũ. Safe Spy chỉ ghi log vẫn được giữ.
+- Nút `Open Safe (Hint Paper)` đọc các HintPaper dưới map. Mã `A`–`L` chuyển 1–12; người dùng đã xác nhận Hint `GGD` tương ứng `{7,7,4}`. Ngoài ra chấp nhận ba số 1–12 có phân cách hoặc ba chữ số 1–9.
+- Mỗi lần nhấn gửi đúng một `ReplicatedStorage.RoomHandler.SafeLock:FireServer({v1,v2,v3}, safe)`, với Safe thuộc `Server.MapGenerated.Rooms.Room.Props.Safe`; nếu nhiều Safe phù hợp thì chọn Safe gần player nhất. Không yêu cầu mở UI, không gửi MemoTextColorUpdateEvent, không dùng VIM.
+- Nếu không đọc được Hint Paper (bao gồm Katakana chưa có mapping được xác nhận), có nhiều Hint Paper cho kết quả khác nhau, không xác định được Safe hoặc thiếu RemoteEvent, không gửi và báo lý do. Không tự đoán ánh xạ Katakana.
+- `FireServer` không lỗi chỉ chứng minh client đã gọi, **không chứng minh Safe đã mở trên server**. Người dùng kiểm tra trong game. Spy có thể ghi arg khi bật; không suy đoán lỗi do Delta/executor.
 
 ## Farm Zeni — Demo
 
