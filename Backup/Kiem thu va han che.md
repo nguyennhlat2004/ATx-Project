@@ -1,5 +1,12 @@
 # Kiểm thử và giới hạn
 
+## Farm quét Search và mở mọi tana — cập nhật mới nhất
+
+- Người dùng yêu cầu quét tất cả prompt `Search` trong Room và mở mọi tana kể cả trống, thay thế quy tắc cũ bỏ Chabudai và ngăn không có Zeni. Danh sách prompt được cập nhật định kỳ khoảng 0,25 giây, còn `ActionText` được đọc trực tiếp mỗi lượt lập kế hoạch. Nếu Search xuất hiện lại thì xem lại là chưa mở.
+- Sau khi đến nơi mới fire; không còn yêu cầu tana chứa Zeni. Prompt chung được xếp sau Zeni/tana/Zabuton; tránh xếp trùng prompt và không chọn đồ trong ngăn/container bao ngoài còn đóng. Chờ `ActionText` đổi, prompt tắt hoặc mất sau khi fire; retry khoảng 0,2 giây nếu vẫn Search. Không thể đảm bảo tín hiệu client nghĩa là server đã mở.
+- Test `test_farm_search_all_builder.py`: Search đa dạng trong Room, ngăn trống, ngăn mở/đóng lại, prompt mới, prompt tắt, Chabudai và Zeni bên trong, không chọn qua ngăn đóng. `test_farm_search_fire_builder.py`: đến tâm ngăn trống rồi fire, xác nhận chỉ sau khi bắt đầu fire, retry. Các bài là mock, chưa chạy trong game.
+- Kiểm tra mã: chỉ còn một nút `Open Safe (Hint Paper)`, không còn AutoSafe UI/VIM. Safe Spy là công cụ ghi log riêng, không tự mở Safe.
+
 ## SafeLock theo Hint Paper — cập nhật mới nhất
 
 - Đã thay Auto Safe xoay UI cũ bằng nút gửi một lần `RoomHandler.SafeLock` với hai tham số: bảng 3 số và instance `Room.Props.Safe`. User xác nhận `GGD` ứng với `{7,7,4}`. Bản mới không còn UI xoay vòng, AutoSafe toggle hay VIM.

@@ -1,7 +1,10 @@
 import os
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[2];OUT=Path(os.environ.get('PETAPETA_TEST_OUTPUT','/tmp/petapeta-mock-tests'));OUT.mkdir(parents=True,exist_ok=True)
-s=(ROOT/'PetapetaDemo.lua').read_text(encoding='utf-8');a=s.index('    do\n    (function()\n        -- User-requested SafeLock event:');b=s.index('    local Level4Teleport = ',a);code=s[a:b]
+s=(ROOT/'PetapetaDemo.lua').read_text(encoding='utf-8')
+assert s.count('Title = "Open Safe (Hint Paper)"') == 1
+assert 'Auto Open Safe (Beta)' not in s and 'AutoSafe' not in s and 'VirtualInputManager' not in s
+a=s.index('    do\n    (function()\n        -- User-requested SafeLock event:');b=s.index('    local Level4Teleport = ',a);code=s[a:b]
 assert 'safeInput' not in code and 'VirtualInputManager' not in code and 'MemoTextColorUpdateEvent' not in code
 pre=r'''
 local vmt={};vmt.__index=function(t,k) if k=='Magnitude' then return math.sqrt(t.X*t.X+t.Y*t.Y+t.Z*t.Z) end end

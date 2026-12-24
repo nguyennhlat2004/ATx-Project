@@ -284,3 +284,13 @@ Với cả xóa hết auto oppen sàe cuz chỉ giwux cái mới này tức khi 
 ```
 
 Khi được hỏi Hint Paper nào đi với `{7,7,4}`, người dùng chọn **GGD**.
+
+### 24 — nguyên văn
+
+```text
+Auto Open Safe Mới Work Xóa Mấy Cái Auto Open Safe Cũ Đi,
+
+Sửa Farm Zeni Liên Tục Quét Mọ Thứ Trong Room Có Action Text Là Search Tức là Chưa Mở Vơi Cả Mở Tất Cả Tana Luoln Cho Chắc
+```
+
+Yêu cầu `Search` mọi thứ và mở mọi tana thay thế yêu cầu cũ bỏ Chabudai và bỏ tana trống.

@@ -35,11 +35,11 @@ local function findPosition() return nil end
 '''
 post=r'''
 local root={Position=vec(0)}
--- Missing DescendantAdded/cache entries: discover both items directly and open the drawer.
+-- Search opens a drawer even when cache is empty; it does not require Zeni.
 local jobs=farmJobs(root);assert(#jobs==1 and jobs[1].category==2 and jobs[1].object==drawer)
-assert(farmDrawerZeni[drawer][first] and farmDrawerZeni[drawer][second])
--- Once opened, both distinct same-name Zeni are queued immediately, exactly once.
+-- Once opened, live scan repairs missing cache and queues both distinct Zeni.
 slide.ActionText='Restore';jobs=farmJobs(root)
+assert(farmDrawerZeni[drawer][first] and farmDrawerZeni[drawer][second])
 local seen={};for _,job in ipairs(jobs) do assert(job.category==1 and job.fromDrawer);assert(not seen[job.object]);seen[job.object]=true end
 assert(#jobs==2 and seen[first] and seen[second])
 -- One picked/removed does not cause the remaining Zeni to be skipped.
@@ -50,7 +50,7 @@ p2.Enabled=false;local third,p3=zeni('Zeni_3',drawer,3);now=.6;jobs=farmJobs(roo
 local fourth,p4=zeni('Zeni_3',drawer,4);farmMapZeni[fourth]=true;farmZeniDrawerOwners[fourth]={};now=.9;jobs=farmJobs(root)
 assert(farmDrawerZeni[drawer][fourth] and farmZeniDrawerOwners[fourth][1]==drawer)
 local found={};for _,j in ipairs(jobs) do found[j.object]=true end;assert(found[third] and found[fourth] and not found[second])
--- Never pick Chabudai contents even if a stale cache has them.
+-- Do not pick Zeni through Chabudai before it has been opened.
 local chabudai=new('Model','Chabudai',drawer);local excluded=zeni('Zeni_3',chabudai,5);farmMapZeni[excluded]=true;farmDrawerZeni[drawer][excluded]=true
 now=1.2;jobs=farmJobs(root);for _,j in ipairs(jobs) do assert(j.object~=excluded) end
 assert(not farmDrawerZeni[drawer][excluded])
