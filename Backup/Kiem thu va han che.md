@@ -1,5 +1,12 @@
 # Kiểm thử và giới hạn
 
+## Farm tana — cập nhật tiếp theo
+
+- Một nguyên nhân khả dĩ của bỏ sót là cache `farmMapZeni`/`farmDrawerZeni` không đầy đủ khi item được stream/reparent hoặc event bị bỏ lỡ; không khẳng định đây là nguyên nhân duy nhất trong game.
+- Đã thêm quét/reconcile Zeni trực tiếp trong từng `tana`, kể cả khi chưa có cache; sau mở, hàng đợi xét từng Zeni, loại trùng và bỏ qua Chabudai. Không bỏ vĩnh viễn item có prompt đang tắt. Quét fallback mỗi ngăn tối đa một lần/0,25 giây; không làm chậm fire bằng delay cố định.
+- Mock mới `test_tana_multi_zeni_builder.py`: cache trống/thiếu owner, hai Zeni trùng tên, mở ngăn, nhặt một còn một, item xuất hiện muộn, prompt disable rồi enable, loại Chabudai, không nhân đôi job.
+- Không có Roblox nên chưa xác minh trong game hoặc chứng minh server đã cộng Zeni.
+
 ## Lỗi được sửa trong lần cập nhật này
 
 - Bản Demo được cập nhật từ bên ngoài trên GitHub có thể compile với Luau 0.748 `-O1` nhưng lỗi **“Out of local registers … exceeded limit 200” ở `-O0`**. Đã tách các khối Safe, Farm, config, logo và helper Enemy vào scope/hàm riêng mà vẫn giữ các tính năng trong bản mới. Sau khi sửa, compile `-O0` và `-O1` thành công, kể cả Luau 0.700 `-O0`.

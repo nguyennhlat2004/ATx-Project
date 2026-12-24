@@ -3611,19 +3611,60 @@ local initialized, initError = pcall(function()
         farmZeniPromptCache[object] = prompt
         return prompt
     end
+    -- Cache events normally maintain this index, but a drawer/item can be
+    -- streamed or reparented while the listener is being rebuilt. Reconcile
+    -- the individual drawer from its live descendants rather than silently
+    -- treating an incomplete cache as an empty drawer.
+    local farmDrawerScanTimes = setmetatable({}, { __mode = "k" })
+    local function farmZeniInsideDrawer(item, drawer)
+        if not item or not item.Parent then return false end
+        local ancestor = item.Parent
+        while ancestor and ancestor ~= drawer do
+            if ancestor.Name == "Chabudai" then return false end
+            ancestor = ancestor.Parent
+        end
+        return ancestor == drawer
+    end
+    local function farmSyncDrawerZeni(drawer, force)
+        if not drawer or not drawer.Parent then return nil end
+        local now = os.clock()
+        if not force and farmDrawerScanTimes[drawer] and now - farmDrawerScanTimes[drawer] < 0.25 then
+            return farmDrawerZeni[drawer]
+        end
+        farmDrawerScanTimes[drawer] = now
+        local contents = farmDrawerZeni[drawer] or setmetatable({}, { __mode = "k" })
+        for item in pairs(contents) do
+            if not farmZeniInsideDrawer(item, drawer) then contents[item] = nil end
+        end
+        for _, item in ipairs(drawer:GetDescendants()) do
+            if farmZeniObject(item) then
+                -- Never turn Chabudai contents into farm targets.
+                if farmZeniInsideDrawer(item, drawer) then
+                    if not farmMapZeni[item] then trackFarmZeniNode(item, true) end
+                    contents[item] = true
+                    local owners = farmZeniDrawerOwners[item]
+                    if not owners then owners = {} farmZeniDrawerOwners[item] = owners end
+                    local known = false
+                    for _, owner in ipairs(owners) do if owner == drawer then known = true break end end
+                    if not known then table.insert(owners, drawer) end
+                end
+            end
+        end
+        farmDrawerZeni[drawer] = next(contents) and contents or nil
+        return farmDrawerZeni[drawer]
+    end
     local function farmHasZeni(object)
         if not object or not object.Parent then return false end
         local contents = farmDrawerZeni[object]
-        if not contents then return false end
-        for item in pairs(contents) do
-            local ok, found = pcall(function()
-                return item.Parent ~= nil and item:IsDescendantOf(object)
-            end)
-            if ok and found then return true end
-            contents[item] = nil
+        if contents then
+            for item in pairs(contents) do
+                if farmZeniInsideDrawer(item, object) then return true end
+                contents[item] = nil
+            end
+            if not next(contents) then farmDrawerZeni[object] = nil end
         end
-        if not next(contents) then farmDrawerZeni[object] = nil end
-        return false
+        contents = farmSyncDrawerZeni(object, false)
+        return contents ~= nil and next(contents) ~= nil
     end
 
     local function farmScheduleZabutonRescan(object)
@@ -3746,11 +3787,21 @@ local initialized, initError = pcall(function()
                         local prompt = farmSlidePrompt(point or drawer)
                         local state = farmSlideState(prompt)
                         if state == "restore" then
+                            if not farmVisited[drawer] then farmDrawerScanTimes[drawer] = nil end
                             farmVisited[drawer] = "opened"
                             farmBlocked[drawer] = nil
                             farmAttempts[drawer] = nil
                         elseif state == "search" and farmHasZeni(drawer) then
                             addJob(2, drawer, prompt)
+                        end
+                        if farmVisited[drawer] then
+                            -- Queue each distinct Zeni inside the open drawer.
+                            -- A live scan repairs missed DescendantAdded events;
+                            -- queuedZeni prevents duplicates from the map cache.
+                            local contents = farmSyncDrawerZeni(drawer, false)
+                            for item in pairs(contents or {}) do
+                                if item.Parent then addJob(1, item, farmZeniPrompt(item), true, false) end
+                            end
                         end
                     end
                 end
@@ -4155,6 +4206,7 @@ local initialized, initError = pcall(function()
                 -- the model to disappear), even if its prompt disables first.
             else
                 if text == "restore" then
+                    if job.category == 2 then farmDrawerScanTimes[object] = nil end
                     farmVisited[object] = farmHasZeni(object) and "opened" or "empty"
                     farmBlocked[object] = nil
                     farmAttempts[object] = nil

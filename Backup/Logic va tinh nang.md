@@ -20,6 +20,7 @@
 ## Farm Zeni — Demo
 
 - Thứ tự Zeni ngoài → Shelf tana1/2/3 có Zeni → Zabuton; không Chabudai, không tự đổi tầng. Trong cùng nhóm ưu tiên mục tiêu xa Enemy; ghi nhớ tủ/gối đã mở, bỏ qua tana trống, bay vào giữa và khôi phục collision Shelf.
+- Trong Shelf `tana1/2/3`, dùng sự kiện/cache và quét lại descendants của từng ngăn để phát hiện Zeni bị sót khỏi index. Sau khi ngăn mở, đưa từng model Zeni (kể cả nhiều model cùng tên) thành job riêng, không nhân đôi job, không tương tác với đồ bên trong Chabudai. Scan dự phòng cùng ngăn giới hạn tối đa khoảng 4 lần/giây; không thêm thời gian chờ cố định sau fire. Prompt tắt tạm thời không bị blacklist vĩnh viễn.
 - Không tự chuyển job nếu chưa có tín hiệu xác nhận. Zeni trực tiếp `SpawnedItems`: chụp CFrame tất cả BasePart có tên `Meshes/coin`/`Meshes/coins` hoặc coin(s) dưới `Meshes` ngay trước fire đầu; chờ một coin đổi CFrame hoặc model biến mất. Không coi prompt disable là đủ, không blacklist model mãi mãi. CFrame đổi là tín hiệu client, không chứng minh server cộng tiền.
 - Fire sau khi đến; nếu prompt bật và ActionText chưa đổi thì retry khoảng 0,2 giây. Fire deferred và tối đa 16 lời gọi đồng thời cùng prompt để hạn chế task kẹt; giữ HoldDuration dùng chung đến khi các lời gọi kết thúc.
 - Né Enemy ≤60 studs kể cả khi không có job, theo hướng X/Z lệch **30 studs**, chờ rồi quay lại; không bay Y +100. Bản cập nhật bên ngoài từng đặt nhầm khoảng né 120, đã đưa về 30 theo yêu cầu đã biết. Tiếp tục chờ đến khi mối đe dọa rời phạm vi an toàn; cơ chế chính xác “đi qua” chưa được user xác nhận rõ.

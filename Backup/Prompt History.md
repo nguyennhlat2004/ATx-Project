@@ -250,3 +250,9 @@ Tự tìm lỗi mà fix
 
 Sau Khi Làm Xong Luôn Luôn Đăng Mọi Thông Tin Về Project Và Hustory Prompt Và Logic Của User Lên Github, Bỏ Trong Folder tên Backup
 ```
+
+### 21 — nguyên văn
+
+```text
+Lỗi zeni faôm ko nhặt hết trong tana
+```
