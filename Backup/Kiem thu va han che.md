@@ -1,5 +1,12 @@
 # Kiểm thử và giới hạn
 
+## Level 7 Zodiac và Level 8 Kid — cập nhật tiếp theo
+
+- Ảnh user cho thấy `Onsen Mirror2 ... 71788217602282`. Đã tra thumbnail công khai từ Roblox Thumbnails API và xem trực tiếp: asset là chữ số 2 trong vòng tròn. Điều này chỉ xác định số, **không xác định con vật**. Code xử lý tài nguyên nguyên ảnh đã biết và Eto cùng đường dẫn; chưa có asset mapping đủ cho mọi trường hợp. Nút log chỉ in tên/cây và thuộc tính liên quan ra console, không tự upload log.
+- Level 8 nhớ dự đoán theo từng Kid ngay sau khi model biến mất; không để một Kid khác xóa dữ liệu của Kid đã mất. Có nút xóa dự đoán cũ, reset khi map đổi/box biến mất. ESP và Auto dùng chung danh sách; cập nhật mẫu 0,1 giây khi bật tính năng, có thể bỏ lỡ Kid tồn tại ngắn hơn khoảng lấy mẫu hoặc khi tính năng tắt.
+- Mock mới `test_level7_onsen_builder.py`: asset số 2, không tự bịa tên con, Eto lồng/Value/Text, tương ứng server/client, ảnh crop, ID mâu thuẫn và client-only. `test_level8_kid_memory_builder.py`: nhiều Kid, biến mất, Kid khác còn, Kid di chuyển/trở lại, box mất, map đổi, nút reset và Auto dùng box đã lưu.
+- Mới compile/mock, chưa test Roblox; giá trị số và con hiển thị vẫn cần đối chiếu trong game. Tên con mã hóa trong texture không có tham chiếu vẫn chưa giải được.
+
 ## Farm tana — cập nhật tiếp theo
 
 - Một nguyên nhân khả dĩ của bỏ sót là cache `farmMapZeni`/`farmDrawerZeni` không đầy đủ khi item được stream/reparent hoặc event bị bỏ lỡ; không khẳng định đây là nguyên nhân duy nhất trong game.

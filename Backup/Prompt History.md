@@ -256,3 +256,11 @@ Sau Khi Làm Xong Luôn Luôn Đăng Mọi Thông Tin Về Project Và Hustory P
 ```text
 Lỗi zeni faôm ko nhặt hết trong tana
 ```
+
+### 22 — nguyên văn
+
+Người dùng gửi ảnh `Screenshot_20261224_175934_Roblox.png`: Notify hiện `1?: Hổ`, `2: chưa đọc được EtoNum.No2`, `3?: Chó` và `Onsen Mirror2 ... ảnh 71788217602282 ... chưa rõ số`.
+
+```text
+Lỗi Lv7 notify và lỗi dự đoán lv 8 Phải Lưu Lại Cái Box chứ ko mất model kid là hết cái xác định
+```

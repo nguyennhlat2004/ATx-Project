@@ -7,7 +7,7 @@ ROOT=HERE.parents[1]
 interpreter=os.environ.get('LUAU_BIN') or shutil.which('luau')
 compiler=os.environ.get('LUAU_COMPILE') or shutil.which('luau-compile')
 if not interpreter: sys.exit('Cần luau trong PATH hoặc biến LUAU_BIN trỏ đến Luau CLI.')
-cases=[('build_demo_init_test.py','test_demo_init.luau'),('test_safe_current_builder.py','test_safe_current.luau'),('test_enemy_scope_builder.py','test_enemy_scope.luau'),('test_farm_pending_builder.py','test_farm_pending.luau'),('test_tana_multi_zeni_builder.py','test_tana_multi_zeni.luau')]
+cases=[('build_demo_init_test.py','test_demo_init.luau'),('test_safe_current_builder.py','test_safe_current.luau'),('test_enemy_scope_builder.py','test_enemy_scope.luau'),('test_farm_pending_builder.py','test_farm_pending.luau'),('test_tana_multi_zeni_builder.py','test_tana_multi_zeni.luau'),('test_level7_onsen_builder.py','test_level7_onsen.luau'),('test_level8_kid_memory_builder.py','test_level8_kid_memory.luau')]
 if compiler:
  for opt in ('-O0','-O1'):
   subprocess.run([compiler,opt,str(ROOT/'PetapetaDemo.lua')],check=True,stdout=subprocess.DEVNULL)

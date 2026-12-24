@@ -1148,9 +1148,16 @@ local initialized, initError = pcall(function()
         espEntries[object] = { highlight = highlight, billboard = billboard, text = text, line = line, part = part, kind = kind, title = title }
     end
 
-    local function level8Targets()
+    local level8Targets = (function()
+        local cachedMap
+        local savedByRoom = setmetatable({}, { __mode = "k" })
+        return function(reset)
         local boxes, predicted = {}, {}
-        if not mapFolder then return boxes, predicted end
+        if reset or cachedMap ~= mapFolder then
+            savedByRoom = setmetatable({}, { __mode = "k" })
+            cachedMap = mapFolder
+        end
+        if reset or not mapFolder then return boxes, predicted end
         for _, room in ipairs(mapFolder:GetChildren()) do
             if room.Name:match("^TsuzuraRoom[%w]*$") then
                 local roomBoxes = {}
@@ -1175,6 +1182,12 @@ local initialized, initError = pcall(function()
                 -- The Kid hint belongs to the central TsuzuraRoom. A nearest
                 -- box is only a spatial guess, not proof that it contains a Kid.
                 if room.Name == "TsuzuraRoom" and next(roomBoxes) then
+                    local state = savedByRoom[room]
+                    if not state then
+                        state = {}
+                        savedByRoom[room] = state
+                    end
+                    local observed = {}
                     local function considerKids(kids)
                         local points = {}
                         local function addKid(kid)
@@ -1184,7 +1197,7 @@ local initialized, initError = pcall(function()
                             elseif kid:IsA("BasePart") then
                                 part = kid
                             end
-                            if part and part:IsA("BasePart") and part.Parent then table.insert(points, part.Position) end
+                            if part and part:IsA("BasePart") and part.Parent then table.insert(points, { kid = kid, position = part.Position }) end
                         end
                         local function scan(container)
                             for _, child in ipairs(container:GetChildren()) do
@@ -1196,8 +1209,9 @@ local initialized, initError = pcall(function()
                             end
                         end
                         if kids:IsA("Model") and kids:FindFirstChildWhichIsA("Humanoid") then addKid(kids) else scan(kids) end
-                        for _, position in ipairs(points) do
+                        for _, point in ipairs(points) do
                             local nearestBoxes, bestDistance = {}, nil
+                            local position = point.position
                             for box in pairs(roomBoxes) do
                                 local part = renderPart(box)
                                 if box.Parent and part and part.Parent then
@@ -1211,17 +1225,35 @@ local initialized, initError = pcall(function()
                                     end
                                 end
                             end
-                            for _, box in ipairs(nearestBoxes) do predicted[box] = true end
+                            local nearestSet = {}
+                            for _, box in ipairs(nearestBoxes) do nearestSet[box] = true end
+                            observed[point.kid] = nearestSet
                         end
                     end
                     for _, child in ipairs(room:GetChildren()) do
                         if child.Name == "Kids" then considerKids(child) end
                     end
+                    -- Each Kid retains its own last nearest box even after
+                    -- it disappears; other Kids moving must not erase it.
+                    -- If the same instance returns, update its record instead
+                    -- of accumulating that Kid's old intermediate positions.
+                    for kid, current in pairs(observed) do state[kid] = current end
+                    for kid, remembered in pairs(state) do
+                        for box in pairs(remembered) do
+                            if box.Parent and roomBoxes[box] then
+                                predicted[box] = true
+                            else
+                                remembered[box] = nil
+                            end
+                        end
+                        if not next(remembered) then state[kid] = nil end
+                    end
                 end
             end
         end
         return boxes, predicted
-    end
+        end
+    end)()
 
     local function collectEsp()
         local wanted = {}
@@ -2945,7 +2977,11 @@ local initialized, initError = pcall(function()
         tiger = "Hổ", rabbit = "Mèo/Thỏ", hare = "Mèo/Thỏ", dragon = "Rồng",
         snake = "Rắn", horse = "Ngựa", sheep = "Dê", goat = "Dê", ram = "Dê",
         monkey = "Khỉ", rooster = "Gà", chicken = "Gà", bird = "Gà",
-        dog = "Chó", boar = "Lợn rừng", pig = "Lợn"
+        dog = "Chó", boar = "Lợn rừng", pig = "Lợn",
+        nezumi = "Chuột", ushi = "Trâu", tora = "Hổ", usagi = "Mèo/Thỏ", tatsu = "Rồng",
+        hebi = "Rắn", uma = "Ngựa", hitsuji = "Dê", saru = "Khỉ", tori = "Gà", inu = "Chó", inoshishi = "Lợn rừng",
+        ["子"] = "Chuột", ["丑"] = "Trâu", ["寅"] = "Hổ", ["卯"] = "Mèo/Thỏ", ["辰"] = "Rồng", ["巳"] = "Rắn",
+        ["午"] = "Ngựa", ["未"] = "Dê", ["申"] = "Khỉ", ["酉"] = "Gà", ["戌"] = "Chó", ["亥"] = "Lợn rừng"
     }
     local function getLevel7Hints()
         local found = {}
@@ -2957,7 +2993,9 @@ local initialized, initError = pcall(function()
         local mirrorRooms = mirror and mirror:FindFirstChild("Rooms")
         local serverData = generated or serverRooms
         local mirrorData = mirror or mirrorRooms
-        local numberAssets = {}
+        -- Verified by inspecting the Roblox thumbnail: this asset is a
+        -- circled digit 2. This identifies the numeral, not the animal.
+        local numberAssets = { ["71788217602282"] = { [2] = true } }
 
         local function allObjects(container)
             local objects = {}
@@ -2965,6 +3003,19 @@ local initialized, initError = pcall(function()
             table.insert(objects, container)
             for _, object in ipairs(container:GetDescendants()) do table.insert(objects, object) end
             return objects
+        end
+
+        local function collectAnimal(object, animals)
+            local function add(value)
+                if type(value) ~= "string" then return end
+                local name = value:lower():gsub("<[^>]->", ""):gsub("[%s_%-]", "")
+                if zodiacNames[name] then animals[zodiacNames[name]] = true end
+            end
+            add(object.Name)
+            pcall(function()
+                if object:IsA("ValueBase") then add(object.Value) end
+                if object:IsA("TextLabel") or object:IsA("TextButton") or object:IsA("TextBox") then add(object.Text) end
+            end)
         end
 
         local function numberFromName(name)
@@ -3018,6 +3069,11 @@ local initialized, initError = pcall(function()
             return ids
         end
 
+        local function wholeImage(object)
+            local ok, size = pcall(function() return object.ImageRectSize end)
+            return not ok or not size or (size.X == 0 and size.Y == 0)
+        end
+
         local function learnNumberAssets(container)
             for _, parent in ipairs(allObjects(container)) do
                 if parent.Name == "EtoNum" then
@@ -3026,9 +3082,11 @@ local initialized, initError = pcall(function()
                         if number then
                             -- No2 may be a wrapper with the actual ImageLabel nested below it.
                             for _, assetObject in ipairs(allObjects(marker)) do
-                                for id in pairs(assetIds(assetObject)) do
-                                    numberAssets[id] = numberAssets[id] or {}
-                                    numberAssets[id][number] = true
+                                if wholeImage(assetObject) then
+                                    for id in pairs(assetIds(assetObject)) do
+                                        numberAssets[id] = numberAssets[id] or {}
+                                        numberAssets[id][number] = true
+                                    end
                                 end
                             end
                         end
@@ -3059,22 +3117,21 @@ local initialized, initError = pcall(function()
                         if not numberPart then return end
                         local animals = {}
                         local numbers = {}
-                        for _, object in ipairs(allObjects(eto)) do
-                            local name = object.Name:lower():gsub("[%s_%-]", "")
-                            if zodiacNames[name] then animals[zodiacNames[name]] = true end
-                        end
+                        for _, object in ipairs(allObjects(eto)) do collectAnimal(object, animals) end
                         for _, object in ipairs(allObjects(numberPart)) do
                             local number = numberForObject(object)
                             if number then numbers[number] = true end
-                            for id in pairs(assetIds(object)) do
-                                local mapped = numberAssets[id]
-                                if mapped then
-                                    local unique, count = nil, 0
-                                    for known in pairs(mapped) do
-                                        unique = known
-                                        count = count + 1
+                            if wholeImage(object) then
+                                for id in pairs(assetIds(object)) do
+                                    local mapped = numberAssets[id]
+                                    if mapped then
+                                        local unique, count = nil, 0
+                                        for known in pairs(mapped) do
+                                            unique = known
+                                            count = count + 1
+                                        end
+                                        if count == 1 then numbers[unique] = true end
                                     end
-                                    if count == 1 then numbers[unique] = true end
                                 end
                             end
                         end
@@ -3092,6 +3149,76 @@ local initialized, initError = pcall(function()
 
         examine(serverData, "Server")
         examine(mirrorData, "Mirror")
+
+        -- Check the specified Onsen mirror on both replicated room trees.
+        -- Pair only identical Onsen/Mirrors/MirrorN paths; MirrorN itself is
+        -- not the clue number and must never be used as one.
+        local numberEvidence, onsenNotes = {}, {}
+        local function getOnsenMirrors(rooms)
+            local onsen = rooms and rooms:FindFirstChild("Onsen")
+            return onsen and onsen:FindFirstChild("Mirrors")
+        end
+        local serverMirrors = getOnsenMirrors(serverRooms)
+        local clientMirrors = getOnsenMirrors(mirrorRooms)
+        local function animalNames(mirrorObject, animals)
+            for _, object in ipairs(allObjects(mirrorObject)) do
+                if object.Name == "Eto" then
+                    for _, child in ipairs(allObjects(object)) do collectAnimal(child, animals) end
+                end
+            end
+        end
+        local seenMirrors = {}
+        for _, entry in ipairs({ { serverMirrors }, { clientMirrors } }) do
+            local mirrorSet = entry[1]
+            for _, mirrorObject in ipairs(mirrorSet and mirrorSet:GetChildren() or {}) do
+                if mirrorObject.Name:match("^Mirror%d+$") then
+                    local numberPart = mirrorObject:FindFirstChild("EtoNum")
+                    local inner = numberPart and numberPart:FindFirstChild("EtoNum")
+                    local image = inner and inner:FindFirstChild("ImageLabel")
+                    if image and image:IsA("ImageLabel") then
+                        local animals = {}
+                        animalNames(mirrorObject, animals)
+                        local otherSet = mirrorSet == serverMirrors and clientMirrors or serverMirrors
+                        local counterpart = otherSet and otherSet:FindFirstChild(mirrorObject.Name)
+                        if counterpart then animalNames(counterpart, animals) end
+                        local names = {}
+                        for name in pairs(animals) do table.insert(names, name) end
+                        table.sort(names)
+                        local ids = assetIds(image)
+                        local id = next(ids)
+                        local mapped = id and numberAssets[id]
+                        local number, count = nil, 0
+                        if mapped and wholeImage(image) then
+                            for candidate in pairs(mapped) do number = candidate count += 1 end
+                        end
+                        local identity = mirrorObject.Name .. ":" .. tostring(id or image.Image)
+                        if not seenMirrors[identity] then
+                            seenMirrors[identity] = true
+                            if count == 1 then
+                                numberEvidence[number] = true
+                                if #names > 0 then
+                                    found[number] = found[number] or {}
+                                    for _, name in ipairs(names) do
+                                        found[number][name] = found[number][name] or {}
+                                        found[number][name].Onsen = true
+                                    end
+                                else
+                                    table.insert(onsenNotes, "Onsen " .. mirrorObject.Name .. ": ảnh số " .. number .. ", chưa rõ con.")
+                                end
+                            else
+                                local rect = image.ImageRectSize
+                                local offset = image.ImageRectOffset
+                                local hasRect = rect and (rect.X ~= 0 or rect.Y ~= 0)
+                                local imageText = id or (image.Image ~= "" and image.Image or "trống")
+                                local rectText = hasRect and ("; rect " .. tostring(offset) .. "/" .. tostring(rect)) or ""
+                                local label = #names > 0 and table.concat(names, "/") or "chưa rõ con"
+                                table.insert(onsenNotes, "Onsen " .. mirrorObject.Name .. ": " .. label .. " · ảnh " .. imageText .. rectText .. " (chưa rõ số)")
+                            end
+                        end
+                    end
+                end
+            end
+        end
         local lines = {}
         for number = 1, 3 do
             if found[number] and next(found[number]) then
@@ -3102,57 +3229,16 @@ local initialized, initError = pcall(function()
                     local sources = {}
                     if found[number][animal].Server then table.insert(sources, "Server") end
                     if found[number][animal].Mirror then table.insert(sources, "Mirror") end
+                    if found[number][animal].Onsen then table.insert(sources, "Onsen") end
                     table.insert(lines, number .. "?: " .. animal .. " (" .. table.concat(sources, "/") .. "; chưa xác thực)")
                 end
+            elseif numberEvidence[number] then
+                table.insert(lines, number .. ": đã thấy ảnh số, chưa đọc được con vật.")
             else
-                table.insert(lines, number .. ": chưa đọc được EtoNum.No" .. number .. " (đang kiểm tra tên, Text/Value và asset lồng nhau).")
+                table.insert(lines, number .. ": chưa đủ dữ liệu số và con vật.")
             end
         end
-        -- Onsen stores its number as an ImageLabel, not necessarily in a
-        -- child named No1/No2/No3. Read the actual label and mirror animal;
-        -- do not invent a mapping from an unknown asset or sprite rectangle.
-        local onsen = serverRooms and serverRooms:FindFirstChild("Onsen")
-        local mirrors = onsen and onsen:FindFirstChild("Mirrors")
-        if mirrors then
-            for _, mirrorObject in ipairs(mirrors:GetChildren()) do
-                if mirrorObject.Name:match("^Mirror%d+$") then
-                    local numberPart = mirrorObject:FindFirstChild("EtoNum")
-                    local inner = numberPart and numberPart:FindFirstChild("EtoNum")
-                    local image = inner and inner:FindFirstChild("ImageLabel")
-                    if image and image:IsA("ImageLabel") then
-                        local animalSet = {}
-                        local eto = mirrorObject:FindFirstChild("Eto")
-                        if eto then
-                            for _, object in ipairs(eto:GetDescendants()) do
-                                local name = object.Name:lower():gsub("[%s_%-]", "")
-                                if zodiacNames[name] then animalSet[zodiacNames[name]] = true end
-                            end
-                        end
-                        local names = {}
-                        for name in pairs(animalSet) do table.insert(names, name) end
-                        table.sort(names)
-                        local label = #names > 0 and table.concat(names, "/") or "chưa rõ con"
-                        local ids = assetIds(image)
-                        local id = next(ids)
-                        local mapped = id and numberAssets[id]
-                        local number, count = nil, 0
-                        if mapped then for candidate in pairs(mapped) do number = candidate count += 1 end end
-                        -- Shared sprite sheets can encode several numbers in
-                        -- ImageRectOffset; asset id alone does not prove one.
-                        local rect = image.ImageRectSize
-                        local offset = image.ImageRectOffset
-                        local hasSpriteRect = rect and (rect.X ~= 0 or rect.Y ~= 0)
-                        if count == 1 and not hasSpriteRect then
-                            table.insert(lines, "Onsen " .. mirrorObject.Name .. ": " .. number .. "? " .. label .. " (đối chiếu ảnh)")
-                        else
-                            local imageText = id or (image.Image ~= "" and image.Image or "trống")
-                            local rectText = hasSpriteRect and ("; rect " .. tostring(offset) .. "/" .. tostring(rect)) or ""
-                            table.insert(lines, "Onsen " .. mirrorObject.Name .. ": " .. label .. " · ảnh " .. imageText .. rectText .. " (chưa rõ số)")
-                        end
-                    end
-                end
-            end
-        end
+        for _, note in ipairs(onsenNotes) do table.insert(lines, note) end
         return lines
     end
     Level7Section:AddButton({
@@ -3164,6 +3250,43 @@ local initialized, initError = pcall(function()
             else
                 notify("Chưa tìm thấy dữ liệu Eto/EtoNum của Level 7.", 8)
             end
+        end)
+    })
+    Level7Section:AddButton({
+        Title = "In log Zodiac Onsen",
+        Description = "In cây Mirror và asset ra console nếu chưa đọc được con vật.",
+        Callback = runCallback(function()
+            local report = { version = 1, mirrors = {} }
+            local server = Workspace:FindFirstChild("Server")
+            local generated = server and server:FindFirstChild("MapGenerated")
+            local client = Workspace:FindFirstChild("Client")
+            local clientMirror = client and client:FindFirstChild("Mirror")
+            for _, entry in ipairs({ { "Server", generated and generated:FindFirstChild("Rooms") }, { "Mirror", clientMirror and clientMirror:FindFirstChild("Rooms") } }) do
+                local onsen = entry[2] and entry[2]:FindFirstChild("Onsen")
+                local mirrors = onsen and onsen:FindFirstChild("Mirrors")
+                if mirrors then
+                    for _, mirrorObject in ipairs(mirrors:GetChildren()) do
+                        if mirrorObject.Name:match("^Mirror%d+$") then
+                            local record = { source = entry[1], name = mirrorObject.Name, objects = {} }
+                            for _, object in ipairs(mirrorObject:GetDescendants()) do
+                                if #record.objects >= 160 then break end
+                                local row = { name = object.Name, class = object.ClassName }
+                                pcall(function() row.path = object:GetFullName() end)
+                                for _, property in ipairs({ "Image", "Texture", "TextureID", "ColorMap", "Text", "Value", "Visible", "ImageRectOffset", "ImageRectSize" }) do
+                                    pcall(function()
+                                        local value = object[property]
+                                        if value ~= nil then row[property] = tostring(value) end
+                                    end)
+                                end
+                                table.insert(record.objects, row)
+                            end
+                            table.insert(report.mirrors, record)
+                        end
+                    end
+                end
+            end
+            print("[Nexus Zodiac Onsen] " .. HttpService:JSONEncode(report))
+            notify("Đã in log Zodiac Onsen ra console.", 6)
         end)
     })
     local function teleportLevel7(targets)
@@ -3296,6 +3419,14 @@ local initialized, initError = pcall(function()
             collectEsp()
         end)
     })
+    Level8Section:AddButton({
+        Title = "Xóa hộp Kid đã lưu",
+        Description = "Xóa dự đoán cũ; nếu Kid đang hiện thì sẽ dự đoán lại.",
+        Callback = runCallback(function()
+            level8Targets(true)
+            collectEsp()
+        end)
+    })
     do
         local enabled = false
         local autoToggle
@@ -3347,6 +3478,14 @@ local initialized, initError = pcall(function()
                 if not enabled then attempts = setmetatable({}, { __mode = "k" }) end
             end)
         })
+        -- Observe while either feature is enabled, even while auto movement
+        -- is paused, so a short-lived Kid can leave a remembered box.
+        task.spawn(function()
+            while alive do
+                if mapFolder and (enabled or espSelection["Hộp dự đoán Kid"]) then guarded(level8Targets) end
+                task.wait(0.1)
+            end
+        end)
         task.spawn(function()
             while alive do
                 if enabled and not farmEnabled and not ropeActive and not flyActive then
