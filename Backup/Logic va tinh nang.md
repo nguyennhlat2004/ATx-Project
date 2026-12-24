@@ -10,11 +10,11 @@
 
 ## Safe Level 2–3 — cơ chế mới nhất
 
-- Người dùng yêu cầu xóa toàn bộ Auto Open Safe cũ: không còn UI xoay vòng, AutoSafe toggle, plan hay click log cũ. Safe Spy chỉ ghi log vẫn được giữ.
+- Người dùng yêu cầu xóa toàn bộ Auto Open Safe cũ: không còn UI xoay vòng, AutoSafe toggle, plan hay click log cũ. Theo yêu cầu mới, đã xóa Safe Spy và hook ghi remote.
 - Nút `Open Safe (Hint Paper)` đọc các HintPaper dưới map. Mã `A`–`L` chuyển 1–12; người dùng đã xác nhận Hint `GGD` tương ứng `{7,7,4}`. Ngoài ra chấp nhận ba số 1–12 có phân cách hoặc ba chữ số 1–9.
 - Mỗi lần nhấn gửi đúng một `ReplicatedStorage.RoomHandler.SafeLock:FireServer({v1,v2,v3}, safe)`, với Safe thuộc `Server.MapGenerated.Rooms.Room.Props.Safe`; nếu nhiều Safe phù hợp thì chọn Safe gần player nhất. Không yêu cầu mở UI, không gửi MemoTextColorUpdateEvent, không dùng VIM.
 - Nếu không đọc được Hint Paper (bao gồm Katakana chưa có mapping được xác nhận), có nhiều Hint Paper cho kết quả khác nhau, không xác định được Safe hoặc thiếu RemoteEvent, không gửi và báo lý do. Không tự đoán ánh xạ Katakana.
-- `FireServer` không lỗi chỉ chứng minh client đã gọi, **không chứng minh Safe đã mở trên server**. Người dùng kiểm tra trong game. Spy có thể ghi arg khi bật; không suy đoán lỗi do Delta/executor.
+- `FireServer` không lỗi chỉ chứng minh client đã gọi, **không chứng minh Safe đã mở trên server**. Người dùng kiểm tra trong game. Không còn Safe Spy; không suy đoán lỗi do Delta/executor.
 
 ## Farm Zeni — Demo
 
@@ -26,7 +26,8 @@
 
 ## Level 7–8 — Demo
 
-- Level 7 Notify đọc Eto/EtoNum ở Server và Mirror Rooms. Onsen: `Server.MapGenerated.Rooms.Onsen.Mirrors.Mirror1.EtoNum.EtoNum.ImageLabel` và các Mirror số khác. Asset `71788217602282` đã xem thumbnail Roblox: hình số **2**, không phải hình con vật. Ghép con vật chỉ từ `Eto` cùng mirror (bao gồm đường dẫn tương ứng ở Mirror client), hỗ trợ tên/Text/Value; nếu không đọc được con thì báo chưa rõ, không tự đoán. Ảnh bị crop hoặc ID ánh xạ mâu thuẫn không tự kết luận. Các số/con báo kèm `?` vẫn là ứng viên; không tự nhập Zodiac. Nút `In log Zodiac Onsen` in cây mirror và thuộc tính liên quan ra console để chẩn đoán khi cần.
+- Level 7 Notify đọc Eto/EtoNum ở Server và Mirror Rooms. Onsen: `Server.MapGenerated.Rooms.Onsen.Mirrors.Mirror1.EtoNum.EtoNum.ImageLabel` và các Mirror số khác. Asset `71788217602282` đã xem thumbnail Roblox: hình số **2**, không phải hình con vật. Ghép con vật chỉ từ `Eto` cùng mirror (bao gồm đường dẫn tương ứng ở Mirror client), hỗ trợ tên/Text/Value; nếu không đọc được con thì báo chưa rõ, không tự đoán. Ảnh bị crop hoặc ID ánh xạ mâu thuẫn không tự kết luận. Các số/con báo kèm `?` vẫn là ứng viên; không tự nhập Zodiac. Nút `Sao chép log Notify + Zodiac` sao chép tối đa 100 Notify gần nhất cùng dữ liệu cây Onsen/Mirror ra clipboard, đồng thời in console; không tự upload. Eto2 chưa đọc được con vật nếu tên/Value/texture chưa có mapping; cần log thực tế để tiếp tục sửa.
+- Theo thứ tự user cung cấp, mã con vật là 1 Chuột, 2 Bò, 3 Hổ, 4 Thỏ, 5 Rồng, 6 Rắn, 7 Ngựa, 8 Cừu, 9 Khỉ, 10 Gà, 11 Chó, 12 Lợn. `Mã DialShelf (3 số)` cho phép nhập tay, ví dụ `1,2,3` hoặc `10,11,12`; nút `Open DialShelf (mã nhập)` gửi một lần `Stage7EtoDialEvent:FireServer({n1,n2,n3}, KinkoRoom.DialShelf)` nếu mã và target hợp lệ. Không tự gửi từ các dự đoán chưa xác thực; FireServer thành công không chứng minh server mở hộp.
 - Level 8 ESP hộp phân tán và hộp gần Kid nhất trong `TsuzuraRoom`, kể cả RoomA/B/...; khoảng cách chỉ là dự đoán. Khi bật ESP dự đoán hoặc Auto, lấy mẫu khoảng 0,1 giây và nhớ hộp gần nhất riêng cho từng Kid; model Kid biến mất không xóa kết quả, cả khi Kid khác vẫn còn. Nếu cùng Kid còn sống di chuyển thì cập nhật dự đoán riêng; model Box biến mất hoặc map đổi thì bỏ dữ liệu liên quan. Nút `Xóa hộp Kid đã lưu` xóa dự đoán cũ; nếu Kid đang hiện sẽ dự đoán lại. Có thể giữ dự đoán cũ sau khi Kid mới xuất hiện, nên xóa khi bắt đầu lượt mới nếu cần. Nếu Kid đã biến mất trước khi bật tính năng/quan sát được, không thể khôi phục.
 - Auto Beta Level 8 sử dụng cả hộp đã lưu, chọn hộp có đúng một ProximityPrompt khả dụng thuộc hộp/Tsuzura, dừng khi Farm/Rope hoạt động, thử tối đa 3 lần mỗi prompt trong cùng đợt dự đoán; không tự đoán remote. Cần kiểm tra game thực tế. Không tự giải toàn bộ bát/mảnh/cơ quan Level 8.
 - Cấu trúc đã cung cấp: `TsuzuraRoom.Kids`, `TsuzuraRoom.Tsuzura.Box`, `TsuzuraRoom.BoxUnit`, `TsuzuraRoomA.Tsuzura`, `TsuzuraRoomB.Tsuzura`.
@@ -42,7 +43,7 @@
 - UI: `Chapter 1`, `Chapter 2`, Player ESP tím, Night Vision; ESP multi. Instant Interaction 100 studs; HoldDuration owner phối hợp giữa Aura/Farm/Instant.
 - Auto Open Rope đọc TV N/W, lọc `123456`, đợi 2 giây/TV, thử mã cũ/mới, xác nhận cửa; không auto nhặt Rope, không phá cửa DialShelf. Có thể lọc nhầm mã thật `123456`.
 - TP Doll thử tất cả Doll; ESP một nhóm Doll. Key trước Ofuda Box trong Collect Aura. Level 6 TP Stage2 Y+8. TP item X/Z Y38, Ritual Sheet Y42.5, Doll Room lệch Y−8; bay nhanh, đáp mượt, triệt vận tốc.
-- TP Mop/Painting Hint Paper/DialShelf/Toilet, ESP/Notify ClientEnemy Stage6. Không auto Zodiac. Auto Paper chưa đáng tin, cần log trước/sau đổi vị trí hai Doll màu khác nhau.
+- TP Mop/Painting Hint Paper/DialShelf/Toilet, ESP/Notify ClientEnemy Stage6. Zodiac không tự đoán; DialShelf nhận mã nhập tay. Auto Paper chưa đáng tin, cần log trước/sau đổi vị trí hai Doll màu khác nhau.
 
 ## Các điểm chưa thể xác nhận
 

@@ -25,7 +25,11 @@ if not loaded or not Fluent then
     return
 end
 
+-- Retain a bounded local history; it is copied only on user request.
+local notifyHistory = {}
 local function notify(content, duration)
+    table.insert(notifyHistory, tostring(content))
+    if #notifyHistory > 100 then table.remove(notifyHistory, 1) end
     local ok = pcall(function()
         Fluent:Notify({
             Title = "Nexus Stella ⭐️",
@@ -1647,198 +1651,6 @@ local initialized, initError = pcall(function()
         section:AddButton({ Title = "Show Hint Paper", Callback = runCallback(showHintPaper) })
     end
 
-    -- Share only the auto-read code label with Safe Spy; keep the other Safe locals scoped.
-    local safeSpyState = { label = "", rawAnswer = "", answerSource = "" }
-    do
-    local SafeSpySection = Main:AddSection("Safe Spy · Level 2–3")
-    local safeSpyEnabled = false
-    local safeSpyInstalled = false
-    local safeSpyMode = "off"
-    local safeSpyEntries = {}
-    local safeSpyWriteWarned = false
-    local safeSpyFile = "Petapeta_SafeSpy.json"
-
-    -- Small, bounded serialization of only arguments passed to Safe-named
-    -- remotes and the known memo event. Never sends or alters an invocation.
-    local function safeSpyValue(value, depth, seen)
-        local kind = typeof(value)
-        if kind == "nil" then return { type = "nil" } end
-        if kind == "boolean" or kind == "number" then
-            if kind == "number" and (value ~= value or math.abs(value) == math.huge) then
-                return { type = kind, value = tostring(value) }
-            end
-            return { type = kind, value = value }
-        end
-        if kind == "string" then return { type = kind, value = value:sub(1, 300) } end
-        if kind == "Instance" then
-            local ok, path = pcall(function() return value:GetFullName() end)
-            return { type = kind, value = ok and path or "<unavailable>" }
-        end
-        if kind == "table" then
-            if depth >= 4 then return { type = kind, truncated = "depth" } end
-            if seen[value] then return { type = kind, truncated = "cycle" } end
-            seen[value] = true
-            local entries, count = {}, 0
-            for key, item in pairs(value) do
-                count = count + 1
-                if count > 40 then break end
-                table.insert(entries, { key = safeSpyValue(key, depth + 1, seen), value = safeSpyValue(item, depth + 1, seen) })
-            end
-            seen[value] = nil
-            return { type = kind, entries = entries, truncated = count > 40 }
-        end
-        local ok, text = pcall(tostring, value)
-        return { type = kind, value = ok and text:sub(1, 300) or "<unavailable>" }
-    end
-    local function safeSpyUi()
-        local playerGui = Players.LocalPlayer:FindFirstChild("PlayerGui")
-        local gameUI = playerGui and playerGui:FindFirstChild("GameUI")
-        local lockUI = gameUI and gameUI:FindFirstChild("SafeLockUI")
-        if not lockUI then return { found = false } end
-        local result = { found = true, objects = {} }
-        local nodes = { lockUI }
-        for _, object in ipairs(lockUI:GetDescendants()) do table.insert(nodes, object) end
-        for index, object in ipairs(nodes) do
-            if index > 250 then result.truncated = true break end
-            local ok, entry = pcall(function()
-                local name = object:GetFullName()
-                local marker = name:find("SafeLockUI", 1, true)
-                local item = { path = marker and name:sub(marker) or object.Name, class = object.ClassName }
-                if object:IsA("GuiObject") then
-                    item.visible = object.Visible
-                    item.rotation = object.Rotation
-                end
-                if object:IsA("TextLabel") or object:IsA("TextButton") or object:IsA("TextBox") then
-                    item.text = object.Text:sub(1, 200)
-                end
-                if object:IsA("ValueBase") then item.value = safeSpyValue(object.Value, 0, {}) end
-                local attrs = object:GetAttributes()
-                if next(attrs) then item.attributes = safeSpyValue(attrs, 0, {}) end
-                return item
-            end)
-            if ok then table.insert(result.objects, entry) end
-        end
-        return result
-    end
-    local function safeSpyFlush()
-        if type(writefile) ~= "function" then return false end
-        local ok = pcall(function()
-            writefile(safeSpyFile, HttpService:JSONEncode({ version = 1, filter = "Safe-named remotes and MemoTextColorUpdateEvent only", entries = safeSpyEntries }))
-        end)
-        if not ok and not safeSpyWriteWarned then
-            safeSpyWriteWarned = true
-            notify("Safe Spy không ghi được file; dùng nút in log trong console.", 8)
-        end
-        return ok
-    end
-    -- Converts the auto-read answer's A-L position label for comparison only;
-    -- this does not invoke a remote or change a dial.
-    local function safeSpyGuess(label)
-        if type(label) ~= "string" then return nil end
-        local code = label:upper():gsub("[%s,;:%-]", "")
-        if not code:match("^[A-L][A-L][A-L]$") then return nil end
-        return { code:byte(1) - 64, code:byte(2) - 64, code:byte(3) - 64 }
-    end
-    local function safeSpyAppend(entry)
-        entry.mode = entry.mode or safeSpyMode
-        entry.guessedAlphabet123 = safeSpyGuess(entry.label)
-        if safeSpyState.rawAnswer ~= "" then
-            entry.autoReadAnswer = safeSpyState.rawAnswer
-            entry.autoReadSource = safeSpyState.answerSource
-        end
-        if #safeSpyEntries >= 150 then table.remove(safeSpyEntries, 1) end
-        table.insert(safeSpyEntries, entry)
-        safeSpyFlush()
-    end
-    local function safeSpyInstall()
-        if safeSpyInstalled then return true end
-        if type(hookmetamethod) ~= "function" or type(getnamecallmethod) ~= "function" then
-            return false
-        end
-        local oldNamecall
-        local closure = function(remote, ...)
-            local method = getnamecallmethod()
-            if alive and safeSpyEnabled and (method == "FireServer" or method == "InvokeServer") then
-                local matchOk, matches = pcall(function()
-                    if not (remote:IsA("RemoteEvent") or remote:IsA("RemoteFunction")) then return false end
-                    return remote.Name:lower():find("safe", 1, true) ~= nil or remote.Name == "MemoTextColorUpdateEvent"
-                end)
-                if matchOk and matches then
-                    local args = table.pack(...)
-                    local capturedOk, captured = pcall(function()
-                        local encoded = {}
-                        for index = 1, math.min(args.n, 20) do encoded[index] = safeSpyValue(args[index], 0, {}) end
-                        local result = { type = "remote", time = os.time(), label = safeSpyState.label,
-                            autoReadAnswer = safeSpyState.rawAnswer, autoReadSource = safeSpyState.answerSource,
-                            mode = "hook", remote = remote:GetFullName(), method = method,
-                            argumentCount = args.n, arguments = encoded }
-                        local guess, first = safeSpyGuess(safeSpyState.label), args[1]
-                        if guess and type(first) == "table" and type(first[1]) == "number" and type(first[2]) == "number" and type(first[3]) == "number" then
-                            local observed = { first[1], first[2], first[3] }
-                            result.comparison = { observed = observed, expected = guess,
-                                matches = observed[1] == guess[1] and observed[2] == guess[2] and observed[3] == guess[3],
-                                note = "Comparison uses the auto-read code converted to A-L positions; it is diagnostic only and never rotates the rings." }
-                        end
-                        return result
-                    end)
-                    if capturedOk then
-                        task.defer(function()
-                            if alive then
-                                local ok, ui = pcall(safeSpyUi)
-                                if ok then captured.ui = ui end
-                                safeSpyAppend(captured)
-                            end
-                        end)
-                    end
-                end
-            end
-            return oldNamecall(remote, ...)
-        end
-        if type(newcclosure) == "function" then closure = newcclosure(closure) end
-        local ok, previous = pcall(function() return hookmetamethod(game, "__namecall", closure) end)
-        if not ok or type(previous) ~= "function" then
-            return false
-        end
-        oldNamecall = previous
-        safeSpyInstalled = true
-        return true
-    end
-    local safeSpyToggle
-    safeSpyToggle = SafeSpySection:AddToggle("SafeSpyEnabled", {
-        Title = "Safe Spy (chỉ ghi log)", Description = "Ghi arg SafeLock và mã Hint Paper đã đọc; không xoay vòng.", Default = false,
-        Callback = runCallback(function(value)
-            if value then
-                safeSpyMode = safeSpyInstall() and "hook" or "guess"
-                safeSpyEnabled = true
-                safeSpyAppend({ type = "start", time = os.time(), label = safeSpyState.label, ui = safeSpyUi() })
-                local status = safeSpyMode == "hook" and "Safe Spy: đang bắt remote." or "Không hook được: chỉ đoán A=1…L=12, KHÔNG bắt arg."
-                local output = type(writefile) == "function" and (" Log: " .. safeSpyFile) or " Không có writefile; dùng nút in log."
-                notify(status .. output, 10)
-            else
-                safeSpyEnabled = false
-                safeSpyMode = "off"
-                safeSpyFlush()
-            end
-        end)
-    })
-    SafeSpySection:AddButton({
-        Title = "Ghi trạng thái vòng Safe",
-        Description = "Chụp trạng thái GUI và mã tự đọc nếu đã có",
-        Callback = runCallback(function()
-            safeSpyAppend({ type = "snapshot", time = os.time(), label = safeSpyState.label, ui = safeSpyUi() })
-            notify("Đã ghi trạng thái Safe vào log.", 4)
-        end)
-    })
-    SafeSpySection:AddButton({
-        Title = "In Safe Spy log ra console",
-        Callback = runCallback(function()
-            print("[Nexus Safe Spy] " .. HttpService:JSONEncode({ version = 1, entries = safeSpyEntries }))
-            notify("Đã in Safe Spy log ra console.", 4)
-        end)
-    })
-
-    end
-
     do
     (function()
         -- User-requested SafeLock event: one button press sends one request.
@@ -1909,7 +1721,7 @@ local initialized, initError = pcall(function()
             Description = "Đọc Hint Paper và gửi SafeLock một lần; không xoay UI.",
             Callback = runCallback(function()
                 refreshPaths()
-                local values, raw, why = readHint()
+                local values, _, why = readHint()
                 if not values then notify(why, 8) return end
                 local player = Players.LocalPlayer
                 local character = player and player.Character
@@ -1919,9 +1731,6 @@ local initialized, initError = pcall(function()
                 local handler = ReplicatedStorage:FindFirstChild("RoomHandler")
                 local remote = handler and handler:FindFirstChild("SafeLock")
                 if not remote or not remote:IsA("RemoteEvent") then notify("Không thấy RemoteEvent RoomHandler.SafeLock; chưa gửi.", 8) return end
-                safeSpyState.label = string.char(64 + values[1], 64 + values[2], 64 + values[3])
-                safeSpyState.rawAnswer = raw
-                safeSpyState.answerSource = "HintPaper"
                 local args = { values, safe }
                 local ok, err = pcall(function() remote:FireServer(unpack(args)) end)
                 if not ok then notify("Gửi SafeLock lỗi: " .. tostring(err), 8) end
@@ -2396,16 +2205,62 @@ local initialized, initError = pcall(function()
             collectEsp()
         end)
     })
+    local function copyLevel7Text(text)
+        local copy = type(setclipboard) == "function" and setclipboard or (type(toclipboard) == "function" and toclipboard or nil)
+        if not copy then return false, "Không có hàm clipboard; xem log trong console." end
+        local ok, err = pcall(copy, text)
+        if not ok then return false, "Không sao chép được clipboard: " .. tostring(err) end
+        return true
+    end
+    -- 1 Chuột, 2 Bò, 3 Hổ, 4 Thỏ, 5 Rồng, 6 Rắn,
+    -- 7 Ngựa, 8 Cừu, 9 Khỉ, 10 Gà, 11 Chó, 12 Lợn.
+    local dialCodeText = ""
+    Level7Section:AddInput("Level7DialCode", {
+        Title = "Mã DialShelf (3 số)",
+        Description = "Nhập theo số thứ tự manh mối, ví dụ 1,2,3; số 10–12 phải có dấu phẩy.",
+        Default = "", Placeholder = "1,2,3", Numeric = false, Finished = false,
+        Callback = runCallback(function(value) dialCodeText = tostring(value or "") end)
+    })
+    Level7Section:AddButton({
+        Title = "Open DialShelf (mã nhập)",
+        Description = "Gửi 1 lần mã bạn nhập; không tự đoán con vật.",
+        Callback = runCallback(function()
+            local a, b, c = dialCodeText:match("^%s*(%d%d?)[%s,;:/|%-]+(%d%d?)[%s,;:/|%-]+(%d%d?)%s*$")
+            if not a then a, b, c = dialCodeText:match("^%s*([1-9])([1-9])([1-9])%s*$") end
+            local numbers = { tonumber(a), tonumber(b), tonumber(c) }
+            if not a or not numbers[1] or not numbers[2] or not numbers[3] then notify("Nhập đủ 3 số từ 1 đến 12, ví dụ 1,2,3.", 8) return end
+            for _, number in ipairs(numbers) do
+                if number < 1 or number > 12 then notify("Mỗi số DialShelf phải từ 1 đến 12.", 8) return end
+            end
+            local server = Workspace:FindFirstChild("Server")
+            local generated = server and server:FindFirstChild("MapGenerated")
+            local rooms = generated and generated:FindFirstChild("Rooms")
+            local target, count = nil, 0
+            for _, room in ipairs(rooms and rooms:GetChildren() or {}) do
+                if room.Name == "KinkoRoom" then
+                    for _, object in ipairs(room:GetChildren()) do
+                        if object.Name == "DialShelf" then target = object count += 1 end
+                    end
+                end
+            end
+            if count ~= 1 or not target.Parent then notify("Không xác định duy nhất KinkoRoom.DialShelf; chưa gửi.", 8) return end
+            local remote = ReplicatedStorage:FindFirstChild("Stage7EtoDialEvent")
+            if not remote or not remote:IsA("RemoteEvent") then notify("Không tìm thấy Stage7EtoDialEvent; chưa gửi.", 8) return end
+            local ok, err = pcall(function() remote:FireServer(numbers, target) end)
+            if ok then notify("Đã gửi mã DialShelf; hãy kiểm tra hộp đã mở chưa.", 6)
+            else notify("Gửi DialShelf lỗi: " .. tostring(err), 8) end
+        end)
+    })
     local zodiacNames = {
-        rat = "Chuột", mouse = "Chuột", ox = "Trâu", cow = "Trâu", bull = "Trâu",
-        tiger = "Hổ", rabbit = "Mèo/Thỏ", hare = "Mèo/Thỏ", dragon = "Rồng",
-        snake = "Rắn", horse = "Ngựa", sheep = "Dê", goat = "Dê", ram = "Dê",
+        rat = "Chuột", mouse = "Chuột", ox = "Bò", cow = "Bò", bull = "Bò",
+        tiger = "Hổ", rabbit = "Thỏ", hare = "Thỏ", dragon = "Rồng",
+        snake = "Rắn", horse = "Ngựa", sheep = "Cừu", goat = "Cừu", ram = "Cừu",
         monkey = "Khỉ", rooster = "Gà", chicken = "Gà", bird = "Gà",
-        dog = "Chó", boar = "Lợn rừng", pig = "Lợn",
-        nezumi = "Chuột", ushi = "Trâu", tora = "Hổ", usagi = "Mèo/Thỏ", tatsu = "Rồng",
-        hebi = "Rắn", uma = "Ngựa", hitsuji = "Dê", saru = "Khỉ", tori = "Gà", inu = "Chó", inoshishi = "Lợn rừng",
-        ["子"] = "Chuột", ["丑"] = "Trâu", ["寅"] = "Hổ", ["卯"] = "Mèo/Thỏ", ["辰"] = "Rồng", ["巳"] = "Rắn",
-        ["午"] = "Ngựa", ["未"] = "Dê", ["申"] = "Khỉ", ["酉"] = "Gà", ["戌"] = "Chó", ["亥"] = "Lợn rừng"
+        dog = "Chó", boar = "Lợn", pig = "Lợn",
+        nezumi = "Chuột", ushi = "Bò", tora = "Hổ", usagi = "Thỏ", tatsu = "Rồng",
+        hebi = "Rắn", uma = "Ngựa", hitsuji = "Cừu", saru = "Khỉ", tori = "Gà", inu = "Chó", inoshishi = "Lợn",
+        ["子"] = "Chuột", ["丑"] = "Bò", ["寅"] = "Hổ", ["卯"] = "Thỏ", ["辰"] = "Rồng", ["巳"] = "Rắn",
+        ["午"] = "Ngựa", ["未"] = "Cừu", ["申"] = "Khỉ", ["酉"] = "Gà", ["戌"] = "Chó", ["亥"] = "Lợn"
     }
     local function getLevel7Hints()
         local found = {}
@@ -2677,10 +2532,11 @@ local initialized, initError = pcall(function()
         end)
     })
     Level7Section:AddButton({
-        Title = "In log Zodiac Onsen",
-        Description = "In cây Mirror và asset ra console nếu chưa đọc được con vật.",
+        Title = "Sao chép log Notify + Zodiac",
+        Description = "Copy lịch sử Notify và cây Onsen/Mirror để kiểm tra Eto2; cũng in ra console.",
         Callback = runCallback(function()
-            local report = { version = 1, mirrors = {} }
+            local report = { version = 2, hints = getLevel7Hints(), notifications = {}, mirrors = {} }
+            for _, message in ipairs(notifyHistory) do table.insert(report.notifications, message) end
             local server = Workspace:FindFirstChild("Server")
             local generated = server and server:FindFirstChild("MapGenerated")
             local client = Workspace:FindFirstChild("Client")
@@ -2692,16 +2548,28 @@ local initialized, initError = pcall(function()
                     for _, mirrorObject in ipairs(mirrors:GetChildren()) do
                         if mirrorObject.Name:match("^Mirror%d+$") then
                             local record = { source = entry[1], name = mirrorObject.Name, objects = {} }
-                            for _, object in ipairs(mirrorObject:GetDescendants()) do
-                                if #record.objects >= 160 then break end
+                            local objects = { mirrorObject }
+                            for _, object in ipairs(mirrorObject:GetDescendants()) do table.insert(objects, object) end
+                            for _, object in ipairs(objects) do
+                                if #record.objects >= 400 then record.truncated = true break end
                                 local row = { name = object.Name, class = object.ClassName }
                                 pcall(function() row.path = object:GetFullName() end)
-                                for _, property in ipairs({ "Image", "Texture", "TextureID", "ColorMap", "Text", "Value", "Visible", "ImageRectOffset", "ImageRectSize" }) do
+                                for _, property in ipairs({ "Image", "Texture", "TextureID", "MeshId", "MeshID", "ColorMap", "Text", "Value", "Visible", "Enabled", "Transparency", "Color", "Face", "ImageRectOffset", "ImageRectSize" }) do
                                     pcall(function()
                                         local value = object[property]
-                                        if value ~= nil then row[property] = tostring(value) end
+                                        if value ~= nil then row[property] = tostring(value):sub(1, 500) end
                                     end)
                                 end
+                                pcall(function()
+                                    local attrs = object:GetAttributes()
+                                    local values, count = {}, 0
+                                    for key, value in pairs(attrs) do
+                                        count += 1
+                                        if count > 30 then break end
+                                        values[tostring(key)] = tostring(value):sub(1, 300)
+                                    end
+                                    if next(values) then row.attributes = values end
+                                end)
                                 table.insert(record.objects, row)
                             end
                             table.insert(report.mirrors, record)
@@ -2709,8 +2577,11 @@ local initialized, initError = pcall(function()
                     end
                 end
             end
-            print("[Nexus Zodiac Onsen] " .. HttpService:JSONEncode(report))
-            notify("Đã in log Zodiac Onsen ra console.", 6)
+            local text = HttpService:JSONEncode(report)
+            print("[Nexus Zodiac Onsen] " .. text)
+            local copied, why = copyLevel7Text(text)
+            if copied then notify("Đã sao chép log Notify + Zodiac vào clipboard.", 6)
+            else notify(why, 8) end
         end)
     })
     local function teleportLevel7(targets)

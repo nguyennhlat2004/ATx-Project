@@ -302,3 +302,31 @@ Xóa chabudai đi cái bàn ấy zeni ko bao giờ trong đây
 ```
 
 Farm bỏ qua Chabudai (bàn) và mọi thứ bên trong; vẫn quét các Search khác và mở tana trống. Yêu cầu này thay thế phần Chabudai của yêu cầu trước.
+
+### 26 — nguyên văn
+
+```text
+Vẫn lỗi Eto2
+
+Arg Để Mở Diashelf
+
+local args = {
+    [1] = {
+        [1] = 1,
+        [2] = 1,
+        [3] = 1
+    },
+    [2] = workspace.Server.MapGenerated.Rooms.KinkoRoom.DialShelf
+}
+game:GetService("ReplicatedStorage").Stage7EtoDialEvent:FireServer(unpack(args))
+
+1,2,3,4,... tương ứng với Chuột Bò Hổ thỏ rồng rắn ngự cừu khỉ gà chó lợn
+
+rbxassetid://71788217602282( đây là id của eto2 , tát ngien ko phải lúc nào cuzng là 1 con vật )
+
+Thêm Ghi Log Notify Vô Clipbroad
+
+Xóa Bắt Log Spy Safe
+```
+
+Hai ảnh kèm theo cho thấy Notify báo số 2 nhưng chưa đọc được con vật. Asset là ảnh số, chưa đủ xác định con vật. Bổ sung log clipboard và mã DialShelf nhập tay; cần log để tiếp tục tìm nguyên nhân Eto2, không coi là đã sửa xong.

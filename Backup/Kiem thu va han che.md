@@ -1,11 +1,17 @@
 # Kiểm thử và giới hạn
 
+## DialShelf, clipboard và xóa Safe Spy — cập nhật mới nhất
+
+- Người dùng cho `Stage7EtoDialEvent` hai đối số: bảng 3 số và `Rooms.KinkoRoom.DialShelf`, cùng thứ tự 1–12 từ Chuột đến Lợn. Thêm nhập mã thủ công và nút gửi một lần; kiểm tra từng số 1–12, đúng remote, target duy nhất, lỗi fire. Không tự gửi mã dự đoán. Chưa kiểm tra server/game.
+- `test_level7_dial_clipboard_builder.py` mô phỏng đúng 2 arg, 1 fire/click, số 10–12, dữ liệu sai, target trùng, thiếu remote, lỗi fire; xác nhận clipboard JSON có Notify, hints, asset, MeshId và attributes, xử lý thiếu/lỗi clipboard. `test_safe_current_builder.py` tiếp tục kiểm tra SafeLock sau khi xóa Spy.
+- Asset `71788217602282` chỉ xác nhận chữ số 2; không suy ra con vật. Chưa thể coi lỗi Eto2 đã được sửa, cần log mới từ đúng lượt game để xác định cách game biểu diễn con vật.
+
 ## Farm quét Search và mở mọi tana — cập nhật mới nhất
 
 - Người dùng yêu cầu quét prompt `Search` trong Room và mở mọi tana kể cả trống, sau đó yêu cầu loại Chabudai (cái bàn) vì không có Zeni. Bỏ qua bàn và mọi thứ bên trong bàn, kể cả khi có prompt Search hoặc được ghi là đã mở. Danh sách prompt được cập nhật định kỳ khoảng 0,25 giây, còn `ActionText` được đọc trực tiếp mỗi lượt lập kế hoạch. Nếu Search xuất hiện lại thì xem lại là chưa mở.
 - Sau khi đến nơi mới fire; không còn yêu cầu tana chứa Zeni. Prompt chung được xếp sau Zeni/tana/Zabuton; tránh xếp trùng prompt và không chọn đồ trong ngăn/container bao ngoài còn đóng. Chờ `ActionText` đổi, prompt tắt hoặc mất sau khi fire; retry khoảng 0,2 giây nếu vẫn Search. Không thể đảm bảo tín hiệu client nghĩa là server đã mở.
 - Test `test_farm_search_all_builder.py`: Search đa dạng trong Room, ngăn trống, ngăn mở/đóng lại, prompt mới, prompt tắt, bỏ qua prompt/Zeni/tana nằm trong Chabudai kể cả khi bàn được đánh dấu đã mở, không chọn qua ngăn đóng. `test_farm_search_fire_builder.py`: đến tâm ngăn trống rồi fire, xác nhận chỉ sau khi bắt đầu fire, retry. Các bài là mock, chưa chạy trong game.
-- Kiểm tra mã: chỉ còn một nút `Open Safe (Hint Paper)`, không còn AutoSafe UI/VIM. Safe Spy là công cụ ghi log riêng, không tự mở Safe.
+- Kiểm tra mã: chỉ còn một nút `Open Safe (Hint Paper)`, không còn AutoSafe UI/VIM. Sau yêu cầu mới, Safe Spy và hook log remote cũng đã bị xóa.
 
 ## SafeLock theo Hint Paper — cập nhật mới nhất
 
@@ -15,7 +21,7 @@
 
 ## Level 7 Zodiac và Level 8 Kid — cập nhật tiếp theo
 
-- Ảnh user cho thấy `Onsen Mirror2 ... 71788217602282`. Đã tra thumbnail công khai từ Roblox Thumbnails API và xem trực tiếp: asset là chữ số 2 trong vòng tròn. Điều này chỉ xác định số, **không xác định con vật**. Code xử lý tài nguyên nguyên ảnh đã biết và Eto cùng đường dẫn; chưa có asset mapping đủ cho mọi trường hợp. Nút log chỉ in tên/cây và thuộc tính liên quan ra console, không tự upload log.
+- Ảnh user cho thấy `Onsen Mirror2 ... 71788217602282`. Đã tra thumbnail công khai từ Roblox Thumbnails API và xem trực tiếp: asset là chữ số 2 trong vòng tròn. Điều này chỉ xác định số, **không xác định con vật**. Code xử lý tài nguyên nguyên ảnh đã biết và Eto cùng đường dẫn; chưa có asset mapping đủ cho mọi trường hợp. Nút mới copy các Notify gần nhất và cây Onsen/Mirror kèm thuộc tính liên quan vào clipboard, đồng thời in console; không tự upload log. Eto2 vẫn chưa đọc được con vật nếu thiếu thông tin tương ứng trong tree, cần người dùng gửi log.
 - Level 8 nhớ dự đoán theo từng Kid ngay sau khi model biến mất; không để một Kid khác xóa dữ liệu của Kid đã mất. Có nút xóa dự đoán cũ, reset khi map đổi/box biến mất. ESP và Auto dùng chung danh sách; cập nhật mẫu 0,1 giây khi bật tính năng, có thể bỏ lỡ Kid tồn tại ngắn hơn khoảng lấy mẫu hoặc khi tính năng tắt.
 - Mock mới `test_level7_onsen_builder.py`: asset số 2, không tự bịa tên con, Eto lồng/Value/Text, tương ứng server/client, ảnh crop, ID mâu thuẫn và client-only. `test_level8_kid_memory_builder.py`: nhiều Kid, biến mất, Kid khác còn, Kid di chuyển/trở lại, box mất, map đổi, nút reset và Auto dùng box đã lưu.
 - Mới compile/mock, chưa test Roblox; giá trị số và con hiển thị vẫn cần đối chiếu trong game. Tên con mã hóa trong texture không có tham chiếu vẫn chưa giải được.

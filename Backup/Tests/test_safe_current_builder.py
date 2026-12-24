@@ -4,6 +4,7 @@ ROOT=Path(__file__).resolve().parents[2];OUT=Path(os.environ.get('PETAPETA_TEST_
 s=(ROOT/'PetapetaDemo.lua').read_text(encoding='utf-8')
 assert s.count('Title = "Open Safe (Hint Paper)"') == 1
 assert 'Auto Open Safe (Beta)' not in s and 'AutoSafe' not in s and 'VirtualInputManager' not in s
+assert 'safeSpy' not in s and 'Safe Spy' not in s and 'hookmetamethod' not in s
 a=s.index('    do\n    (function()\n        -- User-requested SafeLock event:');b=s.index('    local Level4Teleport = ',a);code=s[a:b]
 assert 'safeInput' not in code and 'VirtualInputManager' not in code and 'MemoTextColorUpdateEvent' not in code
 pre=r'''
@@ -27,7 +28,7 @@ local Players={LocalPlayer={Character=character}}
 local ReplicatedStorage=new('Folder','ReplicatedStorage',world);local handler=new('Folder','RoomHandler',ReplicatedStorage);local remote=new('RemoteEvent','SafeLock',handler)
 local calls={};local shouldError=false
 function remote:FireServer(...) if shouldError then error('simulated send error') end;table.insert(calls,table.pack(...)) end
-local safeSpyState={label='',rawAnswer='',answerSource=''};local notes={};local function notify(t) table.insert(notes,tostring(t)) end
+local notes={};local function notify(t) table.insert(notes,tostring(t)) end
 local function refreshPaths() end;local function runCallback(f) return f end
 local buttons={};local section={AddButton=function(_,cfg) buttons[cfg.Title]=cfg.Callback end};local Main={AddSection=function() return section end}
 '''
@@ -35,7 +36,6 @@ post=r'''
 local click=buttons['Open Safe (Hint Paper)'];assert(type(click)=='function')
 click();assert(#calls==1 and calls[1].n==2 and calls[1][2]==safe)
 assert(calls[1][1][1]==7 and calls[1][1][2]==7 and calls[1][1][3]==4 and #calls[1][1]==3)
-assert(safeSpyState.label=='GGD' and safeSpyState.rawAnswer=='GGD' and safeSpyState.answerSource=='HintPaper')
 assert(#notes==0,'successful FireServer is not announced as success')
 -- Multiple same-code copies are allowed; a different Hint Paper blocks sending.
 local paper2=new('Model','HintPaper',room2);hintLabels[paper2]={Text='G G D'};mapPapers[paper2]=true
@@ -44,7 +44,6 @@ hintLabels[paper2].Text='ABC';click();assert(#calls==2 and notes[#notes]:find('k
 mapPapers[paper2]=nil
 -- Numeric positions may use 10-12 with separators.
 label.Text='10, 11, 12';click();assert(#calls==3 and calls[3][1][1]==10 and calls[3][1][2]==11 and calls[3][1][3]==12)
-assert(safeSpyState.label=='JKL' and safeSpyState.rawAnswer=='10,11,12')
 label.Text='774';click();assert(#calls==4 and calls[4][1][1]==7 and calls[4][1][2]==7 and calls[4][1][3]==4)
 -- Reject unknown kana and invalid/out-of-range or incomplete strings rather than guessing.
 for _,bad in ipairs({'ニルイ','13,2,3','AA','GGD more','0,7,4',''}) do label.Text=bad;click();assert(#calls==4,bad) end
