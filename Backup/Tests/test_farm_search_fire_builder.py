@@ -38,8 +38,8 @@ print('FARM_EMPTY_TANA_FLIGHT_THEN_FIRE_OK')
 waitpre=r'''
 local alive,farmEnabled,ropeActive,farmGeneration=true,true,false,1;local mapFolder={};local character={};local Players={LocalPlayer={Character=character}}
 local root={Position={}};local function characterRoot() return character,root end
-local prompt={Parent=true,Enabled=true,ActionText='Search'};local box={Parent=true};local tableObject={Parent=true,Name='Chabudai'}
-local job={object=prompt,prompt=prompt,category=4,searchContainer=tableObject}
+local prompt={Parent=true,Enabled=true,ActionText='Search'}
+local job={object=prompt,prompt=prompt,category=4}
 local farmApi={completeText={}};local farmVisited,farmBlocked,farmAttempts,farmDrawerScanTimes={},{},{},{}
 local clock=0;local os={clock=function() return clock end};local retries={};local stopAfter=nil
 local function farmSlideState(p) return p.ActionText:lower():match('^%s*(.-)%s*$') end
@@ -51,12 +51,12 @@ local task={wait=function() clock+=.05;if stopAfter and clock>=stopAfter then fa
 '''
 waitpost=r'''
 -- Disabled before any fire is not a confirmation.
-prompt.Enabled=false;stopAfter=.1;assert(not farmWaitForConfirmation(job,1,'search',nil,{started=false}));assert(not farmVisited[tableObject])
+prompt.Enabled=false;stopAfter=.1;assert(not farmWaitForConfirmation(job,1,'search',nil,{started=false}));assert(not farmVisited[prompt])
 -- Once a fire has started, disabled or changed ActionText confirms.
-farmEnabled=true;stopAfter=nil;assert(farmWaitForConfirmation(job,1,'search',nil,{started=true}));assert(farmVisited[prompt] and farmVisited[tableObject])
-farmVisited={};prompt.Enabled=true;prompt.ActionText='Open';assert(farmWaitForConfirmation(job,1,'search',nil,{started=true}));assert(farmVisited[tableObject])
--- Prompt disappearance after firing retains the container as opened.
-farmVisited={};prompt.Parent=nil;assert(farmWaitForConfirmation(job,1,'search',nil,{started=true}));assert(farmVisited[tableObject])
+farmEnabled=true;stopAfter=nil;assert(farmWaitForConfirmation(job,1,'search',nil,{started=true}));assert(farmVisited[prompt])
+farmVisited={};prompt.Enabled=true;prompt.ActionText='Open';assert(farmWaitForConfirmation(job,1,'search',nil,{started=true}));assert(farmVisited[prompt])
+-- Prompt disappearance after firing ends the job.
+farmVisited={};prompt.Parent=nil;assert(farmWaitForConfirmation(job,1,'search',nil,{started=true}))
 -- Keep retrying the original Search action around every 0.2 seconds.
 prompt.Parent=true;prompt.Enabled=true;prompt.ActionText='Search';farmVisited={};retries={};clock=0;farmEnabled=true
 stopAfter=.66;assert(not farmWaitForConfirmation(job,1,'search',nil,{started=true}));assert(#retries>=2 and retries[1]>=.2)

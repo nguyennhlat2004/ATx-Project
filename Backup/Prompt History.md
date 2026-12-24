@@ -294,3 +294,11 @@ Sửa Farm Zeni Liên Tục Quét Mọ Thứ Trong Room Có Action Text Là Sear
 ```
 
 Yêu cầu `Search` mọi thứ và mở mọi tana thay thế yêu cầu cũ bỏ Chabudai và bỏ tana trống.
+
+### 25 — nguyên văn
+
+```text
+Xóa chabudai đi cái bàn ấy zeni ko bao giờ trong đây
+```
+
+Farm bỏ qua Chabudai (bàn) và mọi thứ bên trong; vẫn quét các Search khác và mở tana trống. Yêu cầu này thay thế phần Chabudai của yêu cầu trước.

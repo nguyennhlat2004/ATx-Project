@@ -50,8 +50,8 @@ p2.Enabled=false;local third,p3=zeni('Zeni_3',drawer,3);now=.6;jobs=farmJobs(roo
 local fourth,p4=zeni('Zeni_3',drawer,4);farmMapZeni[fourth]=true;farmZeniDrawerOwners[fourth]={};now=.9;jobs=farmJobs(root)
 assert(farmDrawerZeni[drawer][fourth] and farmZeniDrawerOwners[fourth][1]==drawer)
 local found={};for _,j in ipairs(jobs) do found[j.object]=true end;assert(found[third] and found[fourth] and not found[second])
--- Do not pick Zeni through Chabudai before it has been opened.
-local chabudai=new('Model','Chabudai',drawer);local excluded=zeni('Zeni_3',chabudai,5);farmMapZeni[excluded]=true;farmDrawerZeni[drawer][excluded]=true
+-- Ignore Chabudai contents even if marked opened.
+local chabudai=new('Model','Chabudai',drawer);farmVisited[chabudai]='opened';local excluded=zeni('Zeni_3',chabudai,5);farmMapZeni[excluded]=true;farmDrawerZeni[drawer][excluded]=true
 now=1.2;jobs=farmJobs(root);for _,j in ipairs(jobs) do assert(j.object~=excluded) end
 assert(not farmDrawerZeni[drawer][excluded])
 -- The disabled prompt becomes eligible again rather than being permanently skipped.

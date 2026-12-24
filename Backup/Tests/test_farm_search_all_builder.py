@@ -22,7 +22,7 @@ local restore=new('ProximityPrompt','Restored',cp);restore.ActionText='Restore';
 local disabled=new('ProximityPrompt','Disabled',cp);disabled.ActionText='Search';disabled.Enabled=false;disabled.position=vec(7)
 local chabudai=new('Model','Chabudai',props);local tablePoint=new('Part','InteractPoint',chabudai)
 local tableSearch=new('ProximityPrompt','slidePrompt',tablePoint);tableSearch.ActionText='Search';tableSearch.Enabled=true;tableSearch.position=vec(8)
-local tableZeni,tz=zeni('Zeni_3',chabudai,9);trackFarmZeniNode(tableZeni,true)
+local tableZeni,tz=zeni('Zeni_3',chabudai,9);trackFarmZeniNode(tableZeni,true);farmSpawnedZeni[tableZeni]=true
 local otherRoom=new('Model','Onsen',mapFolder);local other=new('ProximityPrompt','Other',otherRoom);other.ActionText='Search';other.Enabled=true;other.position=vec(1)
 '''
 post=r'''
@@ -32,7 +32,7 @@ local jobs=farmJobs(root);local by=index(jobs)
 assert(by[es] and by[es].category==2 and by[es].object==empty,'empty tana must open')
 assert(by[general] and by[general].category==4 and by[general].object==general)
 assert(by[zs] and by[zs].category==3 and not by[cushionInside])
-assert(by[tableSearch] and by[tableSearch].category==4 and by[tableSearch].searchContainer==chabudai)
+assert(not by[tableSearch], 'Chabudai Search must be ignored')
 assert(not by[restore] and not by[disabled] and not by[other] and not by[nested] and not by[tz] and not by[hp] and not by[ip])
 -- Existing prompt changes to Search with no reparenting; picked up on next pass.
 restore.ActionText='Search';jobs=farmJobs(root);by=index(jobs);assert(by[restore])
@@ -42,11 +42,14 @@ zs.ActionText='Restore';jobs=farmJobs(root);by=index(jobs);assert(not by[zs] and
 local later=new('ProximityPrompt','Later',cp);later.ActionText='Search';later.Enabled=true;later.position=vec(11)
 now=.3;jobs=farmJobs(root);by=index(jobs);assert(by[later])
 -- Once the drawer is open, its nested Search becomes eligible.
-es.ActionText='Restore';jobs=farmJobs(root);by=index(jobs);assert(not by[es] and by[nested] and by[hp] and by[ip])
--- Opened Chabudai can yield Zeni, and does not need repeated Search.
-tableSearch.ActionText='Restore';farmVisited[chabudai]='opened';jobs=farmJobs(root);by=index(jobs);assert(by[tz] and by[tz].category==1 and not by[tableSearch])
+es.ActionText='Restore';jobs=farmJobs(root);by=index(jobs);assert(not by[es] and by[nested] and by[hp] and not by[ip])
+-- Ignore Chabudai and its contents even if the table is marked opened.
+tableSearch.ActionText='Restore';farmVisited[chabudai]='opened';jobs=farmJobs(root);by=index(jobs);assert(not by[tz] and not by[tableSearch] and not by[ip])
+tableSearch.ActionText='Search';local nestedTable=new('ProximityPrompt','NestedSearch',tablePoint);nestedTable.ActionText='Search';nestedTable.Enabled=true;nestedTable.position=vec(8)
+local tableShelf=new('Model','Shelf',chabudai);farmShelves[tableShelf]=true;local tableDrawer=new('Model','tana1',tableShelf);local tp=new('Part','InteractPoint',tableDrawer);local ts=new('ProximityPrompt','slidePrompt',tp);ts.ActionText='Search';ts.Enabled=true;ts.position=vec(8)
+now=.6;jobs=farmJobs(root);by=index(jobs);assert(not by[tableSearch] and not by[nestedTable] and not by[ts] and not by[tz] and not by[ip])
 -- Resetting ActionText to Search must re-open even an already visited empty drawer.
 es.ActionText='Search';jobs=farmJobs(root);by=index(jobs);assert(by[es] and by[es].category==2 and not by[nested] and not by[hp] and not by[ip])
-print('FARM_ROOM_ALL_SEARCH_EMPTY_TANA_AND_CHABUDAI_OK')
+print('FARM_ROOM_SEARCH_EMPTY_TANA_IGNORES_CHABUDAI_OK')
 '''
 (OUT/'test_farm_search_all.luau').write_text(pre+tracking+setup+farm+post,encoding='utf-8')

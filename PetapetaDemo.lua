@@ -3179,14 +3179,20 @@ local initialized, initError = pcall(function()
     -- the individual drawer from its live descendants rather than silently
     -- treating an incomplete cache as an empty drawer.
     local farmDrawerScanTimes = setmetatable({}, { __mode = "k" })
+    -- Chabudai is a table, not a Zeni container. Exclude the table and all
+    -- descendants from every Farm job even when their prompt says Search.
+    local function farmInsideChabudai(object)
+        local current = object
+        while current do
+            if current.Name == "Chabudai" then return true end
+            current = current.Parent
+        end
+        return false
+    end
     local function farmZeniInsideDrawer(item, drawer)
-        if not item or not item.Parent then return false end
+        if not item or not item.Parent or farmInsideChabudai(item) then return false end
         local ancestor = item.Parent
         while ancestor and ancestor ~= drawer do
-            if ancestor.Name == "Chabudai" then
-                local slide = farmSlidePrompt(ancestor)
-                if not farmVisited[ancestor] or (slide and farmSlideState(slide) == "search") then return false end
-            end
             ancestor = ancestor.Parent
         end
         return ancestor == drawer
@@ -3291,17 +3297,6 @@ local initialized, initError = pcall(function()
         local jobs = {}
         local seenZeni = {}
         local searchIndex = farmSearchIndex()
-        -- Invalidate opened status before considering Zeni if a previously
-        -- opened Chabudai has a Search prompt again.
-        for prompt, room in pairs(searchIndex) do
-            if prompt.Parent and prompt.Enabled and farmSlideState(prompt) == "search" then
-                local parent = prompt.Parent
-                while parent and parent ~= room do
-                    if parent.Name == "Chabudai" then farmVisited[parent] = nil end
-                    parent = parent.Parent
-                end
-            end
-        end
         -- Use the cached enemy roots, reading only their live Position each pass.
         local enemyPositions = {}
         for enemy in pairs(enemies) do
@@ -3309,8 +3304,9 @@ local initialized, initError = pcall(function()
             if part and part.Parent then table.insert(enemyPositions, part.Position) end
         end
         local queuedZeni, queuedPrompts = {}, {}
-        local function addJob(category, object, prompt, fromDrawer, outside, searchContainer)
+        local function addJob(category, object, prompt, fromDrawer, outside)
             if not object or not object.Parent or not prompt or not prompt.Parent or queuedPrompts[prompt] then return end
+            if farmInsideChabudai(object) or farmInsideChabudai(prompt) then return end
             if category == 1 and queuedZeni[object] then return end
             if category == 1 and farmApi.completeText[object] then
                 if farmSlideState(prompt) == farmApi.completeText[object] then return end
@@ -3335,7 +3331,6 @@ local initialized, initError = pcall(function()
                 prompt = prompt,
                 fromDrawer = fromDrawer,
                 outside = outside == true,
-                searchContainer = searchContainer,
                 distance = (position - root.Position).Magnitude,
                 enemyDistance = enemyDistance
             })
@@ -3361,7 +3356,7 @@ local initialized, initError = pcall(function()
                         inside, sawOpenable, fromDrawer = true, true, true
                         local slide = farmSlidePrompt(parent)
                         if not (farmVisited[parent] or farmBlocked[parent]) or (slide and farmSlideState(slide) == "search") then allOpen = false end
-                    elseif parent.Name == "Zabuton" or parent.Name == "Chabudai" then
+                    elseif parent.Name == "Zabuton" then
                         inside, sawOpenable = true, true
                         local slide = farmSlidePrompt(parent)
                         if not (farmVisited[parent] or farmBlocked[parent]) or (slide and farmSlideState(slide) == "search") then allOpen = false end
@@ -3435,22 +3430,20 @@ local initialized, initError = pcall(function()
         for prompt, room in pairs(searchIndex) do
             local ok, insideRoom = pcall(function() return prompt.Parent and prompt:IsDescendantOf(room) end)
             if ok and insideRoom and prompt.Enabled and farmSlideState(prompt) == "search" then
-                local parent, drawer, zabuton, searchContainer = prompt.Parent, nil, nil, nil
+                local parent, drawer, zabuton = prompt.Parent, nil, nil
                 while parent and parent ~= room do
                     if farmDrawerNode(parent) then drawer = parent end
                     if parent.Name == "Zabuton" then zabuton = parent end
-                    if parent.Name == "Chabudai" then searchContainer = parent end
                     parent = parent.Parent
                 end
                 -- Do not bypass a still-closed drawer's own slide prompt or
                 -- interact with its inner contents until that drawer opens.
                 local drawerSlide = drawer and farmSlidePrompt(drawer)
                 local cushionSlide = zabuton and farmSlidePrompt(zabuton)
-                if searchContainer then farmVisited[searchContainer] = nil end
                 if prompt ~= drawerSlide and prompt ~= cushionSlide and (not drawer or farmVisited[drawer]) and (not zabuton or farmVisited[zabuton]) then
                     farmVisited[prompt] = nil
                     farmBlocked[prompt] = nil
-                    addJob(4, prompt, prompt, drawer ~= nil, false, searchContainer)
+                    addJob(4, prompt, prompt, drawer ~= nil, false)
                 end
             end
         end
@@ -3798,12 +3791,7 @@ local initialized, initError = pcall(function()
         while alive and farmEnabled and not ropeActive and generation == farmGeneration and mapFolder == startingMap and Players.LocalPlayer.Character == character do
             local baseline = fireState and fireState.originalCoinFrames or originalCoinFrames
             local fireStarted = not fireState or fireState.started == true
-            if not object.Parent then
-                if job.category == 4 and fireStarted and job.searchContainer and job.searchContainer.Parent then
-                    farmVisited[job.searchContainer] = "opened"
-                end
-                return true
-            end -- disappeared, no longer available
+            if not object.Parent then return true end -- disappeared, no longer available
             if job.category == 1 and job.outside and fireStarted and baseline then
                 if farmCoinFramesChanged(baseline) then
                     -- Skip this object for only the next planning pass, not a
@@ -3844,7 +3832,6 @@ local initialized, initError = pcall(function()
                     if job.category == 2 then farmDrawerScanTimes[object] = nil end
                     if job.category == 4 then
                         farmVisited[object] = "opened"
-                        if job.searchContainer and job.searchContainer.Parent then farmVisited[job.searchContainer] = "opened" end
                     else
                         farmVisited[object] = farmHasZeni(object) and "opened" or "empty"
                     end
