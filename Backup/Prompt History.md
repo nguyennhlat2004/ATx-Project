@@ -1,0 +1,252 @@
+# Prompt History
+
+Lịch sử các yêu cầu của bạn trong cuộc trò chuyện PETAPETA.
+
+> **Giới hạn:** Các tin nhắn cũ hơn hiện chỉ còn dưới dạng tóm tắt, không còn đầy đủ câu chữ gốc. Phần 1 vì vậy là bản khôi phục theo ý, **không phải trích dẫn nguyên văn**. Phần 2 ghi lại nguyên văn các tin nhắn mà mình còn xem được; riêng tin nhắn có ảnh được ghi theo tên tệp. Lịch sử này có thể chưa đầy đủ nếu có tin nhắn cũ không còn trong ngữ cảnh.
+
+## 1. Các yêu cầu cũ hơn — khôi phục theo nội dung đã lưu
+
+### Dự án và cách cập nhật
+
+- Phát triển script PETAPETA với giao diện **Nexus Stella ⭐️**, subtitle `By nhat0258 | v1.0.4`.
+- Bản chính là `Petapeta.lua`; bản thử nghiệm Chapter 2 là `PetapetaDemo.lua`, không ghi đè bản chính bằng bản Demo.
+- Sửa xong thì push lên nhánh `main` của `nguyennhlat2004/ATx-Project`, dùng commit message rỗng.
+- Không gửi loadstring theo SHA. Bản chính dùng URL `https://raw.githubusercontent.com/nguyennhlat2004/ATx-Project/main/Petapeta.lua`.
+- Không tự ý xóa file theo phỏng đoán; link commit cũ là lịch sử Git, không mặc định là clone.
+
+### Giao diện, ESP và hỗ trợ chung
+
+- Đổi tab Main thành **Chapter 1**; thêm Player ESP màu tím và Night Vision trong tab Player.
+- ESP chọn nhiều mục, tên Doll chung một mục; bổ sung ESP/Collect cho `Shiruwan` và `Tyawan`.
+- Thêm Noclip, Instant Interaction, Show Hint Paper, Delete Door, Notify Petapeta và Fix Doll Head Aura.
+- Instant Interaction hoạt động trong phạm vi 100 studs, đặt `HoldDuration = 0`; các tính năng cùng sửa `HoldDuration` phải phối hợp để chỉ khôi phục giá trị gốc khi không còn tính năng nào giữ.
+- Không báo thừa khi item vắng hoặc vẫn đang đợi; lỗi kỹ thuật quan trọng vẫn phải được thông báo.
+- TP theo X/Z mục tiêu với Y = 38; Ritual Sheet Y = 42.5; Doll Room lệch -8 Y. Bay nhanh, đáp mượt và triệt vận tốc.
+- Auto Paper chưa đáng tin; cần log trước/sau khi đổi chỗ hai Doll màu khác nhau.
+
+### TV, Rope và Doll
+
+- Đọc mã TV theo từng dòng, lọc `123456` giả; không lọc `123456789`. Có thể mã thật trùng `123456` cũng bị ẩn do quy tắc này.
+- Quét cả `TelevisionN` và `TelevisionW`; thử lại các mã cũ và mới tại DialShelf khi mở Rope.
+- Không tự động nhặt Rope; giữ TP/ESP Rope và không phá cửa DialShelf.
+- Một nút TP Doll thử nhặt tất cả Doll; ESP Doll là một mục chung.
+
+### Chapter 2 và Level 7–8
+
+- Bản Demo hỗ trợ Chapter 2: Notify cặp Eto/EtoNum cho Server/Mirror Rooms; TP Mop, Painting Hint Paper, DialShelf và Toilet; ESP/Notify `ClientEnemy` gồm cả Stage6. Không tự động Zodiac.
+- Level 7 Onsen: thử đối chiếu Image asset với `EtoNum.No1–3`; không khẳng định mapping nếu thiếu dữ liệu.
+- Level 8: thêm ESP hộp và dự đoán hộp gần Kid; dự đoán theo khoảng cách không đảm bảo đúng.
+- Muốn tự chọn hộp chứa Kid ở Level 8; cần thêm cấu trúc `Kids`, `Tsuzura.Box`, `BoxUnit` và prompt/remote khi người chơi chọn hộp.
+- Hỏi cách qua Level 8–9 và về Level 13; yêu cầu tìm video người chơi/speedrunner Level 8, đặc biệt phần xếp bàn và mở hộp Ofuda. Yêu cầu phân biệt điều đã xác minh với điều chưa xác minh.
+- Level 6: Skip Puzzle And Run TP tới Stage2 ở Y +8.
+
+### Farm Zeni — các yêu cầu đã nêu qua nhiều lần sửa
+
+- Ưu tiên thứ tự: Zeni ngoài → Shelf `tana1/2/3` có Zeni → Zabuton; không tương tác Chabudai.
+- Ưu tiên mục tiêu xa Enemy gần nhất trong cùng nhóm.
+- Ghi nhớ tủ/gối đã mở; bỏ qua `tana` không có Zeni; bay giữa các ngăn và tắt/khôi phục collision của phần tủ khi cần.
+- Dùng trạng thái `Search`/`Restore` để nhận biết tủ hoặc gối đóng/mở; tối ưu thời gian chờ.
+- Không tự xuống/lên tầng khi map đang regenerate; không đoán vị trí tầng.
+- Các mốc né Enemy đã được thay đổi qua nhiều lần: có yêu cầu 15 studs/Y +75, rồi yêu cầu kiểm tra 60 studs và neo vị trí cũ/Y +125. Yêu cầu mới nhất về hướng né nằm ở phần nguyên văn bên dưới và còn cần làm rõ điểm quay lại/độ cao.
+- Với Zeni ngoài, không lưu bỏ qua vĩnh viễn khi model còn tồn tại. Có thảo luận việc model đổi visible rồi khoảng 3 giây sau mới xóa, nhưng lúc đó người dùng nói mới là ý tưởng, chưa yêu cầu triển khai.
+
+### Safe
+
+- Từng thử Auto Open Safe bằng remote; người dùng xác nhận gửi `MemoTextColorUpdateEvent` không xoay vòng, phải bấm UI. Từng yêu cầu xóa tính năng này rồi sau đó yêu cầu thêm lại dưới dạng Beta.
+- Có 12 chữ trên vòng sau update; không mặc định mapping A–L với 1–12 là đã được xác minh.
+- Dùng UI để xoay; arg dùng để đối chiếu/xác nhận, không dùng remote để giả vờ xoay vòng.
+
+## 2. Các tin nhắn còn xem được — nguyên văn
+
+### 1
+
+````text
+Dcm chap 2 khó vl
+````
+
+### 2
+
+````text
+Fix lại kể cả khi ko có gì nhặt, pẻa gần vẫn bay lên, với cả Check Zeni Và User Cách Dưới 60 Stud Và Hiuwx Nguyên Vị Trí Nhưng +125Y, Đốk Với Ko Có Zrni Check Pos Cũ Đã Lưu Tại Thoeif Điểm Y +125 Nếu Xa Trên 60 Mới Xuống, Chứ Check Player Thù Vòng Lặp Lên Xuống
+
+
+
+
+
+Với cả hiện tại mình vẫn chưa thấy tính năng này work
+
+
+
+Đây là path gui để xoay circle của safe
+
+game:GetService("Players").LocalPlayer.PlayerGui.GameUI.SafeLockUI.Circle1.Left
+
+game:GetService("Players").LocalPlayer.PlayerGui.GameUI.SafeLockUI.Circle1.Right
+
+
+
+Chiều Là Nếu Nhấn Right Thì Từ A Sang B Tức Từ Arg Xác Nhận Là [1] = 1, thành [1] = 2, và tương tự với vòng 2,3 thêm tính năng Auto Open Safe ( Beta )
+````
+
+### 3
+
+````text
+Với cả khu bay đến Zeni tủ và gối Và zeni Ngoài Ko Đợi ,Chỉ Check Action Text Để Check Trạng Thái Nhằm Tăng tối đa Vận Tốc Lưu Ý Là Bay đến rồi Mới fire Promt
+````
+
+### 4
+
+````text
+Bạn check thứ tự đúng chưa bằng cách tự làm cho script cái spy và chủ bắt arg safe để xem đúng ko thel bảng abc 123
+````
+
+### 5
+
+````text
+local args = {
+
+```
+[1] = {
+
+    [1] = 1, -- giả sử arg này bắt được, tức 1=A
+
+    [2] = 4, --= D
+
+    [3] = 2 -- =B
+
+}
+```
+
+}
+
+
+
+game:GetService("ReplicatedStorage").MemoTextColorUpdateEvent:FireServer(unpack(args))
+
+
+
+Đối với các executor ko hỗ trợ đủ unc để hook thì đoán mò
+````
+
+### 6
+
+````text
+Lưu ý dùng UI để tự động nhập, Còn arg Chỉ Là Để Xác Nhận đáp Án
+````
+
+### 7
+
+````text
+Nói thật tên model ai của bạn
+````
+
+### 8
+
+````text
+Lỗi code
+````
+
+### 9
+
+````text
+Tự mà tìm bug
+````
+
+### 10 — tin nhắn có ảnh
+
+Người dùng gửi ảnh console Roblox/Delta: `uploads/Screenshot_20261221_124859_Roblox.png`.
+
+### 11
+
+````text
+Lỗi biên dịch ??, excutor delta unc 100% đàng hoàng
+````
+
+### 12
+
+````text
+Bay nhanh ko đợi nhueng phải xác định đã nhặt hay chưa qua văn của action text và promt có bị disnable ko rồi mới tiếp tục bay chứ mày bị ngáo à, Với Cả Ko nên Bay Y +100 Và Bay Lùi Về XZ Theo Chiều Model Enemy di chuyển Tức Là Check Stud/s nó di chuyển theo hướng đông tây nam bắc nào mà di chuyển xa ra tức di chuyển theo hướng của nó + 30Z Hoặc X , Chờ Nó Đi qua Điểm Đó Rồi Quay lại Cả Deni Và Pos Cũ Của User
+````
+
+### 13
+
+````text
+Lưu tất cả promt tôi đã gửi cho bạn vào file Prompt History
+````
+
+
+## 3. Các yêu cầu tiếp theo
+
+> Một số yêu cầu trung gian về Zeni chỉ còn ở dạng tóm tắt: người dùng yêu cầu xác nhận CFrame của model Zeni ngoài thay vì chỉ đợi prompt; sau đó báo đã thấy CFrame đổi nhưng Farm còn đứng 2–3 giây. Không phải trích dẫn nguyên văn.
+
+### 14 — nguyên văn
+
+```text
+workspace.Server.SpawnedItems.Zeni_3.Meshes/coin
+
+Check cái này có thay đổi cframe ko, thay cho model, lưu ý có nhiều cái Meshes/coins Với Cả Nếu Protm Đã Fire Nhưng Actiontext Chyaw Đổi Thì Firre Lại Cụec Nhanh Chỉ Đợi 0,2s
+```
+
+### 15 — nguyên văn
+
+```text
+Má trứic tao gửi mày path cái zoodiac thwus 2maf sao vẫn chưa làm ?, sal chưa làm lv8?, Giải Thích Cách Mày Hiện Pass Zoodiac
+```
+
+### 16 — nguyên văn
+
+```text
+Update script đi
+```
+
+### 17 — nguyên văn nội dung yêu cầu cũ được gửi lại
+
+```text
+Promt cũ đây
+
+workspace.Server.MapGenerated.Rooms.Onsen.Mirrors.Mirror1.EtoNum.EtoNum.ImageLabel
+
+Cái Thứ 2 Level 7 đây
+
+Level 8 độ khó cao
+
+Phải đi tìm cái 2 cái bát 3 mảnh byaf , mỏe cyaer, giải câu đó rồi còn phải cớ quan gì đó nữa mới mẻo đuoejc cái hộp ở giữa
+
+workspace.Server.MapGenerated.Rooms.TsuzuraRoom.Tsuzura.Box
+
+Thêm Tính Năng Tụe độgn Chọn Hộp Có Kid Và Dự Đoán Hộp Có Kid ( esp)
+
+workspace.Server.MapGenerated.Rooms.TsuzuraRoom.Kids
+
+Tức tìm tất cả hộp gần kid nhất
+
+Với thêm esp cái hộp rải rác trong phòng( các hộp đó có thể mở ra cái bát )
+
+workspace.Server.MapGenerated.Rooms.TsuzuraRoom.BoxUnit
+workspace.Server.MapGenerated.Rooms.TsuzuraRoomB.Tsuzura
+workspace.Server.MapGenerated.Rooms.TsuzuraRoomA.Tsuzura
+
+Có Nhiều Room, RoomA,BCD,..
+
+Bỏ vào tab chapter 2
+```
+
+### 18 — nguyên văn
+
+```text
+Auto Oppen safe Nó Nhấn ko Đúng Cách Hay sao Mà Có Thấy Thay đổi Đâu, thử Mọi cách Nhấm Trùe VIM Ra
+```
+
+### 19 — nguyên văn
+
+```text
+Sửa lỗi code
+```
+
+### 20 — nguyên văn
+
+```text
+Tự tìm lỗi mà fix
+
+Sau Khi Làm Xong Luôn Luôn Đăng Mọi Thông Tin Về Project Và Hustory Prompt Và Logic Của User Lên Github, Bỏ Trong Folder tên Backup
+```

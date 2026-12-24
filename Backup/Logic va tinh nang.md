@@ -1,0 +1,48 @@
+# Logic người dùng và trạng thái PETAPETA
+
+## Quy tắc dự án
+
+- Roblox PETAPETA; UI/Notify `Nexus Stella ⭐️`; subtitle `By nhat0258 | v1.0.4`.
+- `Petapeta.lua`: bản chính. `PetapetaDemo.lua`: bản thử nghiệm Chapter 2. Không ghi đè bản chính bằng Demo.
+- Push repo `nguyennhlat2004/ATx-Project` nhánh `main`, commit message rỗng; loadstring dùng `main`, không dùng SHA. Không tự xóa file/historic commits theo phỏng đoán.
+- Sau mỗi thay đổi, cập nhật `Backup/` với yêu cầu, lịch sử có thể khôi phục, logic, kiểm thử và hạn chế. Repo công khai; không đăng bí mật.
+- Không báo thừa khi item vắng/chờ; lỗi kỹ thuật quan trọng cần báo. Không đổ lỗi Delta/executor nếu chưa có bằng chứng.
+
+## Safe Level 2–3
+
+- Ba vòng có 12 ký tự. Người dùng mô tả Right tăng một nấc, Left giảm; giả định A=1…L=12 chưa xác minh toàn diện.
+- Chỉ dùng UI `PlayerGui.GameUI.SafeLockUI.Circle1/2/3.Left/Right` để xoay. `MemoTextColorUpdateEvent`/arg chỉ để theo dõi hoặc xác nhận, không dùng để giả xoay.
+- Bản GitHub gần nhất mặc định chữ hiện tại `AAA` (cần kiểm tra/chỉnh theo thực tế), tự đọc đáp án `Cp2SafeCode.MemoFolder` hoặc Hint Paper; tính đường ngắn nhất. Có nút Preview plan, Test, Auto và log; người dùng phải kiểm tra từng vòng và xác nhận bằng tay. Không có ô nhập đáp án thủ công trong bản này.
+- Không dùng VIM theo yêu cầu mới: thử các signal connection, firesignal và primitive chuột nếu có. Sau mỗi cách quan sát vòng; phản hồi giao diện không chứng minh đúng chữ hay Safe mở. Nút Test có thể làm vòng xoay, cần nhập lại chữ thực tế sau đó. Không biết các phương pháp có hoạt động trong Roblox hay không nếu chưa thử.
+- Logic quan sát gồm Frame/nhãn/nút hình và chữ của phần hiển thị, Visibility, Rotation, Position, Text, Image, vùng ảnh, màu/độ trong; bỏ subtree Left/Right để tránh tính hiệu ứng nút. UI khác cấu trúc hoặc animation có thể gây âm/dương tính giả.
+- Safe Spy chỉ theo dõi các remote liên quan và ghi log có giới hạn. Delta được người dùng xác nhận UNC 100%; không suy đoán lỗi do thiếu UNC.
+
+## Farm Zeni — Demo
+
+- Thứ tự Zeni ngoài → Shelf tana1/2/3 có Zeni → Zabuton; không Chabudai, không tự đổi tầng. Trong cùng nhóm ưu tiên mục tiêu xa Enemy; ghi nhớ tủ/gối đã mở, bỏ qua tana trống, bay vào giữa và khôi phục collision Shelf.
+- Không tự chuyển job nếu chưa có tín hiệu xác nhận. Zeni trực tiếp `SpawnedItems`: chụp CFrame tất cả BasePart có tên `Meshes/coin`/`Meshes/coins` hoặc coin(s) dưới `Meshes` ngay trước fire đầu; chờ một coin đổi CFrame hoặc model biến mất. Không coi prompt disable là đủ, không blacklist model mãi mãi. CFrame đổi là tín hiệu client, không chứng minh server cộng tiền.
+- Fire sau khi đến; nếu prompt bật và ActionText chưa đổi thì retry khoảng 0,2 giây. Fire deferred và tối đa 16 lời gọi đồng thời cùng prompt để hạn chế task kẹt; giữ HoldDuration dùng chung đến khi các lời gọi kết thúc.
+- Né Enemy ≤60 studs kể cả khi không có job, theo hướng X/Z lệch **30 studs**, chờ rồi quay lại; không bay Y +100. Bản cập nhật bên ngoài từng đặt nhầm khoảng né 120, đã đưa về 30 theo yêu cầu đã biết. Tiếp tục chờ đến khi mối đe dọa rời phạm vi an toàn; cơ chế chính xác “đi qua” chưa được user xác nhận rõ.
+
+## Level 7–8 — Demo
+
+- Level 7 Notify đọc Eto/EtoNum ở Server và Mirror Rooms. Onsen: `Server.MapGenerated.Rooms.Onsen.Mirrors.Mirror1.EtoNum.EtoNum.ImageLabel` và các Mirror số khác. Mapping ảnh chưa có bảng đáng tin: hiển thị ID/rect nếu không rõ; số có `?` là ứng viên, không đảm bảo pass; không tự nhập Zodiac.
+- Level 8 ESP hộp phân tán và hộp gần Kid nhất trong `TsuzuraRoom`, kể cả RoomA/B/...; khoảng cách chỉ là dự đoán. Auto Beta chọn hộp dự đoán có đúng một ProximityPrompt khả dụng thuộc hộp/Tsuzura, dừng khi Farm/Rope hoạt động, thử tối đa 3 lần mỗi prompt trong cùng đợt dự đoán; không tự đoán remote. Cần kiểm tra game thực tế. Không tự giải toàn bộ bát/mảnh/cơ quan Level 8.
+- Cấu trúc đã cung cấp: `TsuzuraRoom.Kids`, `TsuzuraRoom.Tsuzura.Box`, `TsuzuraRoom.BoxUnit`, `TsuzuraRoomA.Tsuzura`, `TsuzuraRoomB.Tsuzura`.
+
+## Level 9 có trong bản GitHub được cập nhật bên ngoài
+
+- ESP/TP: `StepLadder`, `Zataku`, `Oke`, `Key_UnderFloor`, `Rope2`, `Shovel`, `Key_Shelf`, `Toolbox`.
+- Auto Break Door gửi `PlayerStage9GimmickEvent` với `JailCellHit` và đối tượng `JailCell.Gaol.GaolDoor` mỗi 0,2 giây khi bật; có thể báo chờ khi thiếu đối tượng. Đây là mô tả code đang có, không chứng minh đã hoạt động trên server và không khẳng định đó là yêu cầu nguyên văn người dùng.
+- Một số toggle bao gồm Level 8 Auto, Level 9 và Auto Safe được đưa vào config trong bản cập nhật ngoài. Các hành vi đó chưa kiểm thử game thực.
+
+## Tính năng chung
+
+- UI: `Chapter 1`, `Chapter 2`, Player ESP tím, Night Vision; ESP multi. Instant Interaction 100 studs; HoldDuration owner phối hợp giữa Aura/Farm/Instant.
+- Auto Open Rope đọc TV N/W, lọc `123456`, đợi 2 giây/TV, thử mã cũ/mới, xác nhận cửa; không auto nhặt Rope, không phá cửa DialShelf. Có thể lọc nhầm mã thật `123456`.
+- TP Doll thử tất cả Doll; ESP một nhóm Doll. Key trước Ofuda Box trong Collect Aura. Level 6 TP Stage2 Y+8. TP item X/Z Y38, Ritual Sheet Y42.5, Doll Room lệch Y−8; bay nhanh, đáp mượt, triệt vận tốc.
+- TP Mop/Painting Hint Paper/DialShelf/Toilet, ESP/Notify ClientEnemy Stage6. Không auto Zodiac. Auto Paper chưa đáng tin, cần log trước/sau đổi vị trí hai Doll màu khác nhau.
+
+## Các điểm chưa thể xác nhận
+
+Không có Roblox trong môi trường kiểm thử. Compile và mock không chứng minh executor, tương tác UI, tốc độ Farm, mapping ảnh Onsen hay server trong game thực hoạt động. Không nhận token hay mật khẩu vào repo. Xem Prompt History để biết điều nào là yêu cầu gốc và điều nào là khôi phục theo tóm tắt.

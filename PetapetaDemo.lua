@@ -412,6 +412,8 @@ local initialized, initError = pcall(function()
     local espAllowed = {}
     for _, name in ipairs(espValues) do espAllowed[name] = true end
 
+    local enemyApi = {}
+    do
     local function enemyPartValid(enemy, part)
         if not enemy or not part then return false end
         local ok, valid = pcall(function()
@@ -495,6 +497,13 @@ local initialized, initError = pcall(function()
             end
         end
         return false
+    end
+
+    enemyApi.getEnemyPart = getEnemyPart
+    enemyApi.updateEnemyMotion = updateEnemyMotion
+    enemyApi.getEnemyPosition = getEnemyPosition
+    enemyApi.getEnemyVelocity = getEnemyVelocity
+    enemyApi.enemyNear = enemyNear
     end
 
     local syncEspTargets
@@ -822,7 +831,7 @@ local initialized, initError = pcall(function()
         table.clear(enemies)
         for enemy in pairs(currentEnemies) do
             enemies[enemy] = true
-            updateEnemyMotion(enemy, now)
+            enemyApi.updateEnemyMotion(enemy, now)
         end
         if notifyEnemy and appeared then notify("Petapeta đã xuất hiện!", 8) end
         lastEnemies = currentEnemies
@@ -1799,6 +1808,7 @@ local initialized, initError = pcall(function()
     end
 
     do
+    (function()
     -- Safe input is deliberately GUI-driven. The outgoing remote observed by
     -- Safe Spy is never used to set or rotate a dial.
     local SafeInputSection = Main:AddSection("Auto Open Safe · Beta")
@@ -1997,13 +2007,23 @@ local initialized, initError = pcall(function()
         local values = {}
         local objects = { circle }
         for _, item in ipairs(circle:GetDescendants()) do table.insert(objects, item) end
+        local left = circle:FindFirstChild("Left") or circle:FindFirstChild("Left", true)
+        local right = circle:FindFirstChild("Right") or circle:FindFirstChild("Right", true)
         for i, object in ipairs(objects) do
-            if object:IsA("GuiObject") and not object:IsA("GuiButton") then
+            local node, isControl = object, false
+            while node and node ~= circle do
+                if node == left or node == right then isControl = true break end
+                node = node.Parent
+            end
+            if object:IsA("GuiObject") and not isControl then
                 local ok, value = pcall(function()
-                    local entry = tostring(i) .. ":" .. tostring(object.Rotation) .. ":" .. tostring(object.Position)
-                    if object:IsA("TextLabel") or object:IsA("TextBox") then entry ..= ":" .. object.Text end
-                    if object:IsA("ImageLabel") then
+                    local entry = tostring(i) .. ":" .. tostring(object.Visible) .. ":" .. tostring(object.Rotation) .. ":" .. tostring(object.Position)
+                    if object:IsA("TextLabel") or object:IsA("TextBox") or object:IsA("TextButton") then
+                        entry ..= ":" .. object.Text .. ":" .. tostring(object.TextColor3) .. ":" .. tostring(object.TextTransparency)
+                    end
+                    if object:IsA("ImageLabel") or object:IsA("ImageButton") then
                         entry ..= ":" .. object.Image .. ":" .. tostring(object.ImageRectOffset) .. ":" .. tostring(object.ImageRectSize)
+                            .. ":" .. tostring(object.ImageColor3) .. ":" .. tostring(object.ImageTransparency)
                     end
                     return entry
                 end)
@@ -2086,21 +2106,6 @@ local initialized, initError = pcall(function()
                 mouse1press()
                 task.wait(0.06)
                 mouse1release()
-            end })
-        end
-        -- Retain the local build's executor fallback, but it is only accepted
-        -- after the same visual-state check as every other method.
-        local okService, virtualInput = pcall(function() return game:GetService("VirtualInputManager") end)
-        local okMethod, sendMouse
-        if okService and virtualInput then okMethod, sendMouse = pcall(function() return virtualInput.SendMouseButtonEvent end) end
-        if okMethod and type(sendMouse) == "function" then
-            table.insert(methods, { name = "VirtualInputManager:SendMouseButtonEvent", call = function()
-                local p, z = button.AbsolutePosition, button.AbsoluteSize
-                if z.X <= 0 or z.Y <= 0 then error("Nút chưa có kích thước.") end
-                local x, y = p.X + z.X / 2, p.Y + z.Y / 2
-                virtualInput:SendMouseButtonEvent(x, y, 0, true, game, 0)
-                task.wait(0.06)
-                virtualInput:SendMouseButtonEvent(x, y, 0, false, game, 0)
             end })
         end
         return methods
@@ -2250,10 +2255,10 @@ local initialized, initError = pcall(function()
         local character = player and player.Character
         local root = character and character:FindFirstChild("HumanoidRootPart")
         if not root or not root.Parent then return true end
-        if enemyNear(root.Position, 60) then return true end
+        if enemyApi.enemyNear(root.Position, 60) then return true end
         local safe = nearest(mapSafes, root)
         local safeCFrame = safe and findPosition(safe)
-        return safeCFrame ~= nil and enemyNear(safeCFrame.Position, 60)
+        return safeCFrame ~= nil and enemyApi.enemyNear(safeCFrame.Position, 60)
     end
 
     local function safeInputRunPlan(lock, plan, rotations, auto, token, planInfo)
@@ -2467,6 +2472,7 @@ local initialized, initError = pcall(function()
         end
     end)
 
+    end)()
     end
 
     local Level4Teleport = Main:AddSection("Teleport · Level 4")
@@ -3526,8 +3532,9 @@ local initialized, initError = pcall(function()
         completeText = setmetatable({}, { __mode = "k" })
     }
     do
+    (function()
     local FARM_ENEMY_RADIUS = 60
-    local FARM_EVADE_DISTANCE = 120
+    local FARM_EVADE_DISTANCE = 30
     local function farmPromptIn(object, named)
         if not object then return nil end
         if named then
@@ -3654,7 +3661,7 @@ local initialized, initError = pcall(function()
         -- Use the cached enemy roots, reading only their live Position each pass.
         local enemyPositions = {}
         for enemy in pairs(enemies) do
-            local part = getEnemyPart(enemy)
+            local part = enemyApi.getEnemyPart(enemy)
             if part and part.Parent then table.insert(enemyPositions, part.Position) end
         end
         local queuedZeni = {}
@@ -3817,13 +3824,13 @@ local initialized, initError = pcall(function()
     end
 
     local function farmEnemyNear(position)
-        return enemyNear(position, FARM_ENEMY_RADIUS)
+        return enemyApi.enemyNear(position, FARM_ENEMY_RADIUS)
     end
 
     local function farmNearestThreat(anchor, targetPosition)
         local bestEnemy, bestReference, bestDistance
         for enemy in pairs(enemies) do
-            local position = getEnemyPosition(enemy)
+            local position = enemyApi.getEnemyPosition(enemy)
             if position then
                 local distance = (position - anchor).Magnitude
                 local reference = anchor
@@ -3843,12 +3850,12 @@ local initialized, initError = pcall(function()
     end
 
     local function farmEvadeAxis(enemy, reference)
-        local velocity = getEnemyVelocity(enemy)
+        local velocity = enemyApi.getEnemyVelocity(enemy)
         local xSpeed = velocity and velocity.X or 0
         local zSpeed = velocity and velocity.Z or 0
         if math.max(math.abs(xSpeed), math.abs(zSpeed)) < 0.5 then
             -- If studs/second cannot be sampled yet, use a one-time away-from-threat fallback.
-            local position = getEnemyPosition(enemy)
+            local position = enemyApi.getEnemyPosition(enemy)
             if position then
                 xSpeed = reference.X - position.X
                 zSpeed = reference.Z - position.Z
@@ -3898,7 +3905,7 @@ local initialized, initError = pcall(function()
             farmEvadeCharacter = character
             farmEvadeEnemy = enemy
             farmEvadeDirection = farmEvadeAxis(enemy, reference or root.Position)
-            -- Move 120 studs along the measured horizontal X/Z travel axis; keep original Y.
+            -- Move 30 studs along the measured horizontal X/Z travel axis; keep original Y.
             farmEvadePoint = farmEvadeAnchor + farmEvadeDirection * FARM_EVADE_DISTANCE
         end
 
@@ -3910,7 +3917,7 @@ local initialized, initError = pcall(function()
 
         local function selectedEnemyPassed()
             if not selectedEnemy or not selectedEnemy.Parent then return true end
-            local position = getEnemyPosition(selectedEnemy)
+            local position = enemyApi.getEnemyPosition(selectedEnemy)
             if not position then return true end
             local progress = (position - anchor):Dot(direction)
             return progress >= FARM_EVADE_DISTANCE
@@ -3929,7 +3936,7 @@ local initialized, initError = pcall(function()
             refreshPaths()
             local targetNow = target()
             local stillThreatened = farmEnemyNear(anchor) or (targetNow and farmEnemyNear(targetNow))
-            local position = selectedEnemy and getEnemyPosition(selectedEnemy) or nil
+            local position = selectedEnemy and enemyApi.getEnemyPosition(selectedEnemy) or nil
             local safelyPast = selectedEnemyPassed()
             if position and not stillThreatened then
                 local clearOfAnchor = (position - anchor).Magnitude > FARM_ENEMY_RADIUS
@@ -4187,7 +4194,7 @@ local initialized, initError = pcall(function()
         local pending = { job = job, initialAction = initialAction, fireState = fireState }
         farmApi.pending = pending
         local confirmed = farmWaitForConfirmation(job, generation, initialAction, nil, fireState)
-        if farmApi.pending == pending then farmApi.pending = nil end
+        if confirmed and farmApi.pending == pending then farmApi.pending = nil end
         return confirmed
     end
 
@@ -4197,15 +4204,18 @@ local initialized, initError = pcall(function()
     farmApi.waitForConfirmation = farmWaitForConfirmation
     farmApi.openContainer = farmOpenContainer
     farmApi.slideState = farmSlideState
+    end)()
     end
 
+    local saveConfig
+    ;(function()
     local configPath = "PetapetaDemo_Config.json"
     local configIds = { "EspTargets", "EspPlayers", "Level8BoxesEsp", "Level8KidGuessEsp", "Level8AutoKidBox", "Level9ESP", "AutoBreakDoorLevel9", "NightVision", "InstantInteraction", "Noclip", "TPWalk", "TPWalkSpeed", "CollectTargets", "CollectAuraEnabled", "FixDollHead", "DeleteDoor", "NotifyPetapeta", "AutoSafe" }
     local configAvailable = type(isfile) == "function" and type(readfile) == "function" and type(writefile) == "function"
     local configReady = false
     local configDirty = false
     local saveSerial = 0
-    local function saveConfig()
+    saveConfig = function()
         if not configAvailable or not configDirty then return end
         local values = {}
         for _, id in ipairs(configIds) do
@@ -4335,6 +4345,9 @@ local initialized, initError = pcall(function()
         notify("Executor không hỗ trợ lưu config cục bộ; cài đặt chỉ giữ trong phiên này.", 10)
     end
 
+    end)()
+
+    local logoGui = (function()
     local oldLogo = CoreGui:FindFirstChild("NexusLogoGui")
     if oldLogo then
         oldLogo:Destroy()
@@ -4387,6 +4400,9 @@ local initialized, initError = pcall(function()
     logo.MouseButton1Click:Connect(runCallback(function()
         Window:Minimize()
     end))
+
+    return logoGui
+    end)()
 
     if env then
         env.PetapetaCleanup = function()
@@ -4511,9 +4527,9 @@ local initialized, initError = pcall(function()
                     if farmApi.pending then
                         worked = true
                         local pending = farmApi.pending
-                        local ok, err = pcall(farmApi.waitForConfirmation, pending.job, generation, pending.initialAction, pending.originalCoinFrames, pending.fireState)
-                        if farmApi.pending == pending then farmApi.pending = nil end
-                        if not ok then error(err) end
+                        local ok, confirmed = pcall(farmApi.waitForConfirmation, pending.job, generation, pending.initialAction, pending.originalCoinFrames, pending.fireState)
+                        if ok and confirmed and farmApi.pending == pending then farmApi.pending = nil end
+                        if not ok then error(confirmed) end
                         return
                     end
                     if not farmApi.safety(nil, generation) then return end
@@ -4541,9 +4557,9 @@ local initialized, initError = pcall(function()
                         if fired then
                             local pending = { job = job, initialAction = initialAction, originalCoinFrames = originalCoinFrames, fireState = fireState }
                             farmApi.pending = pending
-                            local ok, err = pcall(farmApi.waitForConfirmation, job, generation, initialAction, originalCoinFrames, fireState)
-                            if farmApi.pending == pending then farmApi.pending = nil end
-                            if not ok then error(err) end
+                            local ok, confirmed = pcall(farmApi.waitForConfirmation, job, generation, initialAction, originalCoinFrames, fireState)
+                            if ok and confirmed and farmApi.pending == pending then farmApi.pending = nil end
+                            if not ok then error(confirmed) end
                         end
                     else
                         farmApi.openContainer(job, generation)
