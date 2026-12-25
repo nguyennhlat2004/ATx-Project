@@ -59,6 +59,7 @@ local ok,msg=pcall(chunk)
 assert(ok,tostring(msg))
 for _,n in ipairs(notices) do assert(not tostring(n):find('Không thể khởi tạo'), tostring(n)) end
 assert(buttons['Open Safe (Hint Paper)'] and Fluent.Options.Level9ESP)
+assert(buttons['Doll: lưu trạng thái trước khi đổi'] and buttons['Doll: sao chép log sau khi đổi'])
 assert(not ids.SafeInputCurrent and not buttons['Auto Open Safe (Beta)'] and not Fluent.Options.AutoSafe)
 print('FULL_DEMO_INIT_WITH_FLUENT_MOCK_OK')
 '''

@@ -3,6 +3,7 @@ from pathlib import Path
 ROOT=Path(__file__).resolve().parents[2];OUT=Path(os.environ.get('PETAPETA_TEST_OUTPUT','/tmp/petapeta-mock-tests'));OUT.mkdir(parents=True,exist_ok=True)
 s=(ROOT/'PetapetaDemo.lua').read_text(encoding='utf-8')
 assert s.count('Title = "Open Safe (Hint Paper)"') == 1
+assert 'Main:AddSection("Open Safe")' not in s
 assert 'Auto Open Safe (Beta)' not in s and 'AutoSafe' not in s and 'VirtualInputManager' not in s
 assert 'safeSpy' not in s and 'Safe Spy' not in s and 'hookmetamethod' not in s
 a=s.index('    do\n    (function()\n        -- User-requested SafeLock event:');b=s.index('    local Level4Teleport = ',a);code=s[a:b]
@@ -30,16 +31,19 @@ local calls={};local shouldError=false
 function remote:FireServer(...) if shouldError then error('simulated send error') end;table.insert(calls,table.pack(...)) end
 local notes={};local function notify(t) table.insert(notes,tostring(t)) end
 local function refreshPaths() end;local function runCallback(f) return f end
-local buttons={};local section={AddButton=function(_,cfg) buttons[cfg.Title]=cfg.Callback end};local Main={AddSection=function() return section end}
+local function teleportSafeKey() end;local function teleportOfuda() end;local function teleportSafe() end;local function teleportHint() end;local function showHintPaper() end
+local buttons,sections={},{};local Main={}
+function Main:AddSection(title) local section={};sections[title]=section;function section:AddButton(cfg) self[cfg.Title]=cfg.Callback;buttons[cfg.Title]=cfg.Callback end;return section end
 '''
 post=r'''
-local click=buttons['Open Safe (Hint Paper)'];assert(type(click)=='function')
+assert(sections['Teleport · Level 2'] and sections['Teleport · Level 3'] and not sections['Open Safe'])
+local click=sections['Teleport · Level 2']['Open Safe (Hint Paper)'];local click3=sections['Teleport · Level 3']['Open Safe (Hint Paper)'];assert(type(click)=='function' and type(click3)=='function')
 click();assert(#calls==1 and calls[1].n==2 and calls[1][2]==safe)
 assert(calls[1][1][1]==7 and calls[1][1][2]==7 and calls[1][1][3]==4 and #calls[1][1]==3)
 assert(#notes==0,'successful FireServer is not announced as success')
 -- Multiple same-code copies are allowed; a different Hint Paper blocks sending.
 local paper2=new('Model','HintPaper',room2);hintLabels[paper2]={Text='G G D'};mapPapers[paper2]=true
-click();assert(#calls==2 and calls[2][2]==safe)
+click3();assert(#calls==2 and calls[2][2]==safe)
 hintLabels[paper2].Text='ABC';click();assert(#calls==2 and notes[#notes]:find('khác nhau',1,true))
 mapPapers[paper2]=nil
 -- Numeric positions may use 10-12 with separators.

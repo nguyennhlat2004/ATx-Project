@@ -1,5 +1,11 @@
 # Kiểm thử và giới hạn
 
+## Safe trong TP và chẩn đoán Doll — cập nhật mới nhất
+
+- SafeLock đã chuyển vào cả TP Level 2/3, bỏ section riêng; mock nhấn hai nút kiểm tra vẫn gửi `{7,7,4}` và Safe đúng hai arg, không phá logic cũ. Vẫn không xác nhận server mở chỉ từ FireServer.
+- Doll Level 4: user đưa mô tả cơ chế giả định, chưa có tên remote, arg, trạng thái UI và hint đã được xác minh. Do đó chưa làm Auto Move và không coi thứ tự ví dụ là đáp án cố định. Đã thêm nút snapshot trước/sau để tìm cách sắp xếp; không hook remote, không đổi Doll, không đưa log tự động ra ngoài.
+- `test_doll_snapshots_builder.py` mô phỏng thay đổi CFrame, Position, attributes trước/sau, clipboard, fallback console, nhánh Safe/Chat bị loại, không gọi prompt/remote. Chưa thử Roblox; snapshot có thể không cho biết RemoteEvent hoặc UI ẩn.
+
 ## DialShelf, clipboard và xóa Safe Spy — cập nhật mới nhất
 
 - Người dùng cho `Stage7EtoDialEvent` hai đối số: bảng 3 số và `Rooms.KinkoRoom.DialShelf`, cùng thứ tự 1–12 từ Chuột đến Lợn. Thêm nhập mã thủ công và nút gửi một lần; kiểm tra từng số 1–12, đúng remote, target duy nhất, lỗi fire. Không tự gửi mã dự đoán. Chưa kiểm tra server/game.

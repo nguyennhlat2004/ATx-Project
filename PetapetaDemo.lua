@@ -1642,20 +1642,10 @@ local initialized, initError = pcall(function()
     Level1Teleport:AddButton({ Title = "Teleport To Key", Callback = runCallback(teleportSpawnedKey, "Level 1") })
     Level1Teleport:AddButton({ Title = "Teleport To Ofuda Box", Callback = runCallback(teleportOfuda) })
 
-    for _, level in ipairs({ 2, 3 }) do
-        local section = Main:AddSection("Teleport · Level " .. level)
-        section:AddButton({ Title = "Teleport To Key (Safe)", Callback = runCallback(teleportSafeKey, "Level 2–3") })
-        section:AddButton({ Title = "Teleport To Ofuda Box", Callback = runCallback(teleportOfuda) })
-        section:AddButton({ Title = "Teleport To Safe", Callback = runCallback(teleportSafe, "Level 2–3") })
-        section:AddButton({ Title = "Teleport To Hint Paper", Callback = runCallback(teleportHint, "Level 2–3") })
-        section:AddButton({ Title = "Show Hint Paper", Callback = runCallback(showHintPaper) })
-    end
-
     do
     (function()
         -- User-requested SafeLock event: one button press sends one request.
         -- Hint Paper is authoritative; do not spin the GUI or send the memo event.
-        local section = Main:AddSection("Open Safe")
         local function parseHint(text)
             if type(text) ~= "string" then return nil end
             local plain = text:gsub("<[^>]->", "")
@@ -1716,7 +1706,14 @@ local initialized, initError = pcall(function()
             if count == 1 then return first end
             return nil
         end
-        section:AddButton({
+        for _, level in ipairs({ 2, 3 }) do
+            local section = Main:AddSection("Teleport · Level " .. level)
+            section:AddButton({ Title = "Teleport To Key (Safe)", Callback = runCallback(teleportSafeKey, "Level 2–3") })
+            section:AddButton({ Title = "Teleport To Ofuda Box", Callback = runCallback(teleportOfuda) })
+            section:AddButton({ Title = "Teleport To Safe", Callback = runCallback(teleportSafe, "Level 2–3") })
+            section:AddButton({ Title = "Teleport To Hint Paper", Callback = runCallback(teleportHint, "Level 2–3") })
+            section:AddButton({ Title = "Show Hint Paper", Callback = runCallback(showHintPaper) })
+            section:AddButton({
             Title = "Open Safe (Hint Paper)",
             Description = "Đọc Hint Paper và gửi SafeLock một lần; không xoay UI.",
             Callback = runCallback(function()
@@ -1736,7 +1733,8 @@ local initialized, initError = pcall(function()
                 if not ok then notify("Gửi SafeLock lỗi: " .. tostring(err), 8) end
                 -- A successful FireServer call is not proof the server opened it.
             end)
-        })
+            })
+        end
     end)()
     end
 
@@ -1782,6 +1780,102 @@ local initialized, initError = pcall(function()
             notify("Đã thử mở chế độ xếp Doll; tự xếp theo bảng trong phòng.")
         end)
     })
+
+    do
+    (function()
+        -- Diagnostic only: the game-specific Doll board and swap operation are
+        -- not known yet. Capture before/after states without firing remotes.
+        local beforeSnapshot
+        local function excluded(object)
+            local current = object
+            while current do
+                local name = tostring(current.Name or ""):lower()
+                if name:find("safe", 1, true) or name:find("chat", 1, true) then return true end
+                current = current.Parent
+            end
+            return false
+        end
+        local function snapshot()
+            refreshPaths()
+            local result = { board = {}, gui = {}, boardFound = false, guiFound = false }
+            local roots, seen = {}, {}
+            for paper in pairs(dollRoomPapers) do
+                local root = paper.Parent
+                if root and root.Name == "DollHouseGimic" and not seen[root] then seen[root] = true table.insert(roots, root) end
+            end
+            for prompt in pairs(dollMovePrompts) do
+                local point = prompt.Parent
+                local root = point and point.Parent
+                if root and root.Name == "DollHouseGimic" and not seen[root] then seen[root] = true table.insert(roots, root) end
+            end
+            local function appendTree(root, target, max)
+                local nodes = { root }
+                for _, object in ipairs(root:GetDescendants()) do table.insert(nodes, object) end
+                for _, object in ipairs(nodes) do
+                    if #target >= max then return true end
+                    if not excluded(object) then
+                        local row = { name = tostring(object.Name), class = tostring(object.ClassName) }
+                        pcall(function() row.path = object:GetFullName() end)
+                        for _, property in ipairs({ "Text", "Image", "Texture", "TextureID", "MeshId", "Value", "Visible", "Enabled", "Active", "Position", "Size", "Rotation", "CFrame", "ImageRectOffset", "ImageRectSize", "ActionText", "ObjectText" }) do
+                            pcall(function()
+                                local value = object[property]
+                                if value ~= nil then row[property] = tostring(value):sub(1, 300) end
+                            end)
+                        end
+                        pcall(function()
+                            local attrs = object:GetAttributes()
+                            local values, count = {}, 0
+                            for key, value in pairs(attrs) do
+                                count += 1
+                                if count > 24 then break end
+                                values[tostring(key)] = tostring(value):sub(1, 200)
+                            end
+                            if next(values) then row.attributes = values end
+                        end)
+                        table.insert(target, row)
+                    end
+                end
+                return false
+            end
+            for _, root in ipairs(roots) do
+                result.boardFound = true
+                if appendTree(root, result.board, 1000) then result.boardTruncated = true break end
+            end
+            local playerGui = Players.LocalPlayer and Players.LocalPlayer:FindFirstChild("PlayerGui")
+            local gameUI = playerGui and playerGui:FindFirstChild("GameUI")
+            if gameUI then
+                result.guiFound = true
+                result.guiTruncated = appendTree(gameUI, result.gui, 1200)
+            end
+            return result
+        end
+        Level4Teleport:AddButton({
+            Title = "Doll: lưu trạng thái trước khi đổi",
+            Description = "Tự mở bảng xếp Doll trước; lưu cây bàn và GameUI, không nhấn hoặc đổi Doll.",
+            Callback = runCallback(function()
+                beforeSnapshot = snapshot()
+                notify("Đã lưu trạng thái Doll. Tự đổi chỗ 2 Doll, rồi bấm sao chép log.", 8)
+            end)
+        })
+        Level4Teleport:AddButton({
+            Title = "Doll: sao chép log sau khi đổi",
+            Description = "So sánh dữ liệu trước/sau; in console và sao chép clipboard, không tự gửi đi.",
+            Callback = runCallback(function()
+                local report = { version = 1, note = "Snapshot only; no remote interception or automatic moves", before = beforeSnapshot, after = snapshot() }
+                local ok, text = pcall(function() return HttpService:JSONEncode(report) end)
+                if not ok then notify("Không thể tạo log Doll: " .. tostring(text), 8) return end
+                print("[Nexus Doll Diagnostic] " .. text)
+                local copy = type(setclipboard) == "function" and setclipboard or (type(toclipboard) == "function" and toclipboard or nil)
+                local copied = copy and pcall(copy, text)
+                if copied then
+                    notify(beforeSnapshot and "Đã sao chép log Doll trước/sau vào clipboard." or "Đã sao chép log Doll sau; hãy lưu trạng thái trước để so sánh.", 8)
+                else
+                    notify("Không sao chép được log Doll; log đã in ra console.", 8)
+                end
+            end)
+        })
+    end)()
+    end
 
     local Level5Teleport = Main:AddSection("Teleport · Level 5")
     local function getTVCodes()

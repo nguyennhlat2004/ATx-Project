@@ -330,3 +330,53 @@ Xóa Bắt Log Spy Safe
 ```
 
 Hai ảnh kèm theo cho thấy Notify báo số 2 nhưng chưa đọc được con vật. Asset là ảnh số, chưa đủ xác định con vật. Bổ sung log clipboard và mã DialShelf nhập tay; cần log để tiếp tục tìm nguyên nhân Eto2, không coi là đã sửa xong.
+
+### 27 — nguyên văn
+
+```text
+Sửa Cái Auto Opeen Safe Ở Trong Phần TP Lv 2 và 3 luôn , xóa phần Open Safe Trong Tab
+
+Dựa trên cơ chế gameplay và cấu trúc puzzle của PETAPETA Level 4 (Hotel - Doll's Room) trên Roblox, phần sắp xếp 5 con búp bê (Blue, Red, Yellow, White, Black) lên bàn theo vòng tròn thường hoạt động theo cơ chế tương tác vật thể chuẩn của Roblox Studio như sau:
+
+1. Cơ chế tương tác phía Client (Người chơi nhấn vào búp bê)
+
+Khi bạn tiến lại gần chiếc bàn trong Doll's Room (sau khi đã nhặt đủ 4 búp bê màu + ghép đầu cho con búp bê đen):
+
+ * Tương tác đặt búp bê lên bàn: Dùng ProximityPrompt (nhấn giữ/bấm phím E hoặc chạm trên điện thoại) gắn vào chiếc bàn/các vị trí (slot) trên bàn để đặt từng con búp bê từ túi đồ (Inventory/Tool) lên bàn.
+
+ * Tương tác xoay/đổi vị trí búp bê (Sắp xếp đúng thứ tự): Khi cả 5 con đã nằm trên bàn, người chơi bấm trực tiếp vào từng con búp bê để chọn (Select) và bấm vào con thứ hai để hoán đổi vị trí (Swap), hoặc bấm vào một điểm/búp bê để xoay vòng theo chiều kim đồng hồ.
+
+   * Trên hệ thống Roblox, thao tác click trực tiếp vào 3D Model này thường được bắt bằng ClickDetector (MouseClick event) gắn bên trong từng Model búp bê, hoặc dùng UserInputService + Raycast (bắn tia từ chuột/màn hình chạm tới BasePart của búp bê) rồi gửi tín hiệu về Server.
+
+2. Cách Server nhận tín hiệu & Xác nhận (RemoteEvent / Arguments)
+
+Vì toàn bộ logic giải đố (check đúng thứ tự -> mở khóa lấy ảnh Root of Grudges & lá bùa Ofuda) phải đồng bộ cho cả phòng (Multiplayer) và chống hack, Server sẽ xử lý qua luồng sau:
+
+ * Gửi tín hiệu qua RemoteEvent (hoặc ClickDetector.MouseClick trên Server):
+
+   * Nếu game dùng ClickDetector: Server trực tiếp lắng nghe sự kiện DollModel.ClickDetector.MouseClick:Connect(function(player) ... end). Lúc này Server tự biết player nào vừa bấm và bấm vào DollModel nào mà không cần Client gửi thêm tham số (arg).
+
+   * Nếu game dùng RemoteEvent (khi người chơi click qua LocalScript): Client sẽ gọi RemoteEvent:FireServer(arg1, arg2) với các đối số (arguments) thường là:
+
+     * Tên / ID hoặc Instance của con búp bê (ví dụ: "Blue", "Red", DollModel, hoặc số thứ tự slot 1 đến 5).
+
+     * Hành động (Action) (ví dụ: "Select", "Swap", hoặc "Place").
+
+ * Cách Server lưu trạng thái và kiểm tra (Validation):
+
+   * Trên Server có một mảng (table) lưu vị trí 5 ô trên bàn theo chiều kim đồng hồ, ví dụ:
+
+     local CurrentSlots = { [1] = "Red", [2] = "Blue", [3] = "Black", [4] = "Yellow", [5] = "White" }
+
+   * Khi nhận được cú click thứ nhất của player, Server lưu tạm SelectedSlot[player] = slotIndex (có thể kèm hiệu ứng Highlight trên Client).
+
+   * Khi nhận cú click thứ hai vào targetSlot, Server kiểm tra xem player có đang đứng gần bàn không (check khoảng cách Magnitude để chống exploit từ xa), sau đó tráo đổi giá trị trong mảng (CurrentSlots[slot1], CurrentSlots[slot2] = CurrentSlots[slot2], CurrentSlots[slot1]) và cập nhật lại CFrame (tọa độ) của 2 model búp bê trên bàn.
+
+   * Ngay sau mỗi lần đổi chỗ, Server chạy hàm kiểm tra xem thứ tự mảng hiện tại có khớp với tờ giấy gợi ý treo gần cửa hay không (mặc định là: Blue → Red → Yellow → White → Black theo chiều kim đồng hồ). Nếu khớp, Server khóa tương tác bàn và kích hoạt sự kiện hoàn thành puzzle.
+
+(Lưu ý: Nếu bạn đang viết script tự động hóa/tool hỗ trợ cho màn này và cần soi chính xác tên RemoteEvent, ClickDetector hay cấu trúc Workspace của map đó, bạn có thể dùng các công cụ kiểm tra như Dex Explorer hoặc Remote Spy để xem trực tiếp tham số FireServer khi bấm vào con búp bê nhé!)
+
+Với cả làm Auto Move Doll Ở Lv4 User Tự Mở Bảng Cho Việc Của script Chủ Là sắp Sếp khi Nhấn Nút Nếu Có Log Thì In Ra Coppy Clipbroad
+```
+
+Mô tả là giả thuyết tổng quát, chưa có dữ liệu đổi Doll thực tế. Safe đã chuyển vị trí, Doll mới có snapshot; cần log trước/sau/remote trước khi implement Auto Move.

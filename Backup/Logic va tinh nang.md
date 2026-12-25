@@ -11,7 +11,7 @@
 ## Safe Level 2–3 — cơ chế mới nhất
 
 - Người dùng yêu cầu xóa toàn bộ Auto Open Safe cũ: không còn UI xoay vòng, AutoSafe toggle, plan hay click log cũ. Theo yêu cầu mới, đã xóa Safe Spy và hook ghi remote.
-- Nút `Open Safe (Hint Paper)` đọc các HintPaper dưới map. Mã `A`–`L` chuyển 1–12; người dùng đã xác nhận Hint `GGD` tương ứng `{7,7,4}`. Ngoài ra chấp nhận ba số 1–12 có phân cách hoặc ba chữ số 1–9.
+- Nút `Open Safe (Hint Paper)` nằm trong cả `Teleport · Level 2` và `Teleport · Level 3`, không còn section `Open Safe` riêng. Hai nút dùng cùng cơ chế đọc các HintPaper dưới map. Mã `A`–`L` chuyển 1–12; người dùng đã xác nhận Hint `GGD` tương ứng `{7,7,4}`. Ngoài ra chấp nhận ba số 1–12 có phân cách hoặc ba chữ số 1–9.
 - Mỗi lần nhấn gửi đúng một `ReplicatedStorage.RoomHandler.SafeLock:FireServer({v1,v2,v3}, safe)`, với Safe thuộc `Server.MapGenerated.Rooms.Room.Props.Safe`; nếu nhiều Safe phù hợp thì chọn Safe gần player nhất. Không yêu cầu mở UI, không gửi MemoTextColorUpdateEvent, không dùng VIM.
 - Nếu không đọc được Hint Paper (bao gồm Katakana chưa có mapping được xác nhận), có nhiều Hint Paper cho kết quả khác nhau, không xác định được Safe hoặc thiếu RemoteEvent, không gửi và báo lý do. Không tự đoán ánh xạ Katakana.
 - `FireServer` không lỗi chỉ chứng minh client đã gọi, **không chứng minh Safe đã mở trên server**. Người dùng kiểm tra trong game. Không còn Safe Spy; không suy đoán lỗi do Delta/executor.
@@ -23,6 +23,12 @@
 - Không tự chuyển job nếu chưa có tín hiệu xác nhận. Zeni trực tiếp `SpawnedItems`: chụp CFrame tất cả BasePart có tên `Meshes/coin`/`Meshes/coins` hoặc coin(s) dưới `Meshes` ngay trước fire đầu; chờ một coin đổi CFrame hoặc model biến mất. Không coi prompt disable là đủ, không blacklist model mãi mãi. CFrame đổi là tín hiệu client, không chứng minh server cộng tiền.
 - Fire sau khi đến; chờ prompt đổi khỏi `Search`, tắt hoặc biến mất sau khi bắt đầu fire trước khi chuyển job. Nếu prompt bật và ActionText chưa đổi thì retry khoảng 0,2 giây. `Search` xuất hiện lại được coi là chưa mở, kể cả từng mở trước đó. Fire deferred và tối đa 16 lời gọi đồng thời cùng prompt để hạn chế task kẹt; giữ HoldDuration dùng chung đến khi các lời gọi kết thúc.
 - Né Enemy ≤60 studs kể cả khi không có job, theo hướng X/Z lệch **30 studs**, chờ rồi quay lại; không bay Y +100. Bản cập nhật bên ngoài từng đặt nhầm khoảng né 120, đã đưa về 30 theo yêu cầu đã biết. Tiếp tục chờ đến khi mối đe dọa rời phạm vi an toàn; cơ chế chính xác “đi qua” chưa được user xác nhận rõ.
+
+## Doll Level 4 — yêu cầu Auto Move mới
+
+- Người dùng tự mở bảng, muốn bấm nút tự xếp 5 búp bê. Mô tả đưa ra các cơ chế *có thể* dùng (click/GUI, ClickDetector, RemoteEvent, hoán đổi/rotate, ví dụ thứ tự); đây chưa phải log chứng minh game thực dùng cơ chế hay thứ tự đó. Chưa tự động đổi Doll, không đoán remote hoặc click.
+- Trong `Teleport · Level 4`, nút `Doll: lưu trạng thái trước khi đổi` chụp cây `DollHouseGimic` và `PlayerGui.GameUI` khi người dùng đã mở bảng. Người dùng tự đổi 2 Doll, rồi nhấn `Doll: sao chép log sau khi đổi`; log JSON chứa snapshot trước/sau, in console và copy clipboard nếu có. Không hook/capture remote, loại các nhánh tên Safe và Chat; log GameUI vẫn có thể chứa thông tin người chơi, nên người dùng kiểm tra trước khi chia sẻ. Không upload tự động.
+- Cần log snapshot và, nếu chưa xác định được tín hiệu, log RemoteEvent chính xác hoặc cây UI/ảnh trước sau cùng thứ tự gợi ý thật. Sau khi có bằng chứng mới implement sắp xếp và xác nhận từng bước.
 
 ## Level 7–8 — Demo
 
