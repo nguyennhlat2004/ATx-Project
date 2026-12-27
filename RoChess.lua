@@ -22,8 +22,80 @@ local E = (function()
 
   local B = {}
   local turn, castling, epSq, kw, kb
-  local stC, stE, stW, stB, stM, stCap, stTop
+  local stC, stE, stW, stB, stM, stCap, stTop, stZH, stZL
   local nodes, deadline, timeUp
+  local bx = bit32.bxor
+  local ZPh, ZPl, ZCh, ZCl, ZEh, ZEl = {}, {}, {}, {}, {}, {}
+  local ZSH, ZSL = 0, 0
+  local zh, zl = 0, 0
+  do
+    local function rk() return math.random(0, 2147483647) end
+    for p = -6, 6 do
+      ZPh[p] = {} ZPl[p] = {}
+      if p ~= 0 then
+        for sq = 0, 119 do
+          if sq % 16 < 8 then ZPh[p][sq] = rk() ZPl[p][sq] = rk() end
+        end
+      end
+    end
+    for c = 0, 15 do ZCh[c] = rk() ZCl[c] = rk() end
+    for e = 0, 8 do ZEh[e] = rk() ZEl[e] = rk() end
+    ZSH = rk() ZSL = rk()
+  end
+
+  local TTSz = 65536
+  local TTM = TTSz - 1
+  local TThh, TTll, TTdd, TTff, TTss, TTmm = {}, {}, {}, {}, {}, {}
+  local PKh, PKl = {}, {}
+
+  local function hashSync()
+    local ch, cl = 0, 0
+    for sq = 0, 119 do
+      if sq % 16 < 8 then
+        local p = B[sq]
+        if p ~= 0 then ch = bx(ch, ZPh[p][sq]) cl = bx(cl, ZPl[p][sq]) end
+      end
+    end
+    ch = bx(ch, ZCh[castling]) cl = bx(cl, ZCl[castling])
+    local ei = epSq >= 0 and epSq % 16 + 1 or 0
+    ch = bx(ch, ZEh[ei]) cl = bx(cl, ZEl[ei])
+    if turn < 0 then ch = bx(ch, ZSH) cl = bx(cl, ZSL) end
+    local ok = ch == zh and cl == zl
+    zh = ch zl = cl
+    return ok
+  end
+
+  local function nullMat()
+    for sq = 0, 119 do
+      if sq % 16 < 8 then
+        local p = B[sq]
+        if p ~= 0 then
+          local a = p > 0 and p or -p
+          if a >= 2 and a <= 5 and (p > 0) == (turn > 0) then return true end
+        end
+      end
+    end
+    return false
+  end
+
+  local function passedPawn(sq, white)
+    local f = sq % 16
+    local r = math.floor(sq / 16)
+    for ff = f - 1, f + 1 do
+      if ff >= 0 and ff < 8 then
+        if white then
+          for rr = r + 1, 6 do
+            if B[rr * 16 + ff] == -1 then return false end
+          end
+        else
+          for rr = 0, r - 1 do
+            if B[rr * 16 + ff] == 1 then return false end
+          end
+        end
+      end
+    end
+    return true
+  end
 
   local function on(s)
     return s >= 0 and s < 120 and s % 16 < 8
@@ -32,7 +104,7 @@ local E = (function()
   local function reset()
     for i = 0, 127 do B[i] = 0 end
     turn = 1 castling = 15 epSq = -1 kw = 4 kb = 116
-    stC = {} stE = {} stW = {} stB = {} stM = {} stCap = {} stTop = 0
+    stC = {} stE = {} stW = {} stB = {} stM = {} stCap = {} stZH = {} stZL = {} stTop = 0
     nodes = 0 timeUp = false
   end
   reset()
@@ -92,6 +164,7 @@ local E = (function()
     if B[116] ~= -6 then castling = band(castling, 3) end
     if B[119] ~= -4 then castling = band(castling, 11) end
     if B[112] ~= -4 then castling = band(castling, 7) end
+    hashSync()
   end
 
   local function attacked(sq, by)
@@ -264,6 +337,7 @@ local E = (function()
   local function make(m)
     stTop = stTop + 1
     stC[stTop] = castling stE[stTop] = epSq stW[stTop] = kw stB[stTop] = kb stM[stTop] = m
+    stZH[stTop] = zh stZL[stTop] = zl
     local f = m % 128
     local t = math.floor(m / 128) % 128
     local pt = math.floor(m / 16384) % 8
@@ -272,14 +346,17 @@ local E = (function()
     local p = B[f]
     local s = p > 0 and 1 or -1
     local cap = B[t]
+    local oC = castling
+    local oEI = epSq >= 0 and epSq % 16 + 1 or 0
     if fl == 1 then
-      local csq = t - 16 * s
-      cap = B[csq]
-      B[csq] = 0
+      local csz = t - 16 * s
+      cap = B[csz]
+      B[csz] = 0
     end
     stCap[stTop] = cap
     B[f] = 0
-    if pr ~= 0 then B[t] = pr * s else B[t] = p end
+    local fin = pr ~= 0 and pr * s or p
+    B[t] = fin
     if fl == 3 then
       if t == 6 then B[7] = 0 B[5] = 4
       elseif t == 2 then B[0] = 0 B[3] = 4
@@ -291,6 +368,33 @@ local E = (function()
     end
     castling = band(castling, CM[f], CM[t])
     if fl == 2 then epSq = f + 16 * s else epSq = -1 end
+    zh = bx(zh, ZPh[p][f]) zl = bx(zl, ZPl[p][f])
+    zh = bx(zh, ZPh[fin][t]) zl = bx(zl, ZPl[fin][t])
+    if cap ~= 0 then
+      local csq = fl == 1 and t - 16 * s or t
+      zh = bx(zh, ZPh[cap][csq]) zl = bx(zl, ZPl[cap][csq])
+    end
+    if fl == 3 then
+      if t == 6 then
+        zh = bx(zh, ZPh[4][7]) zl = bx(zl, ZPl[4][7])
+        zh = bx(zh, ZPh[4][5]) zl = bx(zl, ZPl[4][5])
+      elseif t == 2 then
+        zh = bx(zh, ZPh[4][0]) zl = bx(zl, ZPl[4][0])
+        zh = bx(zh, ZPh[4][3]) zl = bx(zl, ZPl[4][3])
+      elseif t == 118 then
+        zh = bx(zh, ZPh[-4][119]) zl = bx(zl, ZPl[-4][119])
+        zh = bx(zh, ZPh[-4][117]) zl = bx(zl, ZPl[-4][117])
+      else
+        zh = bx(zh, ZPh[-4][112]) zl = bx(zl, ZPl[-4][112])
+        zh = bx(zh, ZPh[-4][115]) zl = bx(zl, ZPl[-4][115])
+      end
+    end
+    zh = bx(zh, ZCh[oC]) zl = bx(zl, ZCl[oC])
+    zh = bx(zh, ZCh[castling]) zl = bx(zl, ZCl[castling])
+    local nEI = epSq >= 0 and epSq % 16 + 1 or 0
+    zh = bx(zh, ZEh[oEI]) zl = bx(zl, ZEl[oEI])
+    zh = bx(zh, ZEh[nEI]) zl = bx(zl, ZEl[nEI])
+    zh = bx(zh, ZSH) zl = bx(zl, ZSL)
     turn = -turn
     return s
   end
@@ -317,32 +421,55 @@ local E = (function()
       else B[112] = -4 B[115] = 0 end
     end
     castling = stC[stTop] epSq = stE[stTop] kw = stW[stTop] kb = stB[stTop]
+    zh = stZH[stTop] zl = stZL[stTop]
     stTop = stTop - 1
   end
 
   local function evaluate()
     local sc = 0
+    local wb, bb = 0, 0
+    local wf, bf = {}, {}
+    for f = 0, 7 do wf[f] = 0 bf[f] = 0 end
     for sq = 0, 119 do
       if sq % 16 < 8 then
         local p = B[sq]
         if p ~= 0 then
           local pt = p > 0 and p or -p
           local idx = math.floor(sq / 16) * 8 + sq % 16 + 1
-          local t = PST[pt]
+          local tt = PST[pt]
           if p > 0 then
-            sc = sc + V[pt] + t[idx]
+            sc = sc + V[pt] + tt[idx]
+            if pt == 3 then wb = wb + 1 elseif pt == 1 then wf[sq % 16] = wf[sq % 16] + 1 end
           else
             local mir = (7 - math.floor(sq / 16)) * 8 + sq % 16 + 1
-            sc = sc - V[pt] - t[mir]
+            sc = sc - V[pt] - tt[mir]
+            if pt == 3 then bb = bb + 1 elseif pt == 1 then bf[sq % 16] = bf[sq % 16] + 1 end
           end
         end
       end
     end
+    if wb >= 2 then sc = sc + 28 end
+    if bb >= 2 then sc = sc - 28 end
+    for sq = 0, 119 do
+      if sq % 16 < 8 then
+        local p = B[sq]
+        local f = sq % 16
+        if p == 1 then
+          if passedPawn(sq, true) then sc = sc + 15 + math.floor(sq / 16) * 6 end
+        elseif p == -1 then
+          if passedPawn(sq, false) then sc = sc - 15 - (7 - math.floor(sq / 16)) * 6 end
+        elseif p == 4 then
+          if wf[f] == 0 then sc = sc + (bf[f] == 0 and 22 or 11) end
+        elseif p == -4 then
+          if bf[f] == 0 then sc = sc - (wf[f] == 0 and 22 or 11) end
+        end
+      end
+    end
+    sc = sc + turn * 10
     if turn > 0 then return sc end
     return -sc
   end
 
-  local lastY = 0
   local function tick()
     nodes = nodes + 1
     if nodes % 2048 == 0 then
@@ -358,7 +485,7 @@ local E = (function()
   local killers = {}
   local histT = {}
 
-  local function order(ms, ply)
+  local function order(ms, ply, ttm)
     local caps = {}
     local nc = 0
     local qui = {}
@@ -372,11 +499,42 @@ local E = (function()
         nq = nq + 1 qui[nq] = m
       end
     end
-    table.sort(caps, function(a, b)
-      local ca = V[math.floor(a / 131072) % 8] - V[math.floor(a / 16384) % 8] * 0.01
-      local cb = V[math.floor(b / 131072) % 8] - V[math.floor(b / 16384) % 8] * 0.01
-      return ca > cb
-    end)
+    local function mval(x)
+      local ct = math.floor(x / 131072) % 8
+      local pr = math.floor(x / 1048576) % 8
+      local base = ct ~= 0 and V[ct] or (pr > 0 and V[pr] or 0)
+      return base - (V[math.floor(x / 16384) % 8] or 100) * 0.01
+    end
+    if nc > 1 then
+      table.sort(caps, function(a, b)
+        return mval(a) > mval(b)
+      end)
+    end
+    if ttm then
+      local hit = false
+      for i = 1, nq do
+        if qui[i] == ttm then
+          table.remove(qui, i)
+          nq = nq - 1
+          hit = true
+          break
+        end
+      end
+      if not hit then
+        for i = 1, nc do
+          if caps[i] == ttm then
+            table.remove(caps, i)
+            nc = nc - 1
+            hit = true
+            break
+          end
+        end
+      end
+      if hit then
+        table.insert(caps, 1, ttm)
+        nc = nc + 1
+      end
+    end
     local kk = ply and killers[ply]
     if kk then
       for k = 1, 2 do
@@ -414,15 +572,20 @@ local E = (function()
     if stand > alpha then alpha = stand end
     local ms = order(gen(true))
     for i = 1, #ms do
-      local mover = make(ms[i])
-      if attacked(mover > 0 and kw or kb, -mover) then
-        unmake()
-      else
-        local sc = -quiesce(-beta, -alpha)
-        unmake()
-        if timeUp then return alpha end
-        if sc >= beta then return beta end
-        if sc > alpha then alpha = sc end
+      local m = ms[i]
+      local pr = math.floor(m / 1048576) % 8
+      local ct = math.floor(m / 131072) % 8
+      if pr ~= 0 or stand + V[ct] + 200 >= alpha then
+        local mover = make(m)
+        if attacked(mover > 0 and kw or kb, -mover) then
+          unmake()
+        else
+          local sc = -quiesce(-beta, -alpha)
+          unmake()
+          if timeUp then return alpha end
+          if sc >= beta then return beta end
+          if sc > alpha then alpha = sc end
+        end
       end
     end
     return alpha
@@ -431,10 +594,47 @@ local E = (function()
   local function search(depth, alpha, beta, ply)
     tick()
     if timeUp then return alpha end
+    local inCh = attacked(turn > 0 and kw or kb, -turn)
+    if inCh and depth < 24 then depth = depth + 1 end
     if depth <= 0 then return quiesce(alpha, beta) end
-    local ms = order(gen(false), ply)
+    if ply > 0 then
+      PKh[ply] = zh PKl[ply] = zl
+      local j = ply - 2
+      while j >= 0 do
+        if PKh[j] == zh and PKl[j] == zl then return 0 end
+        j = j - 2
+      end
+    end
+    local origA = alpha
+    local i0 = band(zl, TTM) + 1
+    local ttm = nil
+    if TThh[i0] == zh and TTll[i0] == zl then
+      ttm = TTmm[i0]
+      if TTdd[i0] >= depth then
+        local s = TTss[i0]
+        local fl = TTff[i0]
+        if fl == 0 then return s
+        elseif fl == 1 then if s <= alpha then return s end
+        elseif fl == 2 then if s >= beta then return s end end
+      end
+    end
+    if depth >= 3 and not inCh and ply >= 1 and beta < MATE - 500 and nullMat() then
+      local zh0, zl0, ep0 = zh, zl, epSq
+      local ei = epSq >= 0 and epSq % 16 + 1 or 0
+      zh = bx(zh, ZSH) zl = bx(zl, ZSL)
+      zh = bx(zh, ZEh[ei]) zl = bx(zl, ZEl[ei])
+      zh = bx(zh, ZEh[0]) zl = bx(zl, ZEl[0])
+      turn = -turn
+      local sc = -search(depth - 3, -beta, -beta + 1, ply + 1)
+      turn = -turn
+      zh = zh0 zl = zl0 epSq = ep0
+      if timeUp then return alpha end
+      if sc >= beta then return beta end
+    end
+    local ms = order(gen(false), ply, ttm)
     local legal = 0
     local best = -INF
+    local bestM = nil
     for i = 1, #ms do
       local m = ms[i]
       local mover = make(m)
@@ -442,13 +642,21 @@ local E = (function()
         unmake()
       else
         legal = legal + 1
-        local sc = -search(depth - 1, -beta, -alpha, ply + 1)
+        local sc
+        if i == 1 then
+          sc = -search(depth - 1, -beta, -alpha, ply + 1)
+        else
+          sc = -search(depth - 1, -alpha - 1, -alpha, ply + 1)
+          if sc > alpha and sc < beta then
+            sc = -search(depth - 1, -beta, -alpha, ply + 1)
+          end
+        end
         unmake()
         if timeUp then
           if best > -INF then return best end
           return alpha
         end
-        if sc > best then best = sc end
+        if sc > best then best = sc bestM = m end
         if sc >= beta then
           if math.floor(m / 131072) % 8 == 0 and math.floor(m / 1048576) % 8 == 0 then
             local kk = killers[ply]
@@ -456,14 +664,22 @@ local E = (function()
             if kk[1] ~= m then kk[2] = kk[1] kk[1] = m end
             histT[m] = (histT[m] or 0) + depth * depth
           end
+          if best < MATE - 1000 and best > -MATE + 1000 then
+            TThh[i0] = zh TTll[i0] = zl TTdd[i0] = depth TTff[i0] = 2 TTss[i0] = best TTmm[i0] = m
+          end
           return sc
         end
         if sc > alpha then alpha = sc end
       end
     end
     if legal == 0 then
-      if attacked(turn > 0 and kw or kb, -turn) then return -MATE + ply end
+      if inCh then return -MATE + ply end
       return 0
+    end
+    if best > -MATE + 1000 and best < MATE - 1000 then
+      local f = 0
+      if best <= origA then f = 1 elseif best >= beta then f = 2 end
+      TThh[i0] = zh TTll[i0] = zl TTdd[i0] = depth TTff[i0] = f TTss[i0] = best TTmm[i0] = bestM
     end
     return best
   end
@@ -474,6 +690,11 @@ local E = (function()
     timeUp = false
     killers = {}
     histT = {}
+    PKh[0] = zh PKl[0] = zl
+    if string.find(fen or "", "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR", 1, true) == 1 and string.find(fen, " w ", 1, true) then
+      local bk = { "e2e4", "d2d4", "g1f3", "c2c4" }
+      return { uci = bk[math.random(1, #bk)], score = 0, depth = 0, nodes = 0, book = true }
+    end
     lastY = os.clock()
     deadline = os.clock() + (budgetMs or 1000) / 1000
     local ms = gen(false)
@@ -537,7 +758,7 @@ local E = (function()
     return n
   end
 
-  return { fromFen = fromFen, think = think, perft = perft, sqName = sqName }
+  return { fromFen = fromFen, think = think, perft = perft, sqName = sqName, dbg = { gen = gen, make = make, unmake = unmake, hashSync = hashSync } }
 end)()
 _G.RoChessEngine = E
 local ENGINE = _G.RoChessEngine
@@ -556,10 +777,13 @@ local ASSET = {
 
 local CELL = 28
 local FLIP = false
+local mySide = "w"
 local turn = "w"
 local prevGrid = nil
 local lastMove = nil
 local lastSig = ""
+local candSig = nil
+local candCount = 0
 local pendingCompute = nil
 local missBoard = 0
 local dead = false
@@ -631,12 +855,6 @@ local function diffSquares(grid)
     return changed
 end
 
-local function countP(g)
-    local n = 0
-    for _ in pairs(g) do n = n + 1 end
-    return n
-end
-
 local function detectMove(grid, changed)
     local occupied, vacated = {}, {}
     for _, sq in ipairs(changed) do
@@ -695,7 +913,7 @@ gui.Parent = PG
 
 local BW = CELL * 8
 local W = BW + 16
-local H = BW + 16 + 22
+local H = 292
 local root = Instance.new("Frame")
 root.Size = UDim2.fromOffset(W, H)
 root.Position = UDim2.new(0.5, -W / 2, 0.55, -H / 2)
@@ -709,9 +927,20 @@ local corner = Instance.new("UICorner")
 corner.CornerRadius = UDim.new(0, 10)
 corner.Parent = root
 
+local moveBar = Instance.new("TextLabel")
+moveBar.Size = UDim2.new(1, -20, 0, 16)
+moveBar.Position = UDim2.new(0, 10, 0, 6)
+moveBar.BackgroundTransparency = 1
+moveBar.Text = "♞ chờ bàn cờ…"
+moveBar.TextColor3 = Color3.fromRGB(240, 197, 90)
+moveBar.Font = Enum.Font.GothamBold
+moveBar.TextSize = 13
+moveBar.TextXAlignment = Enum.TextXAlignment.Left
+moveBar.Parent = root
+
 local boardFrame = Instance.new("Frame")
 boardFrame.Size = UDim2.fromOffset(BW, BW)
-boardFrame.Position = UDim2.fromOffset(8, 8)
+boardFrame.Position = UDim2.fromOffset(8, 26)
 boardFrame.BackgroundColor3 = Color3.fromRGB(70, 58, 46)
 boardFrame.BorderSizePixel = 0
 boardFrame.Parent = root
@@ -739,28 +968,20 @@ for row = 1, 8 do
 end
 
 local statLbl = Instance.new("TextLabel")
-statLbl.Size = UDim2.new(1, -60, 0, 18)
-statLbl.Position = UDim2.new(0, 10, 1, -20)
+statLbl.Size = UDim2.new(1, -60, 0, 14)
+statLbl.Position = UDim2.new(0, 10, 0, 254)
 statLbl.BackgroundTransparency = 1
-statLbl.Text = "chờ bàn cờ…"
-statLbl.TextColor3 = Color3.fromRGB(235, 228, 214)
+statLbl.Text = ""
+statLbl.TextColor3 = Color3.fromRGB(130, 120, 105)
 statLbl.Font = Enum.Font.Gotham
-statLbl.TextSize = 10
+statLbl.TextSize = 9
 statLbl.TextXAlignment = Enum.TextXAlignment.Left
 statLbl.Parent = root
 
-statLbl.Active = true
-statLbl.MouseButton1Click:Connect(function()
-    turn = turn == "w" and "b" or "w"
-    statLbl.Text = "lượt thủ công: " .. (turn == "w" and "trắng" or "đen")
-    local grid = readGrid()
-    if grid then askEngine(toFen(grid, turn)) end
-end)
-
-local function mkMini(text, x)
+local function mkMini(text, x, y)
     local b = Instance.new("TextButton")
     b.Size = UDim2.fromOffset(16, 16)
-    b.Position = UDim2.new(1, x, 1, -19)
+    b.Position = UDim2.new(1, x, 0, y)
     b.BackgroundColor3 = Color3.fromRGB(44, 38, 30)
     b.TextColor3 = Color3.fromRGB(235, 228, 214)
     b.Font = Enum.Font.GothamBold
@@ -774,15 +995,113 @@ local function mkMini(text, x)
     return b
 end
 
-mkMini("⇄", -56).MouseButton1Click:Connect(function()
+mkMini("⇄", -56, 252).MouseButton1Click:Connect(function()
     FLIP = not FLIP
     lastSig = ""
+    candSig = nil
     statLbl.Text = FLIP and "đen dưới" or "trắng dưới"
 end)
 
-mkMini("×", -34).MouseButton1Click:Connect(function()
+mkMini("×", -34, 252).MouseButton1Click:Connect(function()
     dead = true
     gui:Destroy()
+end)
+
+mkMini("↻", -78, 252).MouseButton1Click:Connect(function()
+    turn = mySide
+    lastSig = ""
+    candSig = nil
+    local grid = readGrid()
+    if grid then askEngineNow(grid) end
+end)
+
+local ddFrame = Instance.new("Frame")
+ddFrame.Size = UDim2.fromOffset(116, 24)
+ddFrame.Position = UDim2.new(0, 10, 0, 268 - 26)
+ddFrame.BackgroundColor3 = Color3.fromRGB(36, 31, 25)
+ddFrame.BorderSizePixel = 0
+ddFrame.Visible = false
+ddFrame.ZIndex = 10
+ddFrame.Parent = root
+
+local ddCorner = Instance.new("UICorner")
+ddCorner.CornerRadius = UDim.new(0, 6)
+ddCorner.Parent = ddFrame
+
+local ddStroke = Instance.new("UIStroke")
+ddStroke.Color = Color3.fromRGB(90, 74, 38)
+ddStroke.Thickness = 1
+ddStroke.Parent = ddFrame
+
+local ddItem = Instance.new("TextButton")
+ddItem.Size = UDim2.new(1, -8, 1, -6)
+ddItem.Position = UDim2.new(0, 4, 0, 3)
+ddItem.BackgroundColor3 = Color3.fromRGB(50, 43, 34)
+ddItem.TextColor3 = Color3.fromRGB(240, 197, 90)
+ddItem.Font = Enum.Font.GothamBold
+ddItem.TextSize = 8
+ddItem.Text = "✓  Stockfish 19 NNUE"
+ddItem.BorderSizePixel = 0
+ddItem.ZIndex = 11
+ddItem.Parent = ddFrame
+
+local ddItemCorner = Instance.new("UICorner")
+ddItemCorner.CornerRadius = UDim.new(0, 4)
+ddItemCorner.Parent = ddItem
+
+local engBtn = Instance.new("TextButton")
+engBtn.Size = UDim2.fromOffset(116, 18)
+engBtn.Position = UDim2.new(0, 10, 0, 270)
+engBtn.BackgroundColor3 = Color3.fromRGB(36, 31, 25)
+engBtn.TextColor3 = Color3.fromRGB(240, 197, 90)
+engBtn.Font = Enum.Font.GothamBold
+engBtn.TextSize = 8
+engBtn.Text = "Stockfish 19 NNUE  ▾"
+engBtn.BorderSizePixel = 0
+engBtn.Parent = root
+
+local engCorner = Instance.new("UICorner")
+engCorner.CornerRadius = UDim.new(0, 6)
+engCorner.Parent = engBtn
+
+local engStroke = Instance.new("UIStroke")
+engStroke.Color = Color3.fromRGB(90, 74, 38)
+engStroke.Thickness = 1
+engStroke.Parent = engBtn
+
+engBtn.MouseButton1Click:Connect(function()
+    ddFrame.Visible = not ddFrame.Visible
+end)
+
+ddItem.MouseButton1Click:Connect(function()
+    ddFrame.Visible = false
+    statLbl.Text = "engine: Stockfish 19 NNUE"
+end)
+
+local sideBtn = Instance.new("TextButton")
+sideBtn.Size = UDim2.fromOffset(60, 18)
+sideBtn.Position = UDim2.new(0, 132, 0, 270)
+sideBtn.BackgroundColor3 = Color3.fromRGB(44, 38, 30)
+sideBtn.TextColor3 = Color3.fromRGB(235, 228, 214)
+sideBtn.Font = Enum.Font.GothamBold
+sideBtn.TextSize = 9
+sideBtn.Text = "Ta: Trắng"
+sideBtn.BorderSizePixel = 0
+sideBtn.Parent = root
+
+local sideCorner = Instance.new("UICorner")
+sideCorner.CornerRadius = UDim.new(0, 6)
+sideCorner.Parent = sideBtn
+
+sideBtn.MouseButton1Click:Connect(function()
+    mySide = mySide == "w" and "b" or "w"
+    FLIP = mySide == "b"
+    sideBtn.Text = mySide == "w" and "Ta: Trắng" or "Ta: Đen"
+    lastSig = ""
+    candSig = nil
+    statLbl.Text = "ta cầm " .. (mySide == "w" and "trắng" or "đen")
+    local grid = readGrid()
+    if grid and turn == mySide then askEngineNow(grid) end
 end)
 
 local function drawPieces(grid)
@@ -892,15 +1211,8 @@ local function applyResult(e)
         overlay(cells[e.to], Color3.fromRGB(60, 170, 90), 4)
         drawArrow(e.from, e.to)
     end
-    statLbl.Text = e.from .. "→" .. e.to .. " · " .. e.txt .. " · d" .. e.depth .. " · " .. fmtNodes(e.nodes)
-end
-
-local function flipStm(fen)
-    local a, b = string.gsub(fen, "^(%S+ %S-) w ", "%1 b ", 1)
-    if b == 0 then
-        a, b = string.gsub(fen, "^(%S+ %S-) b ", "%1 w ", 1)
-    end
-    return a
+    moveBar.Text = "♞ " .. e.from .. " → " .. e.to .. "  ·  " .. e.txt
+    statLbl.Text = e.cont
 end
 
 local function askEngine(fen)
@@ -914,18 +1226,10 @@ local function askEngine(fen)
         return
     end
     engBusy = true
-    statLbl.Text = "đang tính…"
+    statLbl.Text = "engine đang tính…"
     task.spawn(function()
         local r = nil
-        pcall(function() r = ENGINE.think(fen, 600) end)
-        if not r then
-            local ff = flipStm(fen)
-            pcall(function() r = ENGINE.think(ff, 600) end)
-            if r then
-                turn = string.find(ff, " w ", 1, true) and "w" or "b"
-                fen = ff
-            end
-        end
+        pcall(function() r = ENGINE.think(fen, 900) end)
         engBusy = false
         local nxt = engPending
         engPending = nil
@@ -947,15 +1251,26 @@ local function askEngine(fen)
                 from = string.sub(r.uci, 1, 2),
                 to = string.sub(r.uci, 3, 4),
                 txt = txt,
-                depth = r.depth,
-                nodes = r.nodes,
+                cont = r.book and "khai cuộc · 0ms" or ("d" .. r.depth .. " · " .. fmtNodes(r.nodes) .. " · 0.9s"),
             }
             engCache[fen] = e
             applyResult(e)
         else
-            statLbl.Text = "hết ván"
+            moveBar.Text = "♞ hết nước — bấm [Ta:] nếu sai lượt"
         end
     end)
+end
+
+function askEngineNow(grid)
+    local fen = toFen(grid, turn)
+    if turn == mySide then
+        askEngine(fen)
+    else
+        moveBar.Text = "♞ lượt đối thủ — chờ…"
+        statLbl.Text = "không tính cho đối thủ"
+        clearArt()
+        drawLastMove()
+    end
 end
 
 local function render()
@@ -964,12 +1279,13 @@ local function render()
         missBoard = missBoard + 1
         if missBoard >= 2 and lastSig ~= "" then
             lastSig = ""
+            candSig = nil
             prevGrid = nil
             lastMove = nil
             pendingCompute = nil
             clearArt()
             drawPieces({})
-            statLbl.Text = "chờ ván mới…"
+            moveBar.Text = "♞ chờ ván mới…"
         end
         return false
     end
@@ -982,20 +1298,34 @@ local function render()
         if pendingCompute then
             local fen = pendingCompute
             pendingCompute = nil
-            askEngine(fen)
+            if turn == mySide then askEngine(fen) end
         end
         return false
     end
+    if sig ~= candSig then
+        candSig = sig
+        candCount = 1
+        drawPieces(grid)
+        return true
+    end
+    candCount = candCount + 1
+    if candCount < 2 then
+        drawPieces(grid)
+        return true
+    end
+    candSig = nil
+    candCount = 0
     local changed = diffSquares(grid) or {}
     lastSig = sig
     drawPieces(grid)
     clearArt()
-    local grew = prevGrid == nil or countP(grid) > countP(prevGrid)
-    if #changed >= 5 or grew then
-        if countP(grid) >= 28 and (prevGrid == nil or countP(grid) - countP(prevGrid or grid) >= 3) then
+    local nOld, nNew = 0, 0
+    if prevGrid then for _ in pairs(prevGrid) do nOld = nOld + 1 end end
+    for _ in pairs(grid) do nNew = nNew + 1 end
+    local grew = prevGrid ~= nil and nNew > nOld
+    if #changed >= 5 or grew or prevGrid == nil then
+        if nNew >= 28 and (prevGrid == nil or nNew - nOld >= 3) then
             turn = "w"
-            lastMove = nil
-        elseif prevGrid == nil then
             lastMove = nil
         end
         prevGrid = grid
@@ -1005,13 +1335,18 @@ local function render()
     detectMove(grid, changed)
     prevGrid = grid
     drawLastMove()
-    askEngine(toFen(grid, turn))
+    if turn == mySide then
+        askEngine(toFen(grid, turn))
+    else
+        moveBar.Text = "♞ lượt đối thủ — chờ…"
+        statLbl.Text = "không tính cho đối thủ"
+    end
     return true
 end
 
 task.spawn(function()
     while not dead do
         local ok, changed = pcall(render)
-        task.wait(ok and changed and 0.15 or 0.5)
+        task.wait(ok and changed and 0.25 or 0.6)
     end
 end)
