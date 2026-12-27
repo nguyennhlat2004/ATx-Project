@@ -355,7 +355,10 @@ local E = (function()
     end
   end
 
-  local function order(ms)
+  local killers = {}
+  local histT = {}
+
+  local function order(ms, ply)
     local caps = {}
     local nc = 0
     local qui = {}
@@ -374,6 +377,31 @@ local E = (function()
       local cb = V[math.floor(b / 131072) % 8] - V[math.floor(b / 16384) % 8] * 0.01
       return ca > cb
     end)
+    local kk = ply and killers[ply]
+    if kk then
+      for k = 1, 2 do
+        local km = kk[k]
+        if km then
+          local found = false
+          for i = 1, nq do
+            if qui[i] == km then
+              table.remove(qui, i)
+              nq = nq - 1
+              found = true
+              break
+            end
+          end
+          if found then
+            nc = nc + 1 caps[nc] = km
+          end
+        end
+      end
+    end
+    if nq > 1 then
+      table.sort(qui, function(a, b)
+        return (histT[a] or 0) > (histT[b] or 0)
+      end)
+    end
     for i = 1, nq do caps[nc + i] = qui[i] end
     return caps
   end
@@ -404,11 +432,12 @@ local E = (function()
     tick()
     if timeUp then return alpha end
     if depth <= 0 then return quiesce(alpha, beta) end
-    local ms = order(gen(false))
+    local ms = order(gen(false), ply)
     local legal = 0
     local best = -INF
     for i = 1, #ms do
-      local mover = make(ms[i])
+      local m = ms[i]
+      local mover = make(m)
       if attacked(mover > 0 and kw or kb, -mover) then
         unmake()
       else
@@ -420,7 +449,15 @@ local E = (function()
           return alpha
         end
         if sc > best then best = sc end
-        if sc >= beta then return sc end
+        if sc >= beta then
+          if math.floor(m / 131072) % 8 == 0 and math.floor(m / 1048576) % 8 == 0 then
+            local kk = killers[ply]
+            if not kk then kk = {} killers[ply] = kk end
+            if kk[1] ~= m then kk[2] = kk[1] kk[1] = m end
+            histT[m] = (histT[m] or 0) + depth * depth
+          end
+          return sc
+        end
         if sc > alpha then alpha = sc end
       end
     end
@@ -435,6 +472,8 @@ local E = (function()
     fromFen(fen)
     nodes = 0
     timeUp = false
+    killers = {}
+    histT = {}
     lastY = os.clock()
     deadline = os.clock() + (budgetMs or 1000) / 1000
     local ms = gen(false)
@@ -518,10 +557,10 @@ local ASSET = {
 local CELL = 28
 local FLIP = false
 local turn = "w"
-local turnOverride = nil
 local prevGrid = nil
 local lastMove = nil
 local lastSig = ""
+local pendingCompute = nil
 local missBoard = 0
 local dead = false
 local engCache = {}
@@ -569,7 +608,7 @@ local function readGrid()
                         if FLIP then col, rT = 9 - col, 9 - rT end
                         local sq = string.sub("abcdefgh", col, col) .. (9 - rT)
                         if names[i] == "P" or not grid[sq] then
-                            grid[sq] = e[2] and e[1] or string.lower(e[1])
+                            grid[sq] = { fen = e[2] and e[1] or string.lower(e[1]), img = img }
                         end
                     end
                 end
@@ -579,35 +618,45 @@ local function readGrid()
     return grid
 end
 
-local function detectMove(grid)
-    if not prevGrid then return end
-    local arrivalSq, moverColor = nil, nil
-    for sq, g in pairs(grid) do
-        local p = prevGrid[sq]
-        if not p or p ~= g then
-            local isWhite = g ~= string.lower(g)
-            if not moverColor then
-                moverColor = isWhite and "w" or "b"
-                arrivalSq = sq
-            end
-        end
-    end
-    if not moverColor then return end
-    local fromSq = nil
+local function diffSquares(grid)
+    if not prevGrid then return nil end
+    local changed = {}
     for sq, g in pairs(prevGrid) do
-        local cur = grid[sq]
-        local wasMover = (g ~= string.lower(g)) == (moverColor == "w")
-        if wasMover and (not cur or cur ~= g) and sq ~= arrivalSq then
-            fromSq = sq
-            if string.upper(g) == "K" then break end
-        end
+        local c = grid[sq]
+        if c == nil or c.fen ~= g.fen then changed[#changed + 1] = sq end
     end
-    lastMove = { from = fromSq, to = arrivalSq }
-    turn = moverColor == "w" and "b" or "w"
-    turnOverride = nil
+    for sq, g in pairs(grid) do
+        if prevGrid[sq] == nil then changed[#changed + 1] = sq end
+    end
+    return changed
 end
 
-local function toFen(grid)
+local function countP(g)
+    local n = 0
+    for _ in pairs(g) do n = n + 1 end
+    return n
+end
+
+local function detectMove(grid, changed)
+    local occupied, vacated = {}, {}
+    for _, sq in ipairs(changed) do
+        if grid[sq] then occupied[#occupied + 1] = sq else vacated[#vacated + 1] = sq end
+    end
+    if #occupied == 0 then return end
+    local arrival = occupied[1]
+    for _, sq in ipairs(occupied) do
+        if string.upper(grid[sq].fen) == "K" then arrival = sq break end
+    end
+    local moverColor = grid[arrival].fen ~= string.lower(grid[arrival].fen) and "w" or "b"
+    local fromSq = vacated[1]
+    for _, sq in ipairs(vacated) do
+        if string.upper(prevGrid[sq].fen) == "K" then fromSq = sq break end
+    end
+    lastMove = { from = fromSq, to = arrival }
+    turn = moverColor == "w" and "b" or "w"
+end
+
+local function toFen(grid, stm)
     local rows = {}
     for rank = 8, 1, -1 do
         local row, empty = "", 0
@@ -616,7 +665,7 @@ local function toFen(grid)
             local cell = grid[sq]
             if cell then
                 if empty > 0 then row = row .. empty empty = 0 end
-                row = row .. cell
+                row = row .. cell.fen
             else
                 empty = empty + 1
             end
@@ -625,7 +674,7 @@ local function toFen(grid)
         table.insert(rows, row)
     end
     local cast = ""
-    local function at(sq) return grid[sq] end
+    local function at(sq) return grid[sq] and grid[sq].fen end
     if at("e1") == "K" then
         if at("h1") == "R" then cast = cast .. "K" end
         if at("a1") == "R" then cast = cast .. "Q" end
@@ -635,7 +684,7 @@ local function toFen(grid)
         if at("a8") == "r" then cast = cast .. "q" end
     end
     if cast == "" then cast = "-" end
-    return table.concat(rows, "/") .. " " .. (turnOverride or turn) .. " " .. cast .. " - 0 1"
+    return table.concat(rows, "/") .. " " .. stm .. " " .. cast .. " - 0 1"
 end
 
 local gui = Instance.new("ScreenGui")
@@ -690,7 +739,7 @@ for row = 1, 8 do
 end
 
 local statLbl = Instance.new("TextLabel")
-statLbl.Size = UDim2.new(1, -40, 0, 18)
+statLbl.Size = UDim2.new(1, -60, 0, 18)
 statLbl.Position = UDim2.new(0, 10, 1, -20)
 statLbl.BackgroundTransparency = 1
 statLbl.Text = "chờ bàn cờ…"
@@ -699,6 +748,14 @@ statLbl.Font = Enum.Font.Gotham
 statLbl.TextSize = 10
 statLbl.TextXAlignment = Enum.TextXAlignment.Left
 statLbl.Parent = root
+
+statLbl.Active = true
+statLbl.MouseButton1Click:Connect(function()
+    turn = turn == "w" and "b" or "w"
+    statLbl.Text = "lượt thủ công: " .. (turn == "w" and "trắng" or "đen")
+    local grid = readGrid()
+    if grid then askEngine(toFen(grid, turn)) end
+end)
 
 local function mkMini(text, x)
     local b = Instance.new("TextButton")
@@ -728,14 +785,35 @@ mkMini("×", -34).MouseButton1Click:Connect(function()
     gui:Destroy()
 end)
 
-local function clearBoardArt()
+local function drawPieces(grid)
     for _, cell in pairs(cells) do
         for _, c in ipairs(cell:GetChildren()) do
-            if not c:IsA("TextLabel") then c:Destroy() end
+            if c.Name == "pc" then c:Destroy() end
+        end
+    end
+    for sq, g in pairs(grid) do
+        local cell = cells[sq]
+        if cell then
+            local img = Instance.new("ImageLabel")
+            img.Name = "pc"
+            img.Size = UDim2.fromScale(.9, .9)
+            img.Position = UDim2.new(.05, 0, .05, 0)
+            img.BackgroundTransparency = 1
+            img.Image = g.img.Image
+            img.ZIndex = 2
+            img.Parent = cell
+        end
+    end
+end
+
+local function clearArt()
+    for _, cell in pairs(cells) do
+        for _, c in ipairs(cell:GetChildren()) do
+            if c.Name == "ov" then c:Destroy() end
         end
     end
     for _, c in ipairs(boardFrame:GetChildren()) do
-        if c.Name == "ov" or c.Name == "glArrow" or c.Name == "glDot" then c:Destroy() end
+        if c.Name == "glArrow" or c.Name == "glDot" then c:Destroy() end
     end
 end
 
@@ -795,7 +873,7 @@ local function drawArrow(fromSq, toSq)
 end
 
 local function drawLastMove()
-    if lastMove and cells[lastMove.from] and cells[lastMove.to] then
+    if lastMove and lastMove.from and cells[lastMove.from] and cells[lastMove.to] then
         overlay(cells[lastMove.from], Color3.fromRGB(230, 190, 70), 3)
         overlay(cells[lastMove.to], Color3.fromRGB(230, 190, 70), 3)
     end
@@ -807,7 +885,7 @@ local function fmtNodes(n)
 end
 
 local function applyResult(e)
-    clearBoardArt()
+    clearArt()
     drawLastMove()
     if cells[e.from] and cells[e.to] then
         overlay(cells[e.from], Color3.fromRGB(60, 170, 90), 4)
@@ -815,6 +893,14 @@ local function applyResult(e)
         drawArrow(e.from, e.to)
     end
     statLbl.Text = e.from .. "→" .. e.to .. " · " .. e.txt .. " · d" .. e.depth .. " · " .. fmtNodes(e.nodes)
+end
+
+local function flipStm(fen)
+    local a, b = string.gsub(fen, "^(%S+ %S-) w ", "%1 b ", 1)
+    if b == 0 then
+        a, b = string.gsub(fen, "^(%S+ %S-) b ", "%1 w ", 1)
+    end
+    return a
 end
 
 local function askEngine(fen)
@@ -831,7 +917,15 @@ local function askEngine(fen)
     statLbl.Text = "đang tính…"
     task.spawn(function()
         local r = nil
-        pcall(function() r = ENGINE.think(fen, 500) end)
+        pcall(function() r = ENGINE.think(fen, 600) end)
+        if not r then
+            local ff = flipStm(fen)
+            pcall(function() r = ENGINE.think(ff, 600) end)
+            if r then
+                turn = string.find(ff, " w ", 1, true) and "w" or "b"
+                fen = ff
+            end
+        end
         engBusy = false
         local nxt = engPending
         engPending = nil
@@ -859,7 +953,7 @@ local function askEngine(fen)
             engCache[fen] = e
             applyResult(e)
         else
-            statLbl.Text = "không có nước"
+            statLbl.Text = "hết ván"
         end
     end)
 end
@@ -872,28 +966,52 @@ local function render()
             lastSig = ""
             prevGrid = nil
             lastMove = nil
-            clearBoardArt()
+            pendingCompute = nil
+            clearArt()
+            drawPieces({})
             statLbl.Text = "chờ ván mới…"
         end
-        return
+        return false
     end
     missBoard = 0
     local sig = {}
-    for sq, g in pairs(grid) do table.insert(sig, sq .. g) end
+    for sq, g in pairs(grid) do table.insert(sig, sq .. g.fen) end
     table.sort(sig)
     sig = table.concat(sig, ",")
-    if sig == lastSig then return end
+    if sig == lastSig then
+        if pendingCompute then
+            local fen = pendingCompute
+            pendingCompute = nil
+            askEngine(fen)
+        end
+        return false
+    end
+    local changed = diffSquares(grid) or {}
     lastSig = sig
-    detectMove(grid)
+    drawPieces(grid)
+    clearArt()
+    local grew = prevGrid == nil or countP(grid) > countP(prevGrid)
+    if #changed >= 5 or grew then
+        if countP(grid) >= 28 and (prevGrid == nil or countP(grid) - countP(prevGrid or grid) >= 3) then
+            turn = "w"
+            lastMove = nil
+        elseif prevGrid == nil then
+            lastMove = nil
+        end
+        prevGrid = grid
+        pendingCompute = toFen(grid, turn)
+        return true
+    end
+    detectMove(grid, changed)
     prevGrid = grid
-    clearBoardArt()
     drawLastMove()
-    askEngine(toFen(grid))
+    askEngine(toFen(grid, turn))
+    return true
 end
 
 task.spawn(function()
     while not dead do
-        task.wait(0.5)
-        pcall(render)
+        local ok, changed = pcall(render)
+        task.wait(ok and changed and 0.15 or 0.5)
     end
 end)
