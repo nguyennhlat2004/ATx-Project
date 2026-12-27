@@ -777,7 +777,7 @@ local ASSET = {
 
 local CELL = 28
 local FLIP = false
-local mySide = "w"
+local mySide = "w" -- quân mình: được TỰ đồng bộ theo container "Shades" (xem readGrid)
 local turn = "w"
 local prevGrid = nil
 local lastMove = nil
@@ -790,9 +790,79 @@ local dead = false
 local engCache = {}
 local engBusy = false
 local engPending = nil
+-- [FIX] Xác định quân theo CONTAINER thật trong game, KHÔNG theo asset trắng/đen nữa:
+--   quân mình = "Shades" , quân địch = "P"
+local MY_CONTAINER = "Shades"
+local ENEMY_CONTAINER = "P"
+local manualSide = false -- người dùng tự bấm nút [Ta:] / [flip] thì tôn trọng tay bấm tới ván mới
+local orientationLocked = false -- đã chốt FLIP (góc nhìn bàn cờ) ở đầu ván
+local containerColor = {} -- [containerName] = "w"/"b", chốt 1 lần đầu ván rồi giữ nguyên cả ván
+local lastMoverContainer = nil
+local lastMoverRole = nil -- "mine" | "enemy" | tên container
+local lastMoverColor = nil
+local lastAskedFen = nil
+local turnUncertain = false
+local sideBtn = nil -- forward-declare: readGrid() (định nghĩa trước UI) cần cập nhật nút này
+local statLbl = nil
+local moveBar = nil
 
 local function clamp(v, a, b) return math.max(a, math.min(b, v)) end
 local function assetOf(s) return tonumber(string.match(s or "", "rbxassetid://(%d+)")) end
+
+local function oppColor(c) return c == "w" and "b" or "w" end
+
+local function roleOfContainer(name)
+    if name == MY_CONTAINER then return "mine"
+    elseif name == ENEMY_CONTAINER then return "enemy"
+    else return name end
+end
+
+local function myColorNow()
+    if manualSide then return mySide end
+    return containerColor[MY_CONTAINER] or mySide
+end
+
+-- [FIX] Nguồn sự thật của lượt = container của quân VỪA ĐI (thay vì lật biến turn mù quáng):
+--   địch (P) vừa đi xong -> tới lượt mình | mình (Shades) vừa đi xong -> chờ địch.
+-- Hàm này chạy lại mỗi lần bàn đứng yên nên lượt không lệch được nữa.
+local function syncTurnFromLastMover()
+    local mine = myColorNow()
+    if lastMoverRole == "mine" then
+        turn = oppColor(mine)
+    elseif lastMoverRole == "enemy" then
+        turn = mine
+    elseif lastMoverColor ~= nil then
+        turn = oppColor(lastMoverColor)
+    else
+        return turn == mine
+    end
+    return turn == mine
+end
+
+-- Loại quân: ưu tiên bảng ASSET, hụt thì đoán theo tên Instance (theme đổi asset vẫn đọc được)
+local function pieceKindFromName(s)
+    s = string.lower(s or "")
+    if string.find(s, "pawn", 1, true) then return "P" end
+    if string.find(s, "knight", 1, true) then return "N" end
+    if string.find(s, "bishop", 1, true) then return "B" end
+    if string.find(s, "rook", 1, true) then return "R" end
+    if string.find(s, "queen", 1, true) then return "Q" end
+    if string.find(s, "king", 1, true) then return "K" end
+    if #s == 1 and string.find("pnbrqk", s, 1, true) then return string.upper(s) end
+    return nil
+end
+
+local function pieceInfoOf(img)
+    local e = ASSET[assetOf(img.Image)]
+    if e then return e[1], e[2] end -- letter, isWhite (chỉ dùng để vote màu/fallback)
+    local parentName = img.Parent and img.Parent.Name or ""
+    local letter = pieceKindFromName(img.Name) or pieceKindFromName(parentName)
+    local nm = string.lower(img.Name .. " " .. parentName)
+    local w = nil
+    if string.find(nm, "white", 1, true) or string.find(nm, "light", 1, true) then w = true
+    elseif string.find(nm, "black", 1, true) or string.find(nm, "dark", 1, true) then w = false end
+    return letter, w
+end
 
 local function findBoardPieces()
     local ok, pieces = pcall(function() return PG.ChessUI.Root.Board.Pieces end)
@@ -812,31 +882,145 @@ local function readGrid()
     if not board then return nil end
     local bAbs, bSize = board.AbsolutePosition, board.AbsoluteSize
     local cw, ch = bSize.X / 8, bSize.Y / 8
-    local grid = {}
-    local names = { "P", "Shades" }
-    for i = 1, 2 do
-        local side = pieces:FindFirstChild(names[i])
-        if not side and names[i] == "P" then
-            for _, d in ipairs(pieces:GetChildren()) do
-                if d.Name ~= "Shades" then side = d break end
-            end
+
+    -- [FIX] Container quân mình / quân địch. Bản cũ quét P trước, Shades sau và để P đè Shades;
+    -- ở đây ghi rõ role ngay từ đầu: "Shades" = mine, "P" = enemy.
+    local containers, seenNode = {}, {}
+    local function addContainer(node, role)
+        if node and not seenNode[node] then
+            seenNode[node] = true
+            containers[#containers + 1] = { name = node.Name, node = node, role = role or roleOfContainer(node.Name) }
         end
-        if side then
-            for _, img in ipairs(side:GetDescendants()) do
-                if img:IsA("ImageLabel") or img:IsA("ImageButton") then
-                    local e = ASSET[assetOf(img.Image)]
-                    if e then
-                        local c = img.AbsolutePosition + img.AbsoluteSize / 2
-                        local col = clamp(math.floor((c.X - bAbs.X) / cw) + 1, 1, 8)
-                        local rT = clamp(math.floor((c.Y - bAbs.Y) / ch) + 1, 1, 8)
-                        if FLIP then col, rT = 9 - col, 9 - rT end
-                        local sq = string.sub("abcdefgh", col, col) .. (9 - rT)
-                        if names[i] == "P" or not grid[sq] then
-                            grid[sq] = { fen = e[2] and e[1] or string.lower(e[1]), img = img }
+    end
+    local myNode = pieces:FindFirstChild(MY_CONTAINER)
+    local enemyNode = pieces:FindFirstChild(ENEMY_CONTAINER)
+    addContainer(myNode, "mine")
+    addContainer(enemyNode, "enemy")
+    if not enemyNode then
+        -- fallback như bản cũ: container đầu tiên không phải Shades chính là địch
+        for _, child in ipairs(pieces:GetChildren()) do
+            if child.Name ~= MY_CONTAINER then addContainer(child, "enemy") break end
+        end
+    end
+    if #containers == 0 then
+        containers[1] = { name = ENEMY_CONTAINER, node = pieces, role = "enemy" }
+    end
+
+    -- Pass 1: thu quân theo toạ độ PIXEL (chưa flip), loại ảnh trùng ô (bóng/ảnh chồng khi ăn quân)
+    local raw, byPixel = {}, {}
+    for _, cont in ipairs(containers) do
+        for _, img in ipairs(cont.node:GetDescendants()) do
+            if img:IsA("ImageLabel") or img:IsA("ImageButton") then
+                local letter, assetWhite = pieceInfoOf(img)
+                if letter then
+                    local c = img.AbsolutePosition + img.AbsoluteSize / 2
+                    local pxCol = clamp(math.floor((c.X - bAbs.X) / cw) + 1, 1, 8)
+                    local pxRow = clamp(math.floor((c.Y - bAbs.Y) / ch) + 1, 1, 8)
+                    local pxKey = pxCol .. "," .. pxRow
+                    local prev = byPixel[pxKey]
+                    -- trùng ô pixel: ưu tiên quân mình (Shades) đè địch, cùng container giữ ảnh đầu
+                    if not prev or (prev.container ~= MY_CONTAINER and cont.name == MY_CONTAINER) then
+                        local entry = { letter = letter, assetWhite = assetWhite, container = cont.name, role = cont.role, img = img, pxCol = pxCol, pxRow = pxRow }
+                        if prev then
+                            for i, e in ipairs(raw) do if e == prev then raw[i] = entry break end end
+                        else
+                            raw[#raw + 1] = entry
                         end
+                        byPixel[pxKey] = entry
                     end
                 end
             end
+        end
+    end
+    if #raw == 0 then return {} end
+
+    -- [FIX] Đầu ván tự chốt góc nhìn FLIP theo cột pixel của 2 vua, khỏi cần bấm tay nút flip:
+    --   2 vua cùng cột pixel 5 -> bàn nhìn từ phía trắng (FLIP=false)
+    --   2 vua cùng cột pixel 4 -> bàn đã xoay 180° cho người cầm đen (FLIP=true để về toạ độ trắng)
+    if not manualSide and not orientationLocked and #raw >= 28 then
+        local kings, homePawns = {}, 0
+        for _, e in ipairs(raw) do
+            if e.letter == "K" then kings[#kings + 1] = e end
+            if e.letter == "P" and (e.pxRow == 2 or e.pxRow == 7) then homePawns = homePawns + 1 end
+        end
+        if #kings == 2 and homePawns >= 12 and kings[1].pxCol == kings[2].pxCol
+            and ((kings[1].pxRow == 1 and kings[2].pxRow == 8) or (kings[1].pxRow == 8 and kings[2].pxRow == 1)) then
+            FLIP = kings[1].pxCol == 4
+            orientationLocked = true
+        end
+    end
+
+    -- Pass 2: quy pixel -> ô absolute trên bàn cờ
+    for _, e in ipairs(raw) do
+        local col, row = e.pxCol, e.pxRow
+        if FLIP then col, row = 9 - col, 9 - row end
+        e.sq = string.sub("abcdefgh", col, col) .. (9 - row)
+        e.rank = 9 - row
+    end
+
+    -- Vote màu cho từng container: asset trắng/đen (1đ) + quân đứng đúng hàng nhà đầu ván (3đ)
+    -- Hàng nhà chỉ tính khi 2 vua đang đứng đúng e1/e8 để FLIP sai không vote ngược màu.
+    local startLike = #raw >= 28
+    local kingHome = false
+    if startLike then
+        local hasKe1, hasKe8 = false, false
+        for _, e in ipairs(raw) do
+            if e.letter == "K" and e.sq == "e1" then hasKe1 = true end
+            if e.letter == "K" and e.sq == "e8" then hasKe8 = true end
+        end
+        kingHome = hasKe1 and hasKe8
+    end
+    local votes = {}
+    local function vote(contName, col, wgt)
+        local v = votes[contName]
+        if not v then v = { w = 0, b = 0 } votes[contName] = v end
+        v[col] = v[col] + wgt
+    end
+    for _, e in ipairs(raw) do
+        if e.assetWhite ~= nil then vote(e.container, e.assetWhite and "w" or "b", 1) end
+        if kingHome then
+            if e.letter == "P" and e.rank == 2 then vote(e.container, "w", 3)
+            elseif e.letter == "P" and e.rank == 7 then vote(e.container, "b", 3)
+            elseif e.letter == "K" and e.sq == "e1" then vote(e.container, "w", 3)
+            elseif e.letter == "K" and e.sq == "e8" then vote(e.container, "b", 3) end
+        end
+    end
+    local colorNow = {}
+    for name, v in pairs(votes) do
+        if v.w ~= v.b then colorNow[name] = v.w > v.b and "w" or "b" end
+    end
+
+    -- Chốt màu container cả ván khi board gần đủ quân đầu ván (tránh vua chạy lung tung cuối ván bị vote sai)
+    if startLike then
+        for name, col in pairs(colorNow) do
+            if containerColor[name] == nil then containerColor[name] = col end
+        end
+    end
+
+    -- Màu từng quân: container đã chốt > vote lần này > asset trắng/đen (fallback cuối)
+    for _, e in ipairs(raw) do
+        local col = containerColor[e.container] or colorNow[e.container]
+        if not col and e.assetWhite ~= nil then col = e.assetWhite and "w" or "b" end
+        if not col then col = "w" end
+        e.color = col
+        e.fen = col == "w" and e.letter or string.lower(e.letter)
+    end
+
+    -- [FIX] Tự xác định mình cầm quân gì: container Shades mang màu gì thì mình là màu đó.
+    -- Đây chính là gốc lỗi cũ: mySide mặc định "w", quên bấm [Ta: Đen] là UI hiện
+    -- "lượt đối thủ" ngay cả khi tới lượt mình.
+    local detectedMine = containerColor[MY_CONTAINER] or colorNow[MY_CONTAINER]
+    if not manualSide and detectedMine and detectedMine ~= mySide then
+        mySide = detectedMine
+        if sideBtn then sideBtn.Text = mySide == "w" and "Ta: Trắng" or "Ta: Đen" end
+    end
+
+    -- Dựng grid (trùng ô absolute lúc animation: ưu tiên quân mình Shades)
+    local grid = {}
+    for _, e in ipairs(raw) do
+        local cur = grid[e.sq]
+        if not cur or (cur.container ~= MY_CONTAINER and e.container == MY_CONTAINER) then
+            grid[e.sq] = { fen = e.fen, img = e.img, container = e.container, role = e.role, color = e.color }
         end
     end
     return grid
@@ -860,18 +1044,45 @@ local function detectMove(grid, changed)
     for _, sq in ipairs(changed) do
         if grid[sq] then occupied[#occupied + 1] = sq else vacated[#vacated + 1] = sq end
     end
-    if #occupied == 0 then return end
-    local arrival = occupied[1]
+    if #occupied == 0 then return false end
+
+    -- [FIX] Chọn ô đến có chủ đích thay vì occupied[1] ngẫu nhiên:
+    -- ưu tiên ô chứa Vua (nhập thành), rồi ô mà quân mới khác container/loại quân cũ (ăn quân, phong cấp)
+    local arrival = nil
     for _, sq in ipairs(occupied) do
         if string.upper(grid[sq].fen) == "K" then arrival = sq break end
     end
-    local moverColor = grid[arrival].fen ~= string.lower(grid[arrival].fen) and "w" or "b"
+    if not arrival then
+        for _, sq in ipairs(occupied) do
+            local old = prevGrid and prevGrid[sq]
+            if not old or old.container ~= grid[sq].container or old.fen ~= grid[sq].fen then
+                arrival = sq break
+            end
+        end
+        arrival = arrival or occupied[1]
+    end
+
+    local mover = grid[arrival]
+    if not mover then return false end
+
     local fromSq = vacated[1]
     for _, sq in ipairs(vacated) do
-        if string.upper(prevGrid[sq].fen) == "K" then fromSq = sq break end
+        local old = prevGrid and prevGrid[sq]
+        if old and ((mover.container and old.container == mover.container)
+            or (string.upper(old.fen) == "K" and string.upper(mover.fen) == "K")) then
+            fromSq = sq break
+        end
     end
+
     lastMove = { from = fromSq, to = arrival }
-    turn = moverColor == "w" and "b" or "w"
+    -- [FIX] Ghi lại container quân vừa đi + suy ra lượt NGƯỢC màu quân đó.
+    -- Bản cũ đoán màu bằng chữ hoa/thường của fen rồi lật biến turn cũ: hụt 1 lần là lệch cả ván.
+    lastMoverContainer = mover.container
+    lastMoverRole = mover.role or roleOfContainer(mover.container or "")
+    lastMoverColor = mover.color or (mover.fen ~= string.lower(mover.fen) and "w" or "b")
+    turn = oppColor(lastMoverColor)
+    turnUncertain = false
+    return true
 end
 
 local function toFen(grid, stm)
@@ -905,6 +1116,12 @@ local function toFen(grid, stm)
     return table.concat(rows, "/") .. " " .. stm .. " " .. cast .. " - 0 1"
 end
 
+local START_BOARD = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR"
+local function isStartGrid(grid)
+    local fen = toFen(grid, "w")
+    return string.sub(fen, 1, #START_BOARD) == START_BOARD
+end
+
 local gui = Instance.new("ScreenGui")
 gui.Name = "RoChess"
 gui.ResetOnSpawn = false
@@ -927,7 +1144,7 @@ local corner = Instance.new("UICorner")
 corner.CornerRadius = UDim.new(0, 10)
 corner.Parent = root
 
-local moveBar = Instance.new("TextLabel")
+moveBar = Instance.new("TextLabel")
 moveBar.Size = UDim2.new(1, -20, 0, 16)
 moveBar.Position = UDim2.new(0, 10, 0, 6)
 moveBar.BackgroundTransparency = 1
@@ -967,7 +1184,7 @@ for row = 1, 8 do
     end
 end
 
-local statLbl = Instance.new("TextLabel")
+statLbl = Instance.new("TextLabel")
 statLbl.Size = UDim2.new(1, -60, 0, 14)
 statLbl.Position = UDim2.new(0, 10, 0, 254)
 statLbl.BackgroundTransparency = 1
@@ -997,6 +1214,12 @@ end
 
 mkMini("⇄", -56, 252).MouseButton1Click:Connect(function()
     FLIP = not FLIP
+    manualSide = true
+    orientationLocked = false
+    containerColor = {}
+    prevGrid = nil
+    lastMoverContainer = nil lastMoverRole = nil lastMoverColor = nil
+    lastAskedFen = nil turnUncertain = false
     lastSig = ""
     candSig = nil
     statLbl.Text = FLIP and "đen dưới" or "trắng dưới"
@@ -1008,9 +1231,10 @@ mkMini("×", -34, 252).MouseButton1Click:Connect(function()
 end)
 
 mkMini("↻", -78, 252).MouseButton1Click:Connect(function()
-    turn = mySide
+    -- [FIX] Không ép turn=mySide như bản cũ (đây là 1 gốc gây lệch lượt). Đồng bộ lại theo quân vừa đi rồi hỏi engine.
     lastSig = ""
     candSig = nil
+    lastAskedFen = nil
     local grid = readGrid()
     if grid then askEngineNow(grid) end
 end)
@@ -1078,7 +1302,7 @@ ddItem.MouseButton1Click:Connect(function()
     statLbl.Text = "engine: Stockfish 19 NNUE"
 end)
 
-local sideBtn = Instance.new("TextButton")
+sideBtn = Instance.new("TextButton")
 sideBtn.Size = UDim2.fromOffset(60, 18)
 sideBtn.Position = UDim2.new(0, 132, 0, 270)
 sideBtn.BackgroundColor3 = Color3.fromRGB(44, 38, 30)
@@ -1094,14 +1318,21 @@ sideCorner.CornerRadius = UDim.new(0, 6)
 sideCorner.Parent = sideBtn
 
 sideBtn.MouseButton1Click:Connect(function()
-    mySide = mySide == "w" and "b" or "w"
+    -- Bấm tay = override: tự động theo Shades sẽ tắt tới ván mới.
+    manualSide = true
+    orientationLocked = false
+    containerColor = {}
+    prevGrid = nil
+    lastMoverContainer = nil lastMoverRole = nil lastMoverColor = nil
+    lastAskedFen = nil turnUncertain = false
+    mySide = oppColor(mySide)
     FLIP = mySide == "b"
     sideBtn.Text = mySide == "w" and "Ta: Trắng" or "Ta: Đen"
     lastSig = ""
     candSig = nil
-    statLbl.Text = "ta cầm " .. (mySide == "w" and "trắng" or "đen")
+    statLbl.Text = "ta cầm " .. (mySide == "w" and "trắng" or "đen") .. " (bấm tay)"
     local grid = readGrid()
-    if grid and turn == mySide then askEngineNow(grid) end
+    if grid then askEngineNow(grid) end
 end)
 
 local function drawPieces(grid)
@@ -1256,18 +1487,25 @@ local function askEngine(fen)
             engCache[fen] = e
             applyResult(e)
         else
-            moveBar.Text = "♞ hết nước — bấm [Ta:] nếu sai lượt"
+            moveBar.Text = "♞ hết nước / sai vị trí — bấm ↻ để đồng bộ lại lượt"
         end
     end)
 end
 
 function askEngineNow(grid)
-    local fen = toFen(grid, turn)
-    if turn == mySide then
-        askEngine(fen)
+    if not grid or not next(grid) then return end
+    -- [FIX] Đồng bộ lại lượt theo container quân vừa đi trước khi quyết định; không tin biến turn cũ.
+    local isMine = syncTurnFromLastMover()
+    if isMine then
+        local fen = toFen(grid, turn)
+        pendingCompute = nil
+        if fen ~= lastAskedFen then
+            lastAskedFen = fen
+            askEngine(fen)
+        end
     else
         moveBar.Text = "♞ lượt đối thủ — chờ…"
-        statLbl.Text = "không tính cho đối thủ"
+        statLbl.Text = "quân mình=" .. MY_CONTAINER .. " · địch=" .. ENEMY_CONTAINER .. " · chờ " .. ENEMY_CONTAINER .. " đi"
         clearArt()
         drawLastMove()
     end
@@ -1283,6 +1521,11 @@ local function render()
             prevGrid = nil
             lastMove = nil
             pendingCompute = nil
+            lastMoverContainer = nil lastMoverRole = nil lastMoverColor = nil
+            lastAskedFen = nil turnUncertain = false
+            -- [FIX] Ván mới: mở khoá màu container + góc nhìn để ván sau tự chốt lại theo màu mình cầm ván đó
+            containerColor = {}
+            orientationLocked = false
             clearArt()
             drawPieces({})
             moveBar.Text = "♞ chờ ván mới…"
@@ -1294,14 +1537,22 @@ local function render()
     for sq, g in pairs(grid) do table.insert(sig, sq .. g.fen) end
     table.sort(sig)
     sig = table.concat(sig, ",")
+
     if sig == lastSig then
-        if pendingCompute then
-            local fen = pendingCompute
+        -- [FIX watchdog] Bàn đứng yên vẫn tự đồng bộ lượt theo quân vừa đi (địch P vừa đi -> lượt mình).
+        -- Bản cũ ở đây xoá pendingCompute trước khi kiểm tra turn/mySide nên kèo là mất luôn,
+        -- UI kẹt ở "lượt đối thủ" dù đã tới lượt mình. Nay: chưa hỏi engine cho FEN này thì hỏi ngay.
+        if syncTurnFromLastMover() then
+            local fen = toFen(grid, turn)
             pendingCompute = nil
-            if turn == mySide then askEngine(fen) end
+            if fen ~= lastAskedFen then
+                lastAskedFen = fen
+                askEngine(fen)
+            end
         end
         return false
     end
+
     if sig ~= candSig then
         candSig = sig
         candCount = 1
@@ -1315,31 +1566,58 @@ local function render()
     end
     candSig = nil
     candCount = 0
+
+    -- Bàn đã đứng yên >= 2 lần poll: đây là trạng thái thật.
     local changed = diffSquares(grid) or {}
     lastSig = sig
     drawPieces(grid)
     clearArt()
-    local nOld, nNew = 0, 0
-    if prevGrid then for _ in pairs(prevGrid) do nOld = nOld + 1 end end
-    for _ in pairs(grid) do nNew = nNew + 1 end
-    local grew = prevGrid ~= nil and nNew > nOld
-    if #changed >= 5 or grew or prevGrid == nil then
-        if nNew >= 28 and (prevGrid == nil or nNew - nOld >= 3) then
-            turn = "w"
-            lastMove = nil
-        end
+
+    if isStartGrid(grid) then
+        -- [FIX] Chỉ ép turn="w" khi đúng là thế cờ mở đầu. Bản cũ ép "w" mỗi khi >=5 ô đổi/reset
+        -- -> đang đánh giữa ván cũng bị reset lượt và lệch thành chờ đối thủ.
+        turn = "w"
+        lastMove = nil
+        lastMoverContainer = nil lastMoverRole = nil lastMoverColor = nil
+        turnUncertain = false
+        lastAskedFen = nil
         prevGrid = grid
-        pendingCompute = toFen(grid, turn)
+        local fen = toFen(grid, turn)
+        pendingCompute = fen
+        if turn == myColorNow() then
+            lastAskedFen = fen
+            askEngine(fen)
+        else
+            moveBar.Text = "♞ lượt đối thủ — chờ…"
+            statLbl.Text = "quân mình=" .. MY_CONTAINER .. " · địch=" .. ENEMY_CONTAINER .. " · chờ " .. ENEMY_CONTAINER .. " đi"
+        end
         return true
     end
-    detectMove(grid, changed)
+
+    local detected = false
+    if prevGrid then detected = detectMove(grid, changed) end
+    if not detected then
+        -- Không đoán được nước nào (reset giữa ván, animation nhiều ô...): giữ lượt cũ + đánh dấu,
+        -- bước syncTurnFromLastMover() bên dưới sẽ tự sửa nếu từng biết quân vừa đi là Shades/P.
+        turnUncertain = prevGrid ~= nil
+    end
     prevGrid = grid
     drawLastMove()
-    if turn == mySide then
-        askEngine(toFen(grid, turn))
+
+    local isMine = syncTurnFromLastMover()
+    local fen = toFen(grid, turn)
+    pendingCompute = fen
+    if isMine then
+        if fen ~= lastAskedFen then
+            lastAskedFen = fen
+            askEngine(fen)
+        end
     else
         moveBar.Text = "♞ lượt đối thủ — chờ…"
-        statLbl.Text = "không tính cho đối thủ"
+        statLbl.Text = "quân mình=" .. MY_CONTAINER .. " · địch=" .. ENEMY_CONTAINER .. " · chờ " .. ENEMY_CONTAINER .. " đi"
+        if turnUncertain and lastMoverRole == nil then
+            statLbl.Text = "chưa rõ lượt — đi thêm nước sẽ tự đồng bộ"
+        end
     end
     return true
 end
