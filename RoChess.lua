@@ -342,9 +342,17 @@ local E = (function()
     return -sc
   end
 
+  local lastY = 0
   local function tick()
     nodes = nodes + 1
-    if nodes % 2048 == 0 and os.clock() > deadline then timeUp = true end
+    if nodes % 2048 == 0 then
+      local t = os.clock()
+      if t > deadline then timeUp = true end
+      if t - lastY > 0.04 then
+        lastY = t
+        if task and task.wait then task.wait() end
+      end
+    end
   end
 
   local function order(ms)
@@ -427,6 +435,7 @@ local E = (function()
     fromFen(fen)
     nodes = 0
     timeUp = false
+    lastY = os.clock()
     deadline = os.clock() + (budgetMs or 1000) / 1000
     local ms = gen(false)
     local legal = {}
@@ -506,29 +515,21 @@ local ASSET = {
     [99364349373891]  = { "K", false }, [71167246324478]  = { "P", false },
 }
 
-local CELL = 46
+local CELL = 28
 local FLIP = false
 local turn = "w"
 local turnOverride = nil
 local prevGrid = nil
 local lastMove = nil
 local lastSig = ""
+local missBoard = 0
+local dead = false
 local engCache = {}
 local engBusy = false
 local engPending = nil
 
 local function clamp(v, a, b) return math.max(a, math.min(b, v)) end
 local function assetOf(s) return tonumber(string.match(s or "", "rbxassetid://(%d+)")) end
-local function clip(s)
-    for _, fn in ipairs({ setclipboard, (getgenv and getgenv().setclipboard) }) do
-        if typeof(fn) == "function" then
-            local ok = pcall(fn, s)
-            if ok then return true end
-        end
-    end
-    return false
-end
-local function winFrac(cp) return 1 / (1 + 10 ^ (-cp / 400)) end
 
 local function findBoardPieces()
     local ok, pieces = pcall(function() return PG.ChessUI.Root.Board.Pieces end)
@@ -568,7 +569,7 @@ local function readGrid()
                         if FLIP then col, rT = 9 - col, 9 - rT end
                         local sq = string.sub("abcdefgh", col, col) .. (9 - rT)
                         if names[i] == "P" or not grid[sq] then
-                            grid[sq] = { fen = e[2] and e[1] or string.lower(e[1]), img = img }
+                            grid[sq] = e[2] and e[1] or string.lower(e[1])
                         end
                     end
                 end
@@ -583,8 +584,8 @@ local function detectMove(grid)
     local arrivalSq, moverColor = nil, nil
     for sq, g in pairs(grid) do
         local p = prevGrid[sq]
-        if not p or p.fen ~= g.fen then
-            local isWhite = g.fen ~= string.lower(g.fen)
+        if not p or p ~= g then
+            local isWhite = g ~= string.lower(g)
             if not moverColor then
                 moverColor = isWhite and "w" or "b"
                 arrivalSq = sq
@@ -595,10 +596,10 @@ local function detectMove(grid)
     local fromSq = nil
     for sq, g in pairs(prevGrid) do
         local cur = grid[sq]
-        local wasMover = (g.fen ~= string.lower(g.fen)) == (moverColor == "w")
-        if wasMover and (not cur or cur.fen ~= g.fen) and sq ~= arrivalSq then
+        local wasMover = (g ~= string.lower(g)) == (moverColor == "w")
+        if wasMover and (not cur or cur ~= g) and sq ~= arrivalSq then
             fromSq = sq
-            if string.upper(g.fen) == "K" then break end
+            if string.upper(g) == "K" then break end
         end
     end
     lastMove = { from = fromSq, to = arrivalSq }
@@ -615,7 +616,7 @@ local function toFen(grid)
             local cell = grid[sq]
             if cell then
                 if empty > 0 then row = row .. empty empty = 0 end
-                row = row .. cell.fen
+                row = row .. cell
             else
                 empty = empty + 1
             end
@@ -624,7 +625,7 @@ local function toFen(grid)
         table.insert(rows, row)
     end
     local cast = ""
-    local function at(sq) return grid[sq] and grid[sq].fen end
+    local function at(sq) return grid[sq] end
     if at("e1") == "K" then
         if at("h1") == "R" then cast = cast .. "K" end
         if at("a1") == "R" then cast = cast .. "Q" end
@@ -643,11 +644,12 @@ gui.ResetOnSpawn = false
 gui.IgnoreGuiInset = true
 gui.Parent = PG
 
-local W = CELL * 8 + 16 + 210 + 24
-local H = 30 + CELL * 8 + 96
+local BW = CELL * 8
+local W = BW + 16
+local H = BW + 16 + 22
 local root = Instance.new("Frame")
 root.Size = UDim2.fromOffset(W, H)
-root.Position = UDim2.new(0.5, -W / 2, 0.5, -H / 2)
+root.Position = UDim2.new(0.5, -W / 2, 0.55, -H / 2)
 root.BackgroundColor3 = Color3.fromRGB(24, 21, 17)
 root.BorderSizePixel = 0
 root.Active = true
@@ -655,79 +657,15 @@ pcall(function() root.Draggable = true end)
 root.Parent = gui
 
 local corner = Instance.new("UICorner")
-corner.CornerRadius = UDim.new(0, 14)
+corner.CornerRadius = UDim.new(0, 10)
 corner.Parent = root
 
-local stroke = Instance.new("UIStroke")
-stroke.Color = Color3.fromRGB(90, 74, 38)
-stroke.Thickness = 1.4
-stroke.Transparency = 0.35
-stroke.Parent = root
-
-local title = Instance.new("TextLabel")
-title.Size = UDim2.new(0, 200, 0, 28)
-title.Position = UDim2.new(0, 16, 0, 4)
-title.BackgroundTransparency = 1
-title.Text = "♞  RoChess"
-title.TextColor3 = Color3.fromRGB(240, 197, 90)
-title.Font = Enum.Font.GothamBold
-title.TextSize = 16
-title.TextXAlignment = Enum.TextXAlignment.Left
-title.Parent = root
-
-local turnBtn = Instance.new("TextButton")
-turnBtn.Size = UDim2.new(0, 110, 0, 24)
-turnBtn.Position = UDim2.new(1, -126, 0, 6)
-turnBtn.BackgroundColor3 = Color3.fromRGB(36, 32, 26)
-turnBtn.TextColor3 = Color3.fromRGB(235, 228, 214)
-turnBtn.Font = Enum.Font.GothamBold
-turnBtn.TextSize = 11
-turnBtn.Text = "Lượt: Trắng"
-turnBtn.BorderSizePixel = 0
-turnBtn.Parent = root
-
-local turnCorner = Instance.new("UICorner")
-turnCorner.CornerRadius = UDim.new(0, 8)
-turnCorner.Parent = turnBtn
-
-local barTrack = Instance.new("Frame")
-barTrack.Size = UDim2.fromOffset(12, CELL * 8)
-barTrack.Position = UDim2.fromOffset(12, 34)
-barTrack.BackgroundColor3 = Color3.fromRGB(17, 15, 13)
-barTrack.BorderSizePixel = 0
-barTrack.Parent = root
-
-local barCorner = Instance.new("UICorner")
-barCorner.CornerRadius = UDim.new(0, 6)
-barCorner.Parent = barTrack
-
-local barWhite = Instance.new("Frame")
-barWhite.Size = UDim2.new(1, 0, 0.5, 0)
-barWhite.Position = UDim2.new(0, 0, 1, 0)
-barWhite.AnchorPoint = Vector2.new(0, 1)
-barWhite.BackgroundColor3 = Color3.fromRGB(235, 232, 225)
-barWhite.BorderSizePixel = 0
-barWhite.Parent = barTrack
-
-local barWhiteCorner = Instance.new("UICorner")
-barWhiteCorner.CornerRadius = UDim.new(0, 6)
-barWhiteCorner.Parent = barWhite
-
 local boardFrame = Instance.new("Frame")
-boardFrame.Size = UDim2.fromOffset(CELL * 8, CELL * 8)
-boardFrame.Position = UDim2.fromOffset(34, 34)
+boardFrame.Size = UDim2.fromOffset(BW, BW)
+boardFrame.Position = UDim2.fromOffset(8, 8)
 boardFrame.BackgroundColor3 = Color3.fromRGB(70, 58, 46)
 boardFrame.BorderSizePixel = 0
 boardFrame.Parent = root
-
-local boardCorner = Instance.new("UICorner")
-boardCorner.CornerRadius = UDim.new(0, 8)
-boardCorner.Parent = boardFrame
-
-local boardStroke = Instance.new("UIStroke")
-boardStroke.Color = Color3.fromRGB(60, 50, 38)
-boardStroke.Thickness = 2
-boardStroke.Parent = boardFrame
 
 local cells = {}
 for row = 1, 8 do
@@ -739,128 +677,63 @@ for row = 1, 8 do
         cell.BorderSizePixel = 0
         cell.Parent = boardFrame
         local tag = Instance.new("TextLabel")
-        tag.Size = UDim2.new(1, 0, 0, 10)
-        tag.Position = UDim2.new(0, 0, 1, -10)
+        tag.Size = UDim2.new(1, 0, 1, 0)
         tag.BackgroundTransparency = 1
         tag.Text = string.sub("abcdefgh", col, col) .. (9 - row)
-        tag.TextSize = 8
+        tag.TextSize = 7
         tag.TextColor3 = (row + col) % 2 == 0 and Color3.fromRGB(150, 111, 78) or Color3.fromRGB(236, 220, 190)
         tag.Font = Enum.Font.Gotham
+        tag.TextTransparency = 0.35
         tag.Parent = cell
         cells[string.sub("abcdefgh", col, col) .. (9 - row)] = cell
     end
 end
 
-local RX = 34 + CELL * 8 + 14
-local engLbl = Instance.new("TextLabel")
-engLbl.Size = UDim2.new(0, 200, 0, 14)
-engLbl.Position = UDim2.fromOffset(RX, 36)
-engLbl.BackgroundTransparency = 1
-engLbl.Text = "ENGINE GLORY · NATIVE"
-engLbl.TextColor3 = Color3.fromRGB(130, 120, 105)
-engLbl.Font = Enum.Font.GothamBold
-engLbl.TextSize = 10
-engLbl.TextXAlignment = Enum.TextXAlignment.Left
-engLbl.Parent = root
-
-local evalLbl = Instance.new("TextLabel")
-evalLbl.Size = UDim2.new(0, 200, 0, 30)
-evalLbl.Position = UDim2.fromOffset(RX, 50)
-evalLbl.BackgroundTransparency = 1
-evalLbl.Text = "—"
-evalLbl.TextColor3 = Color3.fromRGB(240, 197, 90)
-evalLbl.Font = Enum.Font.GothamBold
-evalLbl.TextSize = 24
-evalLbl.TextXAlignment = Enum.TextXAlignment.Left
-evalLbl.Parent = root
-
-local bestLbl = Instance.new("TextLabel")
-bestLbl.Size = UDim2.new(0, 200, 0, 14)
-bestLbl.Position = UDim2.fromOffset(RX, 88)
-bestLbl.BackgroundTransparency = 1
-bestLbl.Text = "NƯỚC TỐT NHẤT"
-bestLbl.TextColor3 = Color3.fromRGB(130, 120, 105)
-bestLbl.Font = Enum.Font.GothamBold
-bestLbl.TextSize = 10
-bestLbl.TextXAlignment = Enum.TextXAlignment.Left
-bestLbl.Parent = root
-
-local moveLbl = Instance.new("TextLabel")
-moveLbl.Size = UDim2.new(0, 200, 0, 34)
-moveLbl.Position = UDim2.fromOffset(RX, 102)
-moveLbl.BackgroundTransparency = 1
-moveLbl.Text = "…"
-moveLbl.TextColor3 = Color3.fromRGB(96, 190, 120)
-moveLbl.Font = Enum.Font.GothamBold
-moveLbl.TextSize = 26
-moveLbl.TextXAlignment = Enum.TextXAlignment.Left
-moveLbl.Parent = root
-
-local contLbl = Instance.new("TextLabel")
-contLbl.Size = UDim2.new(0, 200, 0, 26)
-contLbl.Position = UDim2.fromOffset(RX, 138)
-contLbl.BackgroundTransparency = 1
-contLbl.Text = ""
-contLbl.TextColor3 = Color3.fromRGB(150, 140, 125)
-contLbl.Font = Enum.Font.Code
-contLbl.TextSize = 10
-contLbl.TextXAlignment = Enum.TextXAlignment.Left
-contLbl.TextWrapped = true
-contLbl.Parent = root
-
-local fenLbl = Instance.new("TextLabel")
-fenLbl.Size = UDim2.new(0, 200, 0, 66)
-fenLbl.Position = UDim2.fromOffset(RX, 168)
-fenLbl.BackgroundColor3 = Color3.fromRGB(19, 17, 15)
-fenLbl.TextColor3 = Color3.fromRGB(140, 150, 135)
-fenLbl.Font = Enum.Font.Code
-fenLbl.TextSize = 9
-fenLbl.TextXAlignment = Enum.TextXAlignment.Left
-fenLbl.TextYAlignment = Enum.TextYAlignment.Top
-fenLbl.TextWrapped = true
-fenLbl.Text = ""
-fenLbl.Parent = root
-
-local fenCorner = Instance.new("UICorner")
-fenCorner.CornerRadius = UDim.new(0, 8)
-fenCorner.Parent = fenLbl
-
 local statLbl = Instance.new("TextLabel")
-statLbl.Size = UDim2.new(0, CELL * 8, 0, 16)
-statLbl.Position = UDim2.fromOffset(34, 34 + CELL * 8 + 8)
+statLbl.Size = UDim2.new(1, -40, 0, 18)
+statLbl.Position = UDim2.new(0, 10, 1, -20)
 statLbl.BackgroundTransparency = 1
 statLbl.Text = "chờ bàn cờ…"
-statLbl.TextColor3 = Color3.fromRGB(130, 120, 105)
+statLbl.TextColor3 = Color3.fromRGB(235, 228, 214)
 statLbl.Font = Enum.Font.Gotham
-statLbl.TextSize = 11
+statLbl.TextSize = 10
 statLbl.TextXAlignment = Enum.TextXAlignment.Left
 statLbl.Parent = root
 
-local function mkBtn(text, x, y, w)
+local function mkMini(text, x)
     local b = Instance.new("TextButton")
-    b.Size = UDim2.new(0, w, 0, 26)
-    b.Position = UDim2.new(0, x, 0, y)
-    b.BackgroundColor3 = Color3.fromRGB(226, 177, 60)
-    b.TextColor3 = Color3.fromRGB(34, 26, 6)
+    b.Size = UDim2.fromOffset(16, 16)
+    b.Position = UDim2.new(1, x, 1, -19)
+    b.BackgroundColor3 = Color3.fromRGB(44, 38, 30)
+    b.TextColor3 = Color3.fromRGB(235, 228, 214)
     b.Font = Enum.Font.GothamBold
-    b.TextSize = 10
+    b.TextSize = 11
     b.Text = text
     b.BorderSizePixel = 0
     b.Parent = root
     local c = Instance.new("UICorner")
-    c.CornerRadius = UDim.new(0, 8)
+    c.CornerRadius = UDim.new(0, 5)
     c.Parent = b
     return b
 end
 
-local function clearCellArt(cell)
-    for _, c in ipairs(cell:GetChildren()) do
-        if not c:IsA("TextLabel") then c:Destroy() end
-    end
-end
+mkMini("⇄", -56).MouseButton1Click:Connect(function()
+    FLIP = not FLIP
+    lastSig = ""
+    statLbl.Text = FLIP and "đen dưới" or "trắng dưới"
+end)
+
+mkMini("×", -34).MouseButton1Click:Connect(function()
+    dead = true
+    gui:Destroy()
+end)
 
 local function clearBoardArt()
-    for _, cell in pairs(cells) do clearCellArt(cell) end
+    for _, cell in pairs(cells) do
+        for _, c in ipairs(cell:GetChildren()) do
+            if not c:IsA("TextLabel") then c:Destroy() end
+        end
+    end
     for _, c in ipairs(boardFrame:GetChildren()) do
         if c.Name == "ov" or c.Name == "glArrow" or c.Name == "glDot" then c:Destroy() end
     end
@@ -889,53 +762,59 @@ local function drawArrow(fromSq, toSq)
     local x2, y2 = centerOf(toSq)
     local dx, dy = x2 - x1, y2 - y1
     local len = math.sqrt(dx * dx + dy * dy)
-    if len < 20 then return end
+    if len < 12 then return end
     local ang = math.deg(math.atan2(dy, dx))
     local line = Instance.new("Frame")
     line.Name = "glArrow"
     line.AnchorPoint = Vector2.new(0.5, 0.5)
     line.Position = UDim2.fromOffset(x1 + dx / 2, y1 + dy / 2)
-    line.Size = UDim2.fromOffset(len - 16, 5)
+    line.Size = UDim2.fromOffset(len - 10, 3)
     line.BackgroundColor3 = Color3.fromRGB(60, 170, 90)
-    line.BackgroundTransparency = 0.15
+    line.BackgroundTransparency = 0.12
     line.BorderSizePixel = 0
     line.Rotation = ang
     line.ZIndex = 6
     line.Parent = boardFrame
     local c = Instance.new("UICorner")
-    c.CornerRadius = UDim.new(0, 3)
+    c.CornerRadius = UDim.new(0, 2)
     c.Parent = line
     local head = Instance.new("Frame")
     head.Name = "glDot"
     head.AnchorPoint = Vector2.new(0.5, 0.5)
     head.Position = UDim2.fromOffset(x2, y2)
-    head.Size = UDim2.fromOffset(13, 13)
+    head.Size = UDim2.fromOffset(9, 9)
     head.BackgroundColor3 = Color3.fromRGB(60, 170, 90)
-    head.BackgroundTransparency = 0.1
+    head.BackgroundTransparency = 0.08
     head.BorderSizePixel = 0
     head.ZIndex = 6
     head.Rotation = 45
     head.Parent = boardFrame
     local hc = Instance.new("UICorner")
-    hc.CornerRadius = UDim.new(0, 3)
+    hc.CornerRadius = UDim.new(0, 2)
     hc.Parent = head
 end
 
+local function drawLastMove()
+    if lastMove and cells[lastMove.from] and cells[lastMove.to] then
+        overlay(cells[lastMove.from], Color3.fromRGB(230, 190, 70), 3)
+        overlay(cells[lastMove.to], Color3.fromRGB(230, 190, 70), 3)
+    end
+end
+
+local function fmtNodes(n)
+    if n >= 1000000 then return string.format("%.1fM", n / 1000000) end
+    return string.format("%.0fk", n / 1000)
+end
+
 local function applyResult(e)
-    evalLbl.Text = e.txt
-    moveLbl.Text = e.from .. " → " .. e.to
-    contLbl.Text = e.cont
-    barWhite.Size = UDim2.new(1, 0, winFrac(e.cp), 0)
     clearBoardArt()
+    drawLastMove()
     if cells[e.from] and cells[e.to] then
         overlay(cells[e.from], Color3.fromRGB(60, 170, 90), 4)
         overlay(cells[e.to], Color3.fromRGB(60, 170, 90), 4)
         drawArrow(e.from, e.to)
     end
-end
-
-local function fmtNodes(n)
-    return string.format("%.0fk", n / 1000)
+    statLbl.Text = e.from .. "→" .. e.to .. " · " .. e.txt .. " · d" .. e.depth .. " · " .. fmtNodes(e.nodes)
 end
 
 local function askEngine(fen)
@@ -949,16 +828,17 @@ local function askEngine(fen)
         return
     end
     engBusy = true
-    statLbl.Text = "engine đang tính…"
+    statLbl.Text = "đang tính…"
     task.spawn(function()
         local r = nil
-        pcall(function() r = ENGINE.think(fen, 1200) end)
+        pcall(function() r = ENGINE.think(fen, 500) end)
         engBusy = false
         local nxt = engPending
         engPending = nil
         if nxt then
             task.spawn(function() askEngine(nxt) end)
         end
+        if dead then return end
         if r then
             local stmW = string.find(fen, " w ", 1, true) ~= nil
             local wc = stmW and r.score or -r.score
@@ -972,15 +852,14 @@ local function askEngine(fen)
             local e = {
                 from = string.sub(r.uci, 1, 2),
                 to = string.sub(r.uci, 3, 4),
-                cp = clamp(wc, -2000, 2000),
                 txt = txt,
-                cont = "d" .. r.depth .. " · " .. fmtNodes(r.nodes),
+                depth = r.depth,
+                nodes = r.nodes,
             }
             engCache[fen] = e
             applyResult(e)
-            statLbl.Text = "xong · " .. e.cont
         else
-            statLbl.Text = "không có nước (hết ván?)"
+            statLbl.Text = "không có nước"
         end
     end)
 end
@@ -988,84 +867,33 @@ end
 local function render()
     local grid = readGrid()
     if not grid or not next(grid) then
-        if lastSig ~= "" then statLbl.Text = "bàn game đang ẩn — giữ thế cũ" end
+        missBoard = missBoard + 1
+        if missBoard >= 2 and lastSig ~= "" then
+            lastSig = ""
+            prevGrid = nil
+            lastMove = nil
+            clearBoardArt()
+            statLbl.Text = "chờ ván mới…"
+        end
         return
     end
+    missBoard = 0
     local sig = {}
-    for sq, g in pairs(grid) do table.insert(sig, sq .. g.fen) end
+    for sq, g in pairs(grid) do table.insert(sig, sq .. g) end
     table.sort(sig)
     sig = table.concat(sig, ",")
     if sig == lastSig then return end
-    local fresh = lastSig ~= ""
     lastSig = sig
     detectMove(grid)
     prevGrid = grid
     clearBoardArt()
-    for sq, cell in pairs(cells) do clearCellArt(cell) end
-    for sq, g in pairs(grid) do
-        local cell = cells[sq]
-        if cell then
-            local img = Instance.new("ImageLabel")
-            img.Name = "pc"
-            img.Size = UDim2.fromScale(.9, .9)
-            img.Position = UDim2.new(.05, 0, .05, 0)
-            img.BackgroundTransparency = 1
-            img.Image = g.img.Image
-            img.ZIndex = 2
-            img.Parent = cell
-        end
-    end
-    if lastMove and cells[lastMove.from] and cells[lastMove.to] then
-        overlay(cells[lastMove.from], Color3.fromRGB(230, 190, 70), 3)
-        overlay(cells[lastMove.to], Color3.fromRGB(230, 190, 70), 3)
-    end
-    local fen = toFen(grid)
-    fenLbl.Text = fen
-    local nw, nb = 0, 0
-    for _, g in pairs(grid) do
-        if g.fen == string.lower(g.fen) then nb = nb + 1 else nw = nw + 1 end
-    end
-    turnBtn.Text = "Lượt: " .. ((turnOverride or turn) == "w" and "Trắng" or "Đen")
-    statLbl.Text = string.format("%d trắng · %d đen", nw, nb)
-    if fresh then askEngine(fen) end
+    drawLastMove()
+    askEngine(toFen(grid))
 end
 
-turnBtn.MouseButton1Click:Connect(function()
-    turnOverride = (turnOverride or turn) == "w" and "b" or "w"
-    local grid = readGrid()
-    if grid then
-        local fen = toFen(grid)
-        fenLbl.Text = fen
-        turnBtn.Text = "Lượt: " .. (turnOverride == "w" and "Trắng" or "Đen")
-        askEngine(fen)
-    end
-end)
-
-mkBtn("Tính nước", 34, H - 36, 78).MouseButton1Click:Connect(function()
-    local grid = readGrid()
-    if grid then askEngine(toFen(grid)) end
-end)
-
-mkBtn("Copy FEN", 118, H - 36, 74).MouseButton1Click:Connect(function()
-    local grid = readGrid()
-    if grid then statLbl.Text = clip(toFen(grid)) and "đã copy FEN" or "không có clipboard" end
-end)
-
-mkBtn("Lật", 198, H - 36, 44).MouseButton1Click:Connect(function()
-    FLIP = not FLIP
-    lastSig = ""
-    statLbl.Text = FLIP and "đã lật hướng đọc (đen dưới)" or "hướng chuẩn (trắng dưới)"
-end)
-
-mkBtn("Rescan", 248, H - 36, 56).MouseButton1Click:Connect(function()
-    lastSig = ""
-    prevGrid = nil
-    lastMove = nil
-end)
-
 task.spawn(function()
-    while true do
-        task.wait(1.5)
+    while not dead do
+        task.wait(0.5)
         pcall(render)
     end
 end)
