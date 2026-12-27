@@ -1,0 +1,24 @@
+{
+  "candidates": [
+    {
+      "filename": "nn-1a298aa575a0.nnue",
+      "download_url": "https://tests.stockfishchess.org/api/nn/nn-1a298aa575a0.nnue",
+      "source": "official-stockfish/Stockfish evaluate.h at tag + tests.stockfishchess.org",
+      "author": "Stockfish project (nnue-pytorch trainer)",
+      "date": null,
+      "sha256": "1a298aa575a085434d29027978dc36867fe9c5bcea9376654b7a8eba1e52dfc2",
+      "sha256_prefix_from_filename": "1a298aa575a0",
+      "architecture_hash": "0xA85B2205 (computed from sf_19 source hashes; verified in dump step)",
+      "compatible_commit": "edb0d9db6731067ec50ce619ff372b463bc4dd5d",
+      "compatible_commit_source": "git-ls-remote",
+      "stockfish_tag": "sf_19",
+      "network_type": "default",
+      "test_result": "default net of the release; locally verified by building sf_19 and running UCI eval (see docs/network-research.md)",
+      "test_url": "https://tests.stockfishchess.org/",
+      "license": "Stockfish source is GPL-3.0 (COPYING at sf_19). Net redistribution terms must be re-verified before publishing chunks.",
+      "status": "VERIFIED",
+      "download_size": 98511183,
+      "download_source": "https://tests.stockfishchess.org/api/nn/nn-1a298aa575a0.nnue"
+    }
+  ]
+}

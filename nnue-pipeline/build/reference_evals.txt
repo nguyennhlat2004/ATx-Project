@@ -1,0 +1,28 @@
+Reference NNUE evals from locally built Stockfish sf_19 (commit edb0d9db6731067ec50ce619ff372b463bc4dd5d)
+net: nn-1a298aa575a0.nnue sha256=1a298aa575a085434d29027978dc36867fe9c5bcea9376654b7a8eba1e52dfc2
+
+startpos: rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1
+after_e4: rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1
+italian: r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4
+middlegame: r2q1rk1/pp1bppbp/2np1np1/8/3NP3/2N1BP2/PPP3PP/R2QKB1R w KQ - 0 9
+endgame_kqkp: 8/8/4k3/8/4KPP1/8/8/8 w - - 0 1
+kiwipete: r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1
+
+NNUE evaluation          -1 (side to move, internal units)
+NNUE evaluation        +0.00 (white side)
+Final evaluation      +0.00 (white side) [with scaled NNUE, ...]
+NNUE evaluation          -60 (side to move, internal units)
+NNUE evaluation        +0.21 (white side)
+Final evaluation      +0.27 (white side) [with scaled NNUE, ...]
+NNUE evaluation          +154 (side to move, internal units)
+NNUE evaluation        +0.54 (white side)
+Final evaluation      +0.68 (white side) [with scaled NNUE, ...]
+NNUE evaluation          -25 (side to move, internal units)
+NNUE evaluation        -0.09 (white side)
+Final evaluation      -0.11 (white side) [with scaled NNUE, ...]
+NNUE evaluation          +2057 (side to move, internal units)
+NNUE evaluation        +5.98 (white side)
+Final evaluation      +5.45 (white side) [with scaled NNUE, ...]
+NNUE evaluation          -560 (side to move, internal units)
+NNUE evaluation        -1.98 (white side)
+Final evaluation      -2.48 (white side) [with scaled NNUE, ...]

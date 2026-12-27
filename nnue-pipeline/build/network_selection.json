@@ -1,0 +1,8 @@
+{
+  "selected": "nn-1a298aa575a0.nnue",
+  "classification": "BEST_OFFICIAL_DEFAULT",
+  "strategy": "tested",
+  "evidence_minimum": "sha256-prefix+source-tag",
+  "note": "SF19 evaluate.h defines a single EvalFileDefaultName (no big/small dual net). Other candidates are not promoted without benchmark evidence.",
+  "fishtest": "listed as source (https://tests.stockfishchess.org/tests); candidates are not enumerated by this tool"
+}

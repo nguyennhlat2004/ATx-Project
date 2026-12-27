@@ -1,0 +1,31 @@
+{
+  "stockfish_version": "19",
+  "selection": {
+    "strategy": "strongest-compatible",
+    "require_test_evidence": true,
+    "require_verified_hash": true
+  },
+  "conversion": {
+    "format": "LNNUE-CHUNKS-1",
+    "version": 1,
+    "preserve_quantization": true,
+    "chunk_size": 1048576,
+    "encoding": "auto"
+  },
+  "hosting": {
+    "provider": "github",
+    "repository": "nguyennhlat2004/ATx-Project",
+    "target": "nnue-pipeline/chunks (to be published; needs a fresh fine-grained token)",
+    "verify_remote": true
+  },
+  "runtime": {
+    "engine": "luau",
+    "buffer": true,
+    "incremental": true,
+    "remote_loading": true
+  },
+  "validation": {
+    "require_reference_match": true,
+    "random_positions": 1000
+  }
+}
