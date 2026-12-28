@@ -1,39 +1,42 @@
 --[[
-    RoChess - DO MÀU Ô ĐÃ MOVE (197,194,241)
+    RoChess - DO MAU O DA MOVE (197,194,241) v2 - QUET TOAN BO PlayerGui
     ---------------------------------------------------------------
-    Mục đích: tìm mọi object trong PlayerGui.ChessUI đang dùng màu
-    tím nhạt RGB(197,194,241) - màu đánh dấu ô vừa đi trong RoChess.
+    Muc dich: tim moi object trong PlayerGui (khong chi ChessUI)
+    dang dung mau tim nhat RGB(197,194,241) - mau danh dau o vua di.
 
-    Cách dùng: chạy script này khi đang ở trong game RoChess
-    (bật console executor / phím F9 để xem output).
-
-    Script gồm 2 phần:
-      1) Quét ngay: liệt kê mọi object đang mang màu đích + path đầy đủ.
-      2) Canh trực tiếp: bạn đi 1 nước cờ, object nào đổi sang màu này
-         sẽ in ra ngay (kể cả khi lúc quét chưa có nước nào được tô).
+    Cach dung: chay khi dang o trong game RoChess, mo console (F9
+    hoac log cua executor). Script se:
+      1) In cau truc top-level cua PlayerGui.
+      2) Quet toan bo descendant: HIT = khop mau (sai lech <=12/kênh),
+         NEAR = gan mau (<=40/kênh) de doi chieu.
+      3) In bang mau BackgroundColor3 pho bien nhat (phong khi mau
+         thuc te lech khoi anh chup).
+      4) Canh lien tuc: di thu mot nuoc co trong game, object nao
+         doi sang mau nay se in ra ngay.
 ]]
 
 local Players   = game:GetService("Players")
 local playerGui = Players.LocalPlayer:WaitForChild("PlayerGui")
-local chessUI   = playerGui:WaitForChild("ChessUI", 15)
 
-if not chessUI then
-    warn("[FindColor] Không tìm thấy PlayerGui.ChessUI - bạn đang ở trong game RoChess chưa?")
-    return
+-- Mau dich tu anh chup: RGB(197, 194, 241) = #C5C2F1
+local TARGET   = Color3.fromRGB(197, 194, 241)
+local HIT_TOL  = 12  -- sai lech toi da moi kenh de tinh la TRUNG
+local NEAR_TOL = 40  -- sai lech toi da de tinh la GAN (in ra de soi)
+
+local function colorDist(c)
+    if typeof(c) ~= "Color3" then return 999 end
+    return math.max(
+        math.abs(c.R - TARGET.R),
+        math.abs(c.G - TARGET.G),
+        math.abs(c.B - TARGET.B)) * 255
 end
 
--- Màu đích lấy từ ảnh chụp: RGB(197, 194, 241) = #C5C2F1
-local TARGET = Color3.fromRGB(197, 194, 241)
-local TOL    = 12 -- dung sai mỗi kênh (0-255), phòng khi game dùng Tween/làm tròn
-
-local function colorMatch(c)
-    if typeof(c) ~= "Color3" then return false end
-    return math.abs(c.R - TARGET.R) * 255 <= TOL
-       and math.abs(c.G - TARGET.G) * 255 <= TOL
-       and math.abs(c.B - TARGET.B) * 255 <= TOL
+local function rgbStr(c)
+    return string.format("RGB(%d,%d,%d)",
+        math.round(c.R * 255), math.round(c.G * 255), math.round(c.B * 255))
 end
 
-local function describe(inst, propName, color)
+local function line(inst, prop, color, tag)
     local extra = ""
     if inst:IsA("GuiObject") then
         extra = string.format(" | AbsPos=(%d,%d) AbsSize=(%d,%d)",
@@ -42,76 +45,155 @@ local function describe(inst, propName, color)
         local ok, tr = pcall(function() return inst.BackgroundTransparency end)
         if ok then extra ..= string.format(" BgTrans=%.2f", tr) end
     end
-    print(string.format("[TRÚNG MÀU] %s.%s = RGB(%d,%d,%d) | Class=%s | Path=%s%s",
-        inst.Name, propName,
-        math.round(color.R * 255), math.round(color.G * 255), math.round(color.B * 255),
+    print(string.format("[%s] %s.%s = %s (lech %.0f) | Class=%s | Path=%s%s",
+        tag, inst.Name, prop, rgbStr(color), colorDist(color),
         inst.ClassName, inst:GetFullName(), extra))
 end
 
--- Kiểm tra 1 object: BackgroundColor3 / ImageColor3 / UIStroke.Color
-local function checkInstance(inst)
+-- Tra ve danh sach {prop=..., val=..., near=bool} khop/ gần màu đích
+local function probe(inst)
+    local out = {}
+    local function test(prop, val)
+        local d = colorDist(val)
+        if d <= HIT_TOL then
+            out[#out + 1] = { prop = prop, val = val, near = false }
+        elseif d <= NEAR_TOL then
+            out[#out + 1] = { prop = prop, val = val, near = true }
+        end
+    end
     if inst:IsA("GuiObject") then
         local ok, bg = pcall(function() return inst.BackgroundColor3 end)
-        if ok and colorMatch(bg) then describe(inst, "BackgroundColor3", bg) end
+        if ok then test("BackgroundColor3", bg) end
     end
     if inst:IsA("ImageLabel") or inst:IsA("ImageButton") then
         local ok, ic = pcall(function() return inst.ImageColor3 end)
-        if ok and colorMatch(ic) then describe(inst, "ImageColor3", ic) end
+        if ok then test("ImageColor3", ic) end
     end
     if inst:IsA("UIStroke") then
-        if colorMatch(inst.Color) then describe(inst, "Color", inst.Color) end
+        test("Color", inst.Color)
+    end
+    return out
+end
+
+---------------------------------------------------------------
+-- 1) CẤU TRÚC TOP-LEVEL CỦA PlayerGui
+---------------------------------------------------------------
+print("===== [FindColor v2] Cấu trúc PlayerGui =====")
+local totalDesc = 0
+for _, ch in ipairs(playerGui:GetChildren()) do
+    local n = #ch:GetDescendants()
+    totalDesc += n
+    print(string.format("  %-40s [%s] descendants=%d", ch.Name, ch.ClassName, n))
+end
+print(string.format("  TONG descendant (khong tinh top-level): %d", totalDesc))
+
+---------------------------------------------------------------
+-- 2) QUÉT TOÀN BỘ + HISTOGRAM MÀU PHỔ BIẾN
+---------------------------------------------------------------
+print("===== [FindColor v2] Quet toan bo PlayerGui... =====")
+local histogram = {} -- "r,g,b" -> {n=count, ex=path}
+local seenHit = {}
+local hitCount, nearCount = 0, 0
+
+local function scanOnce(quietNear)
+    for _, inst in ipairs(playerGui:GetDescendants()) do
+        if inst:IsA("GuiObject") then
+            local ok, bg = pcall(function() return inst.BackgroundColor3 end)
+            if ok and typeof(bg) == "Color3" then
+                local key = string.format("%d,%d,%d",
+                    math.round(bg.R * 255), math.round(bg.G * 255), math.round(bg.B * 255))
+                local h = histogram[key]
+                if not h then
+                    h = { n = 0, ex = inst:GetFullName() }
+                    histogram[key] = h
+                end
+                h.n += 1
+            end
+        end
+        for _, m in ipairs(probe(inst)) do
+            local key = inst:GetFullName() .. "|" .. m.prop
+            if m.near then
+                if not quietNear and nearCount < 40 then
+                    nearCount += 1
+                    line(inst, m.prop, m.val, "GAN MAU")
+                end
+            else
+                if not seenHit[key] then
+                    seenHit[key] = true
+                    hitCount += 1
+                    line(inst, m.prop, m.val, "TRUNG MAU")
+                end
+            end
+        end
     end
 end
 
----------------------------------------------------------------
--- PHẦN 1: QUÉT NGAY
----------------------------------------------------------------
-print("===== [FindColor] Bắt đầu quét ChessUI =====")
-local found = 0
-for _, inst in ipairs(chessUI:GetDescendants()) do
-    checkInstance(inst)
-    found += 1
+scanOnce(false)
+
+-- Bảng màu phổ biến nhất (để đối chiếu nếu màu thật khác ảnh chụp)
+local histList = {}
+for k, v in pairs(histogram) do
+    histList[#histList + 1] = { key = k, n = v.n, ex = v.ex }
 end
-print(string.format("===== [FindColor] Đã quét %d object. Giờ hãy ĐI 1 NƯỚC CỜ trong game để bắt quả tang =====", found))
+table.sort(histList, function(a, b) return a.n > b.n end)
+print("===== [FindColor v2] Top 15 mau BackgroundColor3 pho bien nhat =====")
+for i = 1, math.min(15, #histList) do
+    local h = histList[i]
+    print(string.format("  #%d RGB(%s) x%d | vd: %s", i, h.key, h.n, h.ex))
+end
+print(string.format("Tong ket quet dau: HIT=%d NEAR=%d. Gio di thu 1 nuoc co de bat luc doi mau.", hitCount, nearCount))
 
 ---------------------------------------------------------------
--- PHẦN 2: CANH TRỰC TIẾP (bắt object đổi màu khi có nước đi)
+-- 3) CANH LIEN TUC: property-changed + quet dinh ky + object moi
 ---------------------------------------------------------------
 local watched = {}
-
 local function watch(inst)
     if watched[inst] then return end
     watched[inst] = true
-
-    if inst:IsA("GuiObject") then
-        inst:GetPropertyChangedSignal("BackgroundColor3"):Connect(function()
-            if colorMatch(inst.BackgroundColor3) then
-                describe(inst, "BackgroundColor3(đổi)", inst.BackgroundColor3)
-            end
+    local function hook(sigName, prop, getter)
+        local ok, sig = pcall(function()
+            return inst:GetPropertyChangedSignal(sigName)
         end)
+        if ok and sig then
+            sig:Connect(function()
+                local ok2, v = pcall(getter)
+                if ok2 and colorDist(v) <= HIT_TOL then
+                    line(inst, prop .. "(doi)", v, "TRUNG MAU")
+                end
+            end)
+        end
+    end
+    if inst:IsA("GuiObject") then
+        hook("BackgroundColor3", "BackgroundColor3", function() return inst.BackgroundColor3 end)
     end
     if inst:IsA("ImageLabel") or inst:IsA("ImageButton") then
-        inst:GetPropertyChangedSignal("ImageColor3"):Connect(function()
-            if colorMatch(inst.ImageColor3) then
-                describe(inst, "ImageColor3(đổi)", inst.ImageColor3)
-            end
-        end)
+        hook("ImageColor3", "ImageColor3", function() return inst.ImageColor3 end)
     end
     if inst:IsA("UIStroke") then
-        inst:GetPropertyChangedSignal("Color"):Connect(function()
-            if colorMatch(inst.Color) then
-                describe(inst, "Color(đổi)", inst.Color)
-            end
-        end)
+        hook("Color", "Color", function() return inst.Color end)
     end
 end
 
-for _, inst in ipairs(chessUI:GetDescendants()) do
+for _, inst in ipairs(playerGui:GetDescendants()) do
     watch(inst)
 end
 
-chessUI.DescendantAdded:Connect(function(inst)
-    task.defer(watch, inst)
+playerGui.DescendantAdded:Connect(function(inst)
+    task.defer(function()
+        watch(inst)
+        for _, m in ipairs(probe(inst)) do
+            if not m.near then
+                line(inst, m.prop, m.val, "TRUNG MAU(moi)")
+            end
+        end
+    end)
 end)
 
-print("[FindColor] Đang canh... đi thử 1 nước cờ trong RoChess rồi xem console.")
+task.spawn(function()
+    while true do
+        task.wait(1.5)
+        scanOnce(true) -- rescan im lặng: chỉ in HIT mới
+    end
+end)
+
+print("[FindColor v2] Dang canh toan PlayerGui... hay di 1 nuoc co trong RoChess roi xem console.")
