@@ -1,3 +1,734 @@
+-- =====================================================================
+--  NNUE inference (Stockfish 19 net, exact port - see nnue-pipeline/)
+--  Weights are downloaded at runtime from this repo:
+--    nnue-pipeline/chunks/manifest.json + chunk_0000.bin .. chunk_0109.bin
+--  (110 chunks, ~115MB total, LNNUE-CHUNKS-1 format). While downloading
+--  (or if the download fails) the engine falls back to the built-in
+--  material+PST evaluation and the status line says so loudly.
+-- =====================================================================
+local NNUE = (function()
+-- NNUE_Inference.lua
+-- Exact Stockfish 19 NNUE inference (net nn-1a298aa575a0) in pure Lua/Luau.
+--
+-- Semantics mirror sf_19 source (scalar/native order) and were validated
+-- bit-exactly against Stockfish and the Python reference (nnue_ref.py):
+--   features   HalfKAv2_hm (PSQ 22528) + FullThreats (59808) + PP_3Wide (4560)
+--   transformer acc = biases + sum(feature rows); pair-product /512; PSQT diff/2
+--   stack       fc0 1024->32 [SqrClippedReLU(wsb=7) | ClippedReLU(wsb=7)] 64
+--               fc1 64->32   [SqrClippedReLU(wsb=6) | ClippedReLU(wsb=6)] -> concat 128
+--               fc2 128->1 + skip (fc0[30]-fc0[31]); positional = trunc(fwd*9600/16384)
+--   value       trunc(psqt/16) + trunc(positional/16), side-to-move internal units
+--
+-- Weights stay in one concatenated binary string (the LNNUE-CHUNKS-1 payload);
+-- rows are read on demand with string.byte. Only small tensors (biases, FC
+-- layers) are decoded into Lua tables at init. The FT accumulator (+PSQT) is
+-- maintained incrementally: refresh() rebuilds it, sync() diffs feature lists.
+--
+-- Board format (bd): table indexed by square 0..63 (a1=0 .. h8=63);
+--   bd[sq] = pc encoded as color*8+type, type: P=1 N=2 B=3 R=4 Q=5 K=6,
+--   color 0 = white, 1 = black; 0/nil = empty.
+--
+-- Transport is injected: the caller downloads the manifest + chunks, builds
+-- the payload string, and calls NNUE.init(payload, offsets) where offsets maps
+-- tensor name -> 0-based byte offset (from the manifest).
+
+local NNUE = {}
+
+-- ============================ constants ============================
+local L1 = 1024
+local PSQT_BUCKETS = 8
+local THREAT_DIMS = 59808
+local PAIR_DIMS = 4560
+local PSQ_DIMS = 22528
+
+local function ptype(pc) return pc % 8 end
+local function pcolor(pc) return pc >= 8 and 1 or 0 end
+
+-- HalfKA PSI tables, indexed [persp 0/1][pc]
+local PSI = {
+  { [1]=0, [2]=128, [3]=256, [4]=384, [5]=512, [6]=640,
+    [9]=64, [10]=192, [11]=320, [12]=448, [13]=576, [14]=640 },
+  { [1]=64, [2]=192, [3]=320, [4]=448, [5]=576, [6]=640,
+    [9]=0, [10]=128, [11]=256, [12]=384, [13]=512, [14]=640 },
+}
+local KB_VAL = {
+  28,29,30,31,31,30,29,28,
+  24,25,26,27,27,26,25,24,
+  20,21,22,23,23,22,21,20,
+  16,17,18,19,19,18,17,16,
+  12,13,14,15,15,14,13,12,
+   8, 9,10,11,11,10, 9, 8,
+   4, 5, 6, 7, 7, 6, 5, 4,
+   0, 1, 2, 3, 3, 2, 1, 0,
+} -- indexed 1..64 (square+1)
+
+-- xor with k in {0,7,56,63}: flips file (k%8==7) and/or rank (k>=8)
+local function applyXor(sq, k)
+  if k == 0 then return sq end
+  local f = sq % 8
+  local r = (sq - f) / 8
+  if k % 8 == 7 then f = 7 - f end
+  if k >= 8 then r = 7 - r end
+  return r * 8 + f
+end
+
+local function hkOrient(ksq) -- HalfKA OrientTBL: file a-d -> 7, e-h -> 0
+  return (ksq % 8) < 4 and 7 or 0
+end
+local function ftOrient(ksq) -- FullThreats OrientTBL: file a-d -> 0, e-h -> 7
+  return (ksq % 8) <= 3 and 0 or 7
+end
+
+local function hkIndex(persp, sq, pc, ksq)
+  local flip = 56 * persp
+  return applyXor(applyXor(sq, hkOrient(ksq)), flip)
+      + PSI[persp + 1][pc]
+      + KB_VAL[applyXor(ksq, flip) + 1] * 704
+end
+
+-- ============================ attack tables ============================
+local KNIGHT_D = {{1,2},{2,1},{-1,2},{-2,1},{1,-2},{2,-1},{-1,-2},{-2,-1}}
+local KING_D = {{1,0},{-1,0},{0,1},{0,-1},{1,1},{1,-1},{-1,1},{-1,-1}}
+local DIAG_D = {{1,1},{1,-1},{-1,1},{-1,-1}}
+local STR_D = {{1,0},{-1,0},{0,1},{0,-1}}
+
+local function pseudoAttacks(pc, sq)
+  local pt = ptype(pc)
+  local f = sq % 8
+  local r = (sq - f) / 8
+  local out = {}
+  local n = 0
+  local function push(nf, nr)
+    if nf >= 0 and nf < 8 and nr >= 0 and nr < 8 then
+      n = n + 1
+      out[n] = nr * 8 + nf
+    end
+  end
+  if pt == 1 then
+    local dr = pcolor(pc) == 0 and 1 or -1
+    push(f - 1, r + dr)
+    push(f + 1, r + dr)
+  elseif pt == 2 then
+    for i = 1, 8 do push(f + KNIGHT_D[i][1], r + KNIGHT_D[i][2]) end
+  elseif pt == 6 then
+    for i = 1, 8 do push(f + KING_D[i][1], r + KING_D[i][2]) end
+  else
+    local dirs = (pt == 3) and DIAG_D or (pt == 4) and STR_D or nil
+    local function ray(dirs, nd)
+      for i = 1, nd do
+        local df, dr = dirs[i][1], dirs[i][2]
+        local nf, nr = f + df, r + dr
+        while nf >= 0 and nf < 8 and nr >= 0 and nr < 8 do
+          n = n + 1
+          out[n] = nr * 8 + nf
+          nf = nf + df
+          nr = nr + dr
+        end
+      end
+    end
+    if dirs then
+      ray(dirs, 4)
+    else -- queen
+      ray(DIAG_D, 4)
+      ray(STR_D, 4)
+    end
+  end
+  return out
+end
+
+local ALL_PIECES = {1, 2, 3, 4, 5, 6, 9, 10, 11, 12, 13, 14}
+local NUM_VALID = { [1]=4, [2]=10, [3]=8, [4]=8, [5]=10,
+                    [9]=4, [10]=10, [11]=8, [12]=8, [13]=10 }
+local MAP = {
+  {-1, 0,-1, 1,-1,-1},
+  { 0, 1, 2, 3, 4,-1},
+  { 0, 1, 2, 3,-1,-1},
+  { 0, 1, 2, 3,-1,-1},
+  { 0, 1, 2, 3, 4,-1},
+  {-1,-1,-1,-1,-1,-1},
+}
+
+-- Threat tables: OFFSETS[pc][from], LUT1[ao][bo] = {v_from<to, v_from>=to}, LUT2[ao][from][to]
+local OFFSETS, LUT1, LUT2 = {}, {}, {}
+do
+  local PA = {}
+  for _, pc in ipairs(ALL_PIECES) do
+    PA[pc] = {}
+    for sq = 0, 63 do PA[pc][sq] = pseudoAttacks(pc, sq) end
+  end
+  local cumOffT, cumPieceOff, cumulative = {}, {}, 0
+  for _, pc in ipairs(ALL_PIECES) do
+    OFFSETS[pc] = {}
+    local cum = 0
+    local pt = ptype(pc)
+    for fo = 0, 63 do
+      OFFSETS[pc][fo] = cum
+      if pt ~= 1 then
+        cum = cum + #PA[pc][fo]
+      elseif fo >= 8 and fo <= 55 then
+        cum = cum + #PA[pc][fo]
+      end
+    end
+    cumPieceOff[pc] = cum
+    cumOffT[pc] = cumulative
+    cumulative = cumulative + (NUM_VALID[pc] or 0) * cum
+  end
+  assert(cumulative == THREAT_DIMS, "threat dims mismatch")
+  for _, ao in ipairs(ALL_PIECES) do
+    LUT1[ao] = {}
+    local at = ptype(ao)
+    for _, bo in ipairs(ALL_PIECES) do
+      local bt = ptype(bo)
+      local sameType = at == bt
+      local enemy = sameType and ((ao >= 8) ~= (bo >= 8))
+      local semi = sameType and (enemy or at ~= 1)
+      local m = MAP[at][bt]
+      local excl = m < 0
+      local feat = cumOffT[ao] + (pcolor(bo) * ((NUM_VALID[ao] or 0) / 2) + m) * cumPieceOff[ao]
+      LUT1[ao][bo] = {
+        excl and THREAT_DIMS or feat,
+        (excl or semi) and THREAT_DIMS or feat,
+      }
+    end
+  end
+  for _, pc in ipairs(ALL_PIECES) do
+    LUT2[pc] = {}
+    for fo = 0, 63 do
+      local lst = PA[pc][fo]
+      local row = {}
+      for to = 0, 63 do
+        local c = 0
+        for i = 1, #lst do
+          if lst[i] < to then c = c + 1 end
+        end
+        row[to] = c
+      end
+      LUT2[pc][fo] = row
+    end
+  end
+end
+
+local function threatIndex(persp, attacker, from, to, attacked, ksq)
+  local ori = ftOrient(ksq)
+  if persp == 1 then ori = ori + 56 end -- ori is 0 or 7; xor with 56 == +56
+  local fo = applyXor(from, ori)
+  local toO = applyXor(to, ori)
+  local ao, bo = attacker, attacked
+  if persp == 1 then
+    ao = ao >= 8 and ao - 8 or ao + 8
+    bo = bo >= 8 and bo - 8 or bo + 8
+  end
+  local lut = LUT1[ao][bo]
+  local i1 = (fo < toO) and lut[2] or lut[1]
+  if i1 >= THREAT_DIMS then return nil end
+  return i1 + OFFSETS[ao][fo] + LUT2[ao][fo][toO]
+end
+
+-- ============================ payload access ============================
+local PAYLOAD = nil
+local O = {} -- tensor name -> 1-based byte offset in PAYLOAD
+local FT_BIAS = nil -- table 1..1024
+local STACKS = nil -- [1..8] of {fc0b, fc0w[32][1024], fc1b, fc1w[32][64], fc2b, fc2w[128]}
+
+local function readI32(pos)
+  local b1, b2, b3, b4 = string.byte(PAYLOAD, pos, pos + 3)
+  local v = b1 + b2 * 256 + b3 * 65536 + b4 * 16777216
+  if v >= 2147483648 then v = v - 4294967296 end
+  return v
+end
+
+local function readI16(pos)
+  local b1, b2 = string.byte(PAYLOAD, pos, pos + 1)
+  local v = b1 + b2 * 256
+  if v >= 32768 then v = v - 65536 end
+  return v
+end
+
+local S8 = {}
+for i = 0, 255 do S8[i] = i >= 128 and (i - 256) or i end
+
+local function rowI8signed(pos, count)
+  local t = {string.byte(PAYLOAD, pos, pos + count - 1)}
+  for j = 1, count do t[j] = S8[t[j]] end
+  return t
+end
+
+-- acc[j] += sign * row (1024 int8 at byte pos)
+local function addRowI8(acc, pos, sign)
+  local t = {string.byte(PAYLOAD, pos, pos + 1023)}
+  if sign > 0 then
+    for j = 1, 1024 do acc[j] = acc[j] + S8[t[j]] end
+  else
+    for j = 1, 1024 do acc[j] = acc[j] - S8[t[j]] end
+  end
+end
+
+-- acc[j] += sign * row (1024 int16 at byte pos)
+local function addRowI16(acc, pos, sign)
+  local t = {string.byte(PAYLOAD, pos, pos + 2047)}
+  if sign > 0 then
+    for j = 1, 1024 do
+      local v = t[2 * j - 1] + t[2 * j] * 256
+      if v >= 32768 then v = v - 65536 end
+      acc[j] = acc[j] + v
+    end
+  else
+    for j = 1, 1024 do
+      local v = t[2 * j - 1] + t[2 * j] * 256
+      if v >= 32768 then v = v - 65536 end
+      acc[j] = acc[j] - v
+    end
+  end
+end
+
+-- psqt8[b] += sign * the 8 int32 PSQT values at byte pos
+local function addPsqt8(psqt8, pos, sign)
+  local t = {string.byte(PAYLOAD, pos, pos + 31)}
+  for b = 1, 8 do
+    local k = (b - 1) * 4
+    local v = t[k + 1] + t[k + 2] * 256 + t[k + 3] * 65536 + t[k + 4] * 16777216
+    if v >= 2147483648 then v = v - 4294967296 end
+    if sign > 0 then psqt8[b] = psqt8[b] + v else psqt8[b] = psqt8[b] - v end
+  end
+end
+
+-- ============================ state ============================
+local ST = {
+  acc = { {}, {} },        -- [persp+1][1..1024]
+  psqt = { {}, {} },       -- [persp+1][1..8]
+  lists = { nil, nil },    -- [persp+1] = {psq=..., thr=..., pair=...}
+  pieceCount = 0,
+  material = 0,
+  valid = false,
+}
+for p = 1, 2 do
+  for j = 1, 1024 do ST.acc[p][j] = 0 end
+  for b = 1, 8 do ST.psqt[p][b] = 0 end
+end
+
+local function applyFeature(persp, setName, f, sign)
+  local p = persp + 1
+  if setName == "psq" then
+    addRowI16(ST.acc[p], O["ft.psq_weights"] + f * 2048, sign)
+    addPsqt8(ST.psqt[p], O["ft.psqt"] + f * 32, sign)
+  elseif setName == "thr" then
+    addRowI8(ST.acc[p], O["ft.threat_weights"] + f * 1024, sign)
+    addPsqt8(ST.psqt[p], O["ft.threat_psqt"] + f * 32, sign)
+  else -- pair: f is global index (with THREAT_DIMS base)
+    local lf = f - THREAT_DIMS
+    addRowI8(ST.acc[p], O["ft.pair_weights"] + lf * 1024, sign)
+    addPsqt8(ST.psqt[p], O["ft.pair_psqt"] + lf * 32, sign)
+  end
+end
+
+-- Applies the diff oldList -> newList. If recAdd/recRem are given, appends
+-- every applied feature index so the change can be replayed inversely.
+local function diffApply(persp, setName, oldList, newList, recAdd, recRem)
+  local cnt = {}
+  for i = 1, #oldList do
+    local f = oldList[i]
+    cnt[f] = (cnt[f] or 0) + 1
+  end
+  for i = 1, #newList do
+    local f = newList[i]
+    local c = cnt[f]
+    if c and c > 0 then
+      cnt[f] = c - 1
+    else
+      applyFeature(persp, setName, f, 1)
+      if recAdd then recAdd[#recAdd + 1] = f end
+    end
+  end
+  for f, c in pairs(cnt) do
+    for _ = 1, c do
+      applyFeature(persp, setName, f, -1)
+      if recRem then recRem[#recRem + 1] = f end
+    end
+  end
+end
+
+-- ============================ extraction ============================
+local MAT_W = { [1]=1, [2]=3, [3]=3, [4]=5, [5]=9 }
+
+local function extract(bd)
+  local pieces = {}
+  local np = 0
+  local ksq = {}
+  local cnt, material = 0, 0
+  for sq = 0, 63 do
+    local pc = bd[sq]
+    if pc and pc ~= 0 then
+      np = np + 1
+      pieces[np] = {sq, pc}
+      cnt = cnt + 1
+      local pt = ptype(pc)
+      if pt == 6 then
+        ksq[pcolor(pc)] = sq
+      else
+        material = material + MAT_W[pt]
+      end
+    end
+  end
+
+  local lists = { {}, {} }
+  for p = 0, 1 do lists[p + 1] = {psq = {}, thr = {}, pair = {}} end
+
+  -- PSQ features
+  for i = 1, np do
+    local sq, pc = pieces[i][1], pieces[i][2]
+    for p = 0, 1 do
+      local l = lists[p + 1].psq
+      l[#l + 1] = hkIndex(p, sq, pc, ksq[p])
+    end
+  end
+
+  -- target test helpers
+  local function isPawnTarget(pc) local t = ptype(pc); return t == 2 or t == 4 end
+  local function isMinorTarget(pc) local t = ptype(pc); return t >= 1 and t <= 4 end
+  local function isQueenTarget(pc) local t = ptype(pc); return t >= 1 and t <= 5 end
+
+  -- threats
+  for i = 1, np do
+    local sq, pc = pieces[i][1], pieces[i][2]
+    local pt = ptype(pc)
+    local f = sq % 8
+    local r = (sq - f) / 8
+    if pt == 1 then
+      local dr = pcolor(pc) == 0 and 1 or -1
+      for df = -1, 1, 2 do
+        local nf, nr = f + df, r + dr
+        if nf >= 0 and nf < 8 and nr >= 0 and nr < 8 then
+          local to = nr * 8 + nf
+          local attacked = bd[to]
+          if attacked and attacked ~= 0 and isPawnTarget(attacked) then
+            for p = 0, 1 do
+              local idx = threatIndex(p, pc, sq, to, attacked, ksq[p])
+              if idx then
+                local l = lists[p + 1].thr
+                l[#l + 1] = idx
+              end
+            end
+          end
+        end
+      end
+    elseif pt >= 2 and pt <= 5 then
+      local queenSet = (pt == 2 or pt == 5)
+      local function consider(to)
+        local attacked = bd[to]
+        if not attacked or attacked == 0 then return end
+        if queenSet then
+          if not isQueenTarget(attacked) then return end
+        else
+          if not isMinorTarget(attacked) then return end
+        end
+        for p = 0, 1 do
+          local idx = threatIndex(p, pc, sq, to, attacked, ksq[p])
+          if idx then
+            local l = lists[p + 1].thr
+            l[#l + 1] = idx
+          end
+        end
+      end
+      if pt == 2 then
+        for i2 = 1, 8 do
+          local nf, nr = f + KNIGHT_D[i2][1], r + KNIGHT_D[i2][2]
+          if nf >= 0 and nf < 8 and nr >= 0 and nr < 8 then consider(nr * 8 + nf) end
+        end
+      else
+        local function ray(dirs)
+          for i2 = 1, 4 do
+            local df, dr = dirs[i2][1], dirs[i2][2]
+            local nf, nr = f + df, r + dr
+            while nf >= 0 and nf < 8 and nr >= 0 and nr < 8 do
+              local to = nr * 8 + nf
+              consider(to)
+              if bd[to] and bd[to] ~= 0 then break end
+              nf = nf + df
+              nr = nr + dr
+            end
+          end
+        end
+        if pt == 3 then ray(DIAG_D)
+        elseif pt == 4 then ray(STR_D)
+        else ray(DIAG_D); ray(STR_D) end
+      end
+    end
+  end
+
+  -- pawn pairs
+  local pawns = {}
+  local nwn = 0
+  for i = 1, np do
+    local sq, pc = pieces[i][1], pieces[i][2]
+    if ptype(pc) == 1 then
+      nwn = nwn + 1
+      pawns[nwn] = {sq % 8, pcolor(pc), sq}
+    end
+  end
+  for p = 0, 1 do
+    local ori = ftOrient(ksq[p])
+    if p == 1 then ori = ori + 56 end
+    local l = lists[p + 1].pair
+    for i = 1, nwn do
+      local fi, ci, si = pawns[i][1], pawns[i][2], pawns[i][3]
+      local ida = 48 * ((ci == p) and 0 or 1) + (applyXor(si, ori) - 8)
+      for j = i + 1, nwn do
+        local fj, cj, sj = pawns[j][1], pawns[j][2], pawns[j][3]
+        if math.abs(fi - fj) <= 1 then
+          local idb = 48 * ((cj == p) and 0 or 1) + (applyXor(sj, ori) - 8)
+          local hi, lo = ida, idb
+          if idb > ida then hi, lo = idb, ida end
+          l[#l + 1] = THREAT_DIMS + hi * (hi - 1) / 2 + lo
+        end
+      end
+    end
+  end
+
+  return lists, cnt, material
+end
+
+-- ============================ public API ============================
+function NNUE.init(payload, offsets0)
+  assert(type(payload) == "string", "NNUE.init: payload must be a string")
+  PAYLOAD = payload
+  O = {}
+  for name, off in pairs(offsets0) do O[name] = off + 1 end
+  -- FT biases
+  FT_BIAS = {}
+  local bp = O["ft.biases"]
+  for j = 1, 1024 do FT_BIAS[j] = readI16(bp + (j - 1) * 2) end
+  -- stack FC tables
+  STACKS = {}
+  for s = 0, 7 do
+    local pre = "stack" .. s .. "."
+    local fc0b, fc1b = {}, {}
+    for o = 1, 32 do
+      fc0b[o] = readI32(O[pre .. "fc0.biases"] + (o - 1) * 4)
+      fc1b[o] = readI32(O[pre .. "fc1.biases"] + (o - 1) * 4)
+    end
+    local fc0w = {}
+    for o = 1, 32 do
+      fc0w[o] = rowI8signed(O[pre .. "fc0.weights"] + (o - 1) * 1024, 1024)
+    end
+    local fc1w = {}
+    for o = 1, 32 do
+      fc1w[o] = rowI8signed(O[pre .. "fc1.weights"] + (o - 1) * 64, 64)
+    end
+    local fc2w = rowI8signed(O[pre .. "fc2.weights"], 128)
+    STACKS[s + 1] = {
+      fc0b = fc0b, fc0w = fc0w,
+      fc1b = fc1b, fc1w = fc1w,
+      fc2b = readI32(O[pre .. "fc2.biases"]),
+      fc2w = fc2w,
+    }
+  end
+  NNUE.ready = true
+  ST.valid = false
+end
+
+function NNUE.refresh(bd)
+  if not NNUE.ready then return false end
+  for p = 1, 2 do
+    local acc = ST.acc[p]
+    for j = 1, 1024 do acc[j] = FT_BIAS[j] end
+    for b = 1, 8 do ST.psqt[p][b] = 0 end
+  end
+  local lists, cnt, material = extract(bd)
+  for p = 0, 1 do
+    local L = lists[p + 1]
+    for i = 1, #L.psq do applyFeature(p, "psq", L.psq[i], 1) end
+    for i = 1, #L.thr do applyFeature(p, "thr", L.thr[i], 1) end
+    for i = 1, #L.pair do applyFeature(p, "pair", L.pair[i], 1) end
+  end
+  ST.lists = lists
+  ST.pieceCount = cnt
+  ST.material = material
+  ST.valid = true
+  return true
+end
+
+-- Incrementally updates the accumulator to match bd. Returns a change
+-- record that NNUE.undoSync() can replay to restore the previous state
+-- (no re-extraction needed on the way back, e.g. search unmake).
+function NNUE.sync(bd)
+  if not NNUE.ready then return nil end
+  if not ST.valid then
+    NNUE.refresh(bd)
+    return { full = true }
+  end
+  local lists, cnt, material = extract(bd)
+  local rec = {
+    full = false,
+    oldLists = ST.lists,
+    prevCount = ST.pieceCount,
+    prevMaterial = ST.material,
+    added = { {psq = {}, thr = {}, pair = {}}, {psq = {}, thr = {}, pair = {}} },
+    removed = { {psq = {}, thr = {}, pair = {}}, {psq = {}, thr = {}, pair = {}} },
+  }
+  for p = 0, 1 do
+    local oldL, newL = ST.lists[p + 1], lists[p + 1]
+    local ra, rr = rec.added[p + 1], rec.removed[p + 1]
+    diffApply(p, "psq", oldL.psq, newL.psq, ra.psq, rr.psq)
+    diffApply(p, "thr", oldL.thr, newL.thr, ra.thr, rr.thr)
+    diffApply(p, "pair", oldL.pair, newL.pair, ra.pair, rr.pair)
+  end
+  ST.lists = lists
+  ST.pieceCount = cnt
+  ST.material = material
+  return rec
+end
+
+function NNUE.undoSync(rec)
+  if not rec then return end
+  if rec.full then
+    ST.valid = false
+    ST.lists = {nil, nil}
+    return
+  end
+  for p = 0, 1 do
+    local ra, rr = rec.added[p + 1], rec.removed[p + 1]
+    for i = 1, #ra.psq do applyFeature(p, "psq", ra.psq[i], -1) end
+    for i = 1, #ra.thr do applyFeature(p, "thr", ra.thr[i], -1) end
+    for i = 1, #ra.pair do applyFeature(p, "pair", ra.pair[i], -1) end
+    for i = 1, #rr.psq do applyFeature(p, "psq", rr.psq[i], 1) end
+    for i = 1, #rr.thr do applyFeature(p, "thr", rr.thr[i], 1) end
+    for i = 1, #rr.pair do applyFeature(p, "pair", rr.pair[i], 1) end
+  end
+  ST.lists = rec.oldLists
+  ST.pieceCount = rec.prevCount
+  ST.material = rec.prevMaterial
+end
+
+local function tdiv(a, b)
+  local q = math.floor(math.abs(a) / math.abs(b))
+  if (a < 0) ~= (b < 0) then return -q end
+  return q
+end
+
+local TBUF = {}
+for j = 1, 1024 do TBUF[j] = 0 end
+local NZL = {}
+local F0, F1, CONCAT = {}, {}, {}
+for j = 1, 128 do CONCAT[j] = 0 end
+
+-- forward pass; stm = 0 (white) or 1 (black). Returns internal units (stm-relative).
+function NNUE.evaluate(stm)
+  if not NNUE.ready or not ST.valid then return nil end
+  local bucket = math.floor((ST.pieceCount - 1) / 4)
+  local psqt = tdiv(ST.psqt[stm + 1][bucket + 1] - ST.psqt[2 - stm][bucket + 1], 2)
+
+  local orders = {stm, 1 - stm}
+  local nnz = 0
+  for pidx = 0, 1 do
+    local acc = ST.acc[orders[pidx + 1] + 1]
+    local base = pidx * 512
+    for j = 1, 512 do
+      local s0 = acc[j]
+      if s0 < 0 then s0 = 0 elseif s0 > 255 then s0 = 255 end
+      local s1 = acc[j + 512]
+      if s1 < 0 then s1 = 0 elseif s1 > 255 then s1 = 255 end
+      local tv = math.floor(s0 * s1 / 512)
+      local idx = base + j
+      TBUF[idx] = tv
+      if tv ~= 0 then
+        nnz = nnz + 1
+        NZL[nnz] = idx
+      end
+    end
+  end
+
+  local st = STACKS[bucket + 1]
+  local fc0w, fc0b = st.fc0w, st.fc0b
+  for o = 1, 32 do
+    local row = fc0w[o]
+    local s = fc0b[o]
+    for k = 1, nnz do
+      local j = NZL[k]
+      s = s + row[j] * TBUF[j]
+    end
+    F0[o] = s
+  end
+  for i = 1, 32 do
+    local x = F0[i]
+    local sq = math.floor((x * x) / 2097152) -- >> 21
+    CONCAT[i] = sq > 127 and 127 or sq
+    local c = math.floor(x / 128) -- arithmetic >> 7
+    CONCAT[32 + i] = c < 0 and 0 or (c > 127 and 127 or c)
+  end
+  local fc1w, fc1b = st.fc1w, st.fc1b
+  for o = 1, 32 do
+    local row = fc1w[o]
+    local s = fc1b[o]
+    for j = 1, 64 do s = s + row[j] * CONCAT[j] end
+    F1[o] = s
+  end
+  for i = 1, 32 do
+    local x = F1[i]
+    local sq = math.floor((x * x) / 524288) -- >> 19
+    CONCAT[64 + i] = sq > 127 and 127 or sq
+    local c = math.floor(x / 64) -- arithmetic >> 6
+    CONCAT[96 + i] = c < 0 and 0 or (c > 127 and 127 or c)
+  end
+  local fwd = st.fc2b + (F0[31] - F0[32]) -- skip: fc0_out[30] - fc0_out[31] (0-based)
+  local fc2w = st.fc2w
+  for j = 1, 128 do fwd = fwd + fc2w[j] * CONCAT[j] end
+  local positional = tdiv(fwd * 9600, 16384)
+  return tdiv(psqt, 16) + tdiv(positional, 16)
+end
+
+-- Stockfish to_cp conversion (win-rate model anchor a from material count).
+function NNUE.toCp(v, material)
+  local m = material
+  if m < 17 then m = 17 elseif m > 78 then m = 78 end
+  m = m / 58
+  local a = (((-142.72052667 * m + 372.35176398) * m - 340.71073572) * m + 415.23490212)
+  local cp
+  if v >= 0 then
+    cp = math.floor(100 * v / a + 0.5)
+  else
+    cp = -math.floor(-100 * v / a + 0.5)
+  end
+  if cp > 30000 then cp = 30000 elseif cp < -30000 then cp = -30000 end
+  return cp
+end
+
+function NNUE.stateMaterial()
+  return ST.material
+end
+
+-- Convert an engine 0x88 board (B[sq88], +white/-black, types 1..6) into bd64
+-- written into scratch (table indexed 0..63). Returns scratch.
+function NNUE.board64From88(B, scratch)
+  scratch = scratch or {}
+  for sq = 0, 63 do scratch[sq] = 0 end
+  for sq88 = 0, 119 do
+    if sq88 % 16 < 8 then
+      local p = B[sq88]
+      if p and p ~= 0 then
+        local sq64 = math.floor(sq88 / 16) * 8 + (sq88 % 16)
+        scratch[sq64] = (p > 0) and p or (8 - p)
+      end
+    end
+  end
+  return scratch
+end
+
+-- Debug info for tests.
+function NNUE.debugCounts()
+  if not ST.lists[1] then return nil end
+  local out = {}
+  for p = 1, 2 do
+    local L = ST.lists[p]
+    out[p] = {psq = #L.psq, thr = #L.thr, pair = #L.pair}
+  end
+  out.pieceCount = ST.pieceCount
+  out.material = ST.material
+  return out
+end
+
+return NNUE
+end)()
+
 local E = (function()
   local band = bit32.band
   local V = { 0, 100, 320, 330, 500, 900, 20000 }
@@ -22,7 +753,7 @@ local E = (function()
 
   local B = {}
   local turn, castling, epSq, kw, kb
-  local stC, stE, stW, stB, stM, stCap, stTop, stZH, stZL
+  local stC, stE, stW, stB, stM, stCap, stTop, stZH, stZL, stNN
   local nodes, deadline, timeUp
   local bx = bit32.bxor
   local ZPh, ZPl, ZCh, ZCl, ZEh, ZEl = {}, {}, {}, {}, {}, {}
@@ -104,10 +835,29 @@ local E = (function()
   local function reset()
     for i = 0, 127 do B[i] = 0 end
     turn = 1 castling = 15 epSq = -1 kw = 4 kb = 116
-    stC = {} stE = {} stW = {} stB = {} stM = {} stCap = {} stZH = {} stZL = {} stTop = 0
+    stC = {} stE = {} stW = {} stB = {} stM = {} stCap = {} stZH = {} stZL = {} stNN = {} stTop = 0
     nodes = 0 timeUp = false
   end
   reset()
+
+  -- NNUE glue: keep the incremental accumulator in sync with B (0x88 board).
+  local nnueBd = {}
+  local nnueLive = false -- accumulator valid (refreshed at least once)?
+  local nnueOn = false -- snapshot in think(): use NNUE eval for this search?
+  local nnueDirty = false -- B changed since accumulator was last synced?
+  local function nnueLazySync()
+    if nnueDirty then
+      NNUE.board64From88(B, nnueBd)
+      NNUE.sync(nnueBd)
+      nnueDirty = false
+    end
+  end
+  local function nnueRefresh()
+    NNUE.board64From88(B, nnueBd)
+    NNUE.refresh(nnueBd)
+    nnueLive = true
+    nnueDirty = false
+  end
 
   local function sqName(s)
     return string.sub("abcdefgh", s % 16 + 1, s % 16 + 1) .. tostring(math.floor(s / 16) + 1)
@@ -164,6 +914,7 @@ local E = (function()
     if B[116] ~= -6 then castling = band(castling, 3) end
     if B[119] ~= -4 then castling = band(castling, 11) end
     if B[112] ~= -4 then castling = band(castling, 7) end
+    if NNUE.ready then nnueRefresh() else nnueLive = false end
     hashSync()
   end
 
@@ -396,6 +1147,7 @@ local E = (function()
     zh = bx(zh, ZEh[nEI]) zl = bx(zl, ZEl[nEI])
     zh = bx(zh, ZSH) zl = bx(zl, ZSL)
     turn = -turn
+    if nnueLive then nnueDirty = true end
     return s
   end
 
@@ -422,10 +1174,16 @@ local E = (function()
     end
     castling = stC[stTop] epSq = stE[stTop] kw = stW[stTop] kb = stB[stTop]
     zh = stZH[stTop] zl = stZL[stTop]
+    if nnueLive then nnueDirty = true end
     stTop = stTop - 1
   end
 
   local function evaluate()
+    if nnueOn then
+      nnueLazySync()
+      local v = NNUE.evaluate(turn > 0 and 0 or 1)
+      if v then return NNUE.toCp(v, NNUE.stateMaterial()) end
+    end
     local sc = 0
     local wb, bb = 0, 0
     local wf, bf = {}, {}
@@ -472,10 +1230,10 @@ local E = (function()
 
   local function tick()
     nodes = nodes + 1
-    if nodes % 2048 == 0 then
+    if nodes % 256 == 0 then
       local t = os.clock()
       if t > deadline then timeUp = true end
-      if t - lastY > 0.04 then
+      if nodes % 2048 == 0 and t - lastY > 0.04 then
         lastY = t
         if task and task.wait then task.wait() end
       end
@@ -564,9 +1322,11 @@ local E = (function()
     return caps
   end
 
-  local function quiesce(alpha, beta)
+  local function quiesce(alpha, beta, ply)
     tick()
     if timeUp then return alpha end
+    ply = ply or 0
+    if nnueOn and ply >= 10 then return evaluate() end
     local stand = evaluate()
     if stand >= beta then return beta end
     if stand > alpha then alpha = stand end
@@ -580,7 +1340,7 @@ local E = (function()
         if attacked(mover > 0 and kw or kb, -mover) then
           unmake()
         else
-          local sc = -quiesce(-beta, -alpha)
+          local sc = -quiesce(-beta, -alpha, ply + 1)
           unmake()
           if timeUp then return alpha end
           if sc >= beta then return beta end
@@ -596,7 +1356,7 @@ local E = (function()
     if timeUp then return alpha end
     local inCh = attacked(turn > 0 and kw or kb, -turn)
     if inCh and depth < 24 then depth = depth + 1 end
-    if depth <= 0 then return quiesce(alpha, beta) end
+    if depth <= 0 then return quiesce(alpha, beta, ply) end
     if ply > 0 then
       PKh[ply] = zh PKl[ply] = zl
       local j = ply - 2
@@ -686,6 +1446,7 @@ local E = (function()
 
   local function think(fen, budgetMs)
     fromFen(fen)
+    nnueOn = nnueLive
     nodes = 0
     timeUp = false
     killers = {}
@@ -697,7 +1458,7 @@ local E = (function()
     end
     lastY = os.clock()
     deadline = os.clock() + (budgetMs or 1000) / 1000
-    local ms = gen(false)
+    local ms = order(gen(false))
     local legal = {}
     for i = 1, #ms do
       local mover = make(ms[i])
@@ -758,7 +1519,7 @@ local E = (function()
     return n
   end
 
-  return { fromFen = fromFen, think = think, perft = perft, sqName = sqName, dbg = { gen = gen, make = make, unmake = unmake, hashSync = hashSync } }
+  return { fromFen = fromFen, think = think, perft = perft, sqName = sqName, setNNUE = function(p, o) NNUE.init(p, o) end, nnueReady = function() return NNUE.ready end, dbg = { gen = gen, make = make, unmake = unmake, hashSync = hashSync } }
 end)()
 _G.RoChessEngine = E
 local ENGINE = _G.RoChessEngine
@@ -789,15 +1550,22 @@ local dead = false
 local engCache = {}
 local engBusy = false
 local engPending = nil
--- [FIX ca 2 ben] KHONG dua vao ten folder/container nao ca, khong phan biet quan minh/dich:
--- ca 2 ben (Trang + Den) deu duoc doc theo anh quan (asset trang/den), ben nao toi luot
--- thi engine tinh nuoc tot nhat cho ben do. Khong con trang thai "cho doi thu" bi khoa.
+-- [FIX] Doc moi anh quan duoi Pieces theo asset trang/den cua chinh no (khong dua vao ten folder).
+-- Phe minh luon o duoi ban co (xem myColor), engine CHI tinh o luot minh de khoi lang phi tai nguyen;
+-- nut Toggle "My Turn" dao luot ngay khi bi lech.
 local manualFlip = false -- nguoi dung tu bam nut [flip] thi dung goc nhin do toi van moi
 local orientationLocked = false -- da chot FLIP o dau van
 local lastMoverColor = nil -- mau (w/b) cua quan vua di
+-- [FIX moi] Phe minh: ban co luon dat quan minh o DUOI, quan dich o tren.
+-- myColor duoc chot tu hang quan duoi cung o dau van (asset mau), khoa ca van.
+local myColor = nil
+local moveNo = 1 -- bo dem nuoc (fullmove): tang sau khi Den di 1 nuoc
+local manualTurn = false -- nguot dung vua bam toggle "My Turn": huu dong bo se ton trong den nuoc di tiep theo
+local lastGrid = nil
 local lastAskedFen = nil
 local turnUncertain = false
 local statLbl = nil -- forward-declare (UI tao o duoi dung chung bien nay)
+local nnueSuffix = function() return "" end -- gan sau o duoi khi khoi dong tai NNUE
 local moveBar = nil
 
 local function clamp(v, a, b) return math.max(a, math.min(b, v)) end
@@ -809,6 +1577,7 @@ local function sideName(c) return c == "w" and "Trắng" or "Đen" end
 -- [FIX ca 2 ben] Luot hien tai = nguoc mau quan vua di. Ham nay chay lai moi poll
 -- (ke ca khi ban dung yen) nen luot luon tu sua neu tung bi lech.
 local function syncTurnFromLastMove()
+    if manualTurn then return turn end
     if lastMoverColor ~= nil then turn = oppColor(lastMoverColor) end
     return turn
 end
@@ -926,6 +1695,25 @@ local function readGrid()
         kingHome = hasKe1 and hasKe8
     end
 
+    -- [FIX moi] Phe minh = mau quan o hang DUOI cung cua ban co (pxRow 7-8 = phia nguoi choi).
+    -- Dau van (hoac lan dau thay ban): vote theo asset mau cua cac quan o 2 hang duoi + tin hieu
+    -- cot vua duoi cung (cot 5 = vua trang o e1, cot 4 = vua den o e8 khi ban xoay 180).
+    if myColor == nil and #raw >= 10 then
+        local wVotes, bVotes = 0, 0
+        for _, e in ipairs(raw) do
+            if e.pxRow >= 7 and e.isWhite ~= nil then
+                if e.isWhite then wVotes = wVotes + 1 else bVotes = bVotes + 1 end
+            end
+            if e.letter == "K" and e.pxRow == 8 then
+                if e.pxCol == 5 then wVotes = wVotes + 4
+                elseif e.pxCol == 4 then bVotes = bVotes + 4 end
+            end
+        end
+        if wVotes ~= bVotes and math.abs(wVotes - bVotes) >= 3 then
+            myColor = wVotes > bVotes and "w" or "b"
+        end
+    end
+
     local grid = {}
     for _, e in ipairs(raw) do
         local col = nil
@@ -995,6 +1783,8 @@ local function detectMove(grid, changed)
     lastMove = { from = fromSq, to = arrival }
     -- Ghi mau quan vua di (tu anh quan, khong qua folder) roi suy luot = mau nguoc lai.
     lastMoverColor = moverColor
+    manualTurn = false
+    if moverColor == "b" then moveNo = moveNo + 1 end
     turn = oppColor(moverColor)
     turnUncertain = false
     return true
@@ -1045,37 +1835,83 @@ gui.Parent = PG
 
 local BW = CELL * 8
 local W = BW + 16
-local H = 292
+local H = 364
 local root = Instance.new("Frame")
 root.Size = UDim2.fromOffset(W, H)
 root.Position = UDim2.new(0.5, -W / 2, 0.55, -H / 2)
-root.BackgroundColor3 = Color3.fromRGB(24, 21, 17)
+root.BackgroundColor3 = Color3.fromRGB(22, 18, 14)
 root.BorderSizePixel = 0
 root.Active = true
 pcall(function() root.Draggable = true end)
 root.Parent = gui
 
-local corner = Instance.new("UICorner")
-corner.CornerRadius = UDim.new(0, 10)
-corner.Parent = root
+local rootCorner = Instance.new("UICorner")
+rootCorner.CornerRadius = UDim.new(0, 14)
+rootCorner.Parent = root
+local rootStroke = Instance.new("UIStroke")
+rootStroke.Color = Color3.fromRGB(112, 90, 50)
+rootStroke.Thickness = 1
+rootStroke.Parent = root
+
+-- Header: title ben trai, pill hien "Nuoc X · Trang/Den di" + nut dong ben phai
+local titleLbl = Instance.new("TextLabel")
+titleLbl.Size = UDim2.fromOffset(104, 18)
+titleLbl.Position = UDim2.fromOffset(8, 5)
+titleLbl.BackgroundTransparency = 1
+titleLbl.Text = "♞ RoChess"
+titleLbl.TextColor3 = Color3.fromRGB(240, 197, 90)
+titleLbl.Font = Enum.Font.GothamBold
+titleLbl.TextSize = 14
+titleLbl.TextXAlignment = Enum.TextXAlignment.Left
+titleLbl.Parent = root
+
+local pillFrame = Instance.new("Frame")
+pillFrame.Size = UDim2.fromOffset(100, 17)
+pillFrame.Position = UDim2.fromOffset(116, 6)
+pillFrame.BackgroundColor3 = Color3.fromRGB(238, 232, 220)
+pillFrame.BorderSizePixel = 0
+pillFrame.Parent = root
+local pillCorner = Instance.new("UICorner")
+pillCorner.CornerRadius = UDim.new(0, 8)
+pillCorner.Parent = pillFrame
+local pillStroke = Instance.new("UIStroke")
+pillStroke.Color = Color3.fromRGB(70, 190, 95)
+pillStroke.Thickness = 2
+pillStroke.Parent = pillFrame
+local pillTxt = Instance.new("TextLabel")
+pillTxt.Size = UDim2.new(1, 0, 1, 0)
+pillTxt.BackgroundTransparency = 1
+pillTxt.Text = "Nước 1 · Trắng đi"
+pillTxt.TextColor3 = Color3.fromRGB(30, 25, 18)
+pillTxt.Font = Enum.Font.GothamBold
+pillTxt.TextSize = 10
+pillTxt.Parent = pillFrame
 
 moveBar = Instance.new("TextLabel")
-moveBar.Size = UDim2.new(1, -20, 0, 16)
-moveBar.Position = UDim2.new(0, 10, 0, 6)
+moveBar.Size = UDim2.new(1, -16, 0, 16)
+moveBar.Position = UDim2.fromOffset(8, 26)
 moveBar.BackgroundTransparency = 1
 moveBar.Text = "♞ chờ bàn cờ…"
 moveBar.TextColor3 = Color3.fromRGB(240, 197, 90)
 moveBar.Font = Enum.Font.GothamBold
-moveBar.TextSize = 13
+moveBar.TextSize = 12
 moveBar.TextXAlignment = Enum.TextXAlignment.Left
 moveBar.Parent = root
 
 local boardFrame = Instance.new("Frame")
 boardFrame.Size = UDim2.fromOffset(BW, BW)
-boardFrame.Position = UDim2.fromOffset(8, 26)
+boardFrame.Position = UDim2.fromOffset(8, 46)
 boardFrame.BackgroundColor3 = Color3.fromRGB(70, 58, 46)
 boardFrame.BorderSizePixel = 0
+boardFrame.ClipsDescendants = true
 boardFrame.Parent = root
+local boardCorner = Instance.new("UICorner")
+boardCorner.CornerRadius = UDim.new(0, 8)
+boardCorner.Parent = boardFrame
+local boardStroke = Instance.new("UIStroke")
+boardStroke.Color = Color3.fromRGB(140, 108, 62)
+boardStroke.Thickness = 1
+boardStroke.Parent = boardFrame
 
 local cells = {}
 for row = 1, 8 do
@@ -1086,74 +1922,133 @@ for row = 1, 8 do
         cell.BackgroundColor3 = (row + col) % 2 == 0 and Color3.fromRGB(236, 220, 190) or Color3.fromRGB(150, 111, 78)
         cell.BorderSizePixel = 0
         cell.Parent = boardFrame
-        local tag = Instance.new("TextLabel")
-        tag.Size = UDim2.new(1, 0, 1, 0)
-        tag.BackgroundTransparency = 1
-        tag.Text = string.sub("abcdefgh", col, col) .. (9 - row)
-        tag.TextSize = 7
-        tag.TextColor3 = (row + col) % 2 == 0 and Color3.fromRGB(150, 111, 78) or Color3.fromRGB(236, 220, 190)
-        tag.Font = Enum.Font.Gotham
-        tag.TextTransparency = 0.35
-        tag.Parent = cell
+        -- Chi hien toa do o cot trai + hang duoi cho gon (ban cu hien o moi o)
+        if col == 1 or row == 8 then
+            local tag = Instance.new("TextLabel")
+            tag.Size = UDim2.new(1, 0, 1, 0)
+            tag.BackgroundTransparency = 1
+            tag.Text = string.sub("abcdefgh", col, col) .. (9 - row)
+            tag.TextSize = 8
+            tag.TextColor3 = (row + col) % 2 == 0 and Color3.fromRGB(150, 111, 78) or Color3.fromRGB(236, 220, 190)
+            tag.Font = Enum.Font.GothamBold
+            tag.TextTransparency = 0.3
+            tag.Parent = cell
+        end
         cells[string.sub("abcdefgh", col, col) .. (9 - row)] = cell
     end
 end
 
+-- Thanh danh gia (Trang trai - Den phai), cap nhat khi engine tinh xong o luot minh
+local evalBarBg = Instance.new("Frame")
+evalBarBg.Size = UDim2.fromOffset(BW, 9)
+evalBarBg.Position = UDim2.fromOffset(8, 274)
+evalBarBg.BackgroundColor3 = Color3.fromRGB(32, 27, 21)
+evalBarBg.BorderSizePixel = 0
+evalBarBg.Parent = root
+local evalBgCorner = Instance.new("UICorner")
+evalBgCorner.CornerRadius = UDim.new(0, 4)
+evalBgCorner.Parent = evalBarBg
+local evalFill = Instance.new("Frame")
+evalFill.Size = UDim2.new(0.5, 0, 1, 0)
+evalFill.BackgroundColor3 = Color3.fromRGB(238, 232, 220)
+evalFill.BorderSizePixel = 0
+evalFill.Parent = evalBarBg
+local evalFillCorner = Instance.new("UICorner")
+evalFillCorner.CornerRadius = UDim.new(0, 4)
+evalFillCorner.Parent = evalFill
+local evalScoreLbl = Instance.new("TextLabel")
+evalScoreLbl.Size = UDim2.fromOffset(72, 9)
+evalScoreLbl.Position = UDim2.new(1, -76, 0, 0)
+evalScoreLbl.BackgroundTransparency = 1
+evalScoreLbl.Text = "0.00"
+evalScoreLbl.TextColor3 = Color3.fromRGB(240, 197, 90)
+evalScoreLbl.Font = Enum.Font.GothamBold
+evalScoreLbl.TextSize = 9
+evalScoreLbl.TextXAlignment = Enum.TextXAlignment.Right
+evalScoreLbl.Parent = evalBarBg
+local evalScoreStroke = Instance.new("UIStroke")
+evalScoreStroke.Color = Color3.fromRGB(0, 0, 0)
+evalScoreStroke.Thickness = 1
+evalScoreStroke.Parent = evalScoreLbl
+
 statLbl = Instance.new("TextLabel")
-statLbl.Size = UDim2.new(1, -60, 0, 14)
-statLbl.Position = UDim2.new(0, 10, 0, 254)
+statLbl.Size = UDim2.new(1, -16, 0, 14)
+statLbl.Position = UDim2.fromOffset(8, 287)
 statLbl.BackgroundTransparency = 1
 statLbl.Text = ""
-statLbl.TextColor3 = Color3.fromRGB(130, 120, 105)
+statLbl.TextColor3 = Color3.fromRGB(150, 135, 110)
 statLbl.Font = Enum.Font.Gotham
 statLbl.TextSize = 9
 statLbl.TextXAlignment = Enum.TextXAlignment.Left
 statLbl.Parent = root
 
-local function mkMini(text, x, y)
+local function mkBtn(text, x, y, w, h, txtSize)
     local b = Instance.new("TextButton")
-    b.Size = UDim2.fromOffset(16, 16)
-    b.Position = UDim2.new(1, x, 0, y)
+    b.Size = UDim2.fromOffset(w, h)
+    b.Position = UDim2.fromOffset(x, y)
     b.BackgroundColor3 = Color3.fromRGB(44, 38, 30)
     b.TextColor3 = Color3.fromRGB(235, 228, 214)
-    b.Font = Enum.Font.GothamBold
-    b.TextSize = 11
     b.Text = text
+    b.Font = Enum.Font.GothamBold
+    b.TextSize = txtSize or 11
     b.BorderSizePixel = 0
     b.Parent = root
     local c = Instance.new("UICorner")
-    c.CornerRadius = UDim.new(0, 5)
+    c.CornerRadius = UDim.new(0, 7)
     c.Parent = b
-    return b
+    local st = Instance.new("UIStroke")
+    st.Color = Color3.fromRGB(105, 85, 50)
+    st.Thickness = 1
+    st.Parent = b
+    return b, st
 end
 
-mkMini("⇄", -56, 252).MouseButton1Click:Connect(function()
-    FLIP = not FLIP
-    manualFlip = true
-    orientationLocked = false
-    prevGrid = nil
-    lastMoverColor = nil lastAskedFen = nil turnUncertain = false
-    lastSig = ""
-    candSig = nil
-    statLbl.Text = FLIP and "đen dưới" or "trắng dưới"
-end)
-
-mkMini("×", -34, 252).MouseButton1Click:Connect(function()
+local closeBtn = mkBtn("×", 222, 5, 13, 18, 12)
+closeBtn.MouseButton1Click:Connect(function()
     dead = true
     gui:Destroy()
 end)
 
-mkMini("↻", -78, 252).MouseButton1Click:Connect(function()
-    lastSig = ""
-    candSig = nil
+-- [FIX moi] Nut Toggle "My Turn": bam 1 lan dao trang thai luot.
+-- Dang o luot dich ma bam -> chuyen thang sang luot minh va tinh ngay (cuu lech luot).
+-- Dang o luot minh ma bam -> tat sang cho doi thu. Nuoc di that tiep theo se tu dong bo lai.
+local myTurnBtn, myTurnStroke = mkBtn("My Turn ⟲", 8, 303, 98, 25, 11)
+myTurnBtn.MouseButton1Click:Connect(function()
+    turn = oppColor(turn)
+    manualTurn = true
     lastAskedFen = nil
     local grid = readGrid()
     if grid then askEngineNow(grid) end
 end)
 
+local syncBtn = mkBtn("↻ Đồng bộ", 110, 303, 62, 25, 10)
+syncBtn.MouseButton1Click:Connect(function()
+    manualTurn = false
+    lastAskedFen = nil
+    lastSig = ""
+    candSig = nil
+    local grid = readGrid()
+    if grid then askEngineNow(grid) end
+end)
+
+local flipBtn = mkBtn("⇄ Lật bàn", 176, 303, 56, 25, 10)
+flipBtn.MouseButton1Click:Connect(function()
+    FLIP = not FLIP
+    manualFlip = true
+    orientationLocked = false
+    myColor = nil
+    manualTurn = false
+    lastMoverColor = nil lastAskedFen = nil turnUncertain = false
+    moveNo = 1
+    prevGrid = nil
+    lastSig = ""
+    candSig = nil
+    statLbl.Text = FLIP and "đen dưới" or "trắng dưới"
+end)
+
 local ddFrame = Instance.new("Frame")
-ddFrame.Size = UDim2.fromOffset(220, 24)
-ddFrame.Position = UDim2.new(0, 10, 0, 268 - 26)
+ddFrame.Size = UDim2.fromOffset(224, 24)
+ddFrame.Position = UDim2.fromOffset(8, 308)
 ddFrame.BackgroundColor3 = Color3.fromRGB(36, 31, 25)
 ddFrame.BorderSizePixel = 0
 ddFrame.Visible = false
@@ -1175,43 +2070,24 @@ ddItem.Position = UDim2.new(0, 4, 0, 3)
 ddItem.BackgroundColor3 = Color3.fromRGB(50, 43, 34)
 ddItem.TextColor3 = Color3.fromRGB(240, 197, 90)
 ddItem.Font = Enum.Font.GothamBold
-ddItem.TextSize = 8
-ddItem.Text = "✓  Stockfish 19 NNUE"
+ddItem.TextSize = 10
+ddItem.Text = "✓ PST Search — chỉ tính lượt mình"
 ddItem.BorderSizePixel = 0
 ddItem.ZIndex = 11
 ddItem.Parent = ddFrame
 
 local ddItemCorner = Instance.new("UICorner")
-ddItemCorner.CornerRadius = UDim.new(0, 4)
+ddItemCorner.CornerRadius = UDim.new(0, 6)
 ddItemCorner.Parent = ddItem
 
-local engBtn = Instance.new("TextButton")
-engBtn.Size = UDim2.fromOffset(220, 18)
-engBtn.Position = UDim2.new(0, 10, 0, 270)
-engBtn.BackgroundColor3 = Color3.fromRGB(36, 31, 25)
-engBtn.TextColor3 = Color3.fromRGB(240, 197, 90)
-engBtn.Font = Enum.Font.GothamBold
-engBtn.TextSize = 8
-engBtn.Text = "Stockfish 19 NNUE  ▾"
-engBtn.BorderSizePixel = 0
-engBtn.Parent = root
-
-local engCorner = Instance.new("UICorner")
-engCorner.CornerRadius = UDim.new(0, 6)
-engCorner.Parent = engBtn
-
-local engStroke = Instance.new("UIStroke")
-engStroke.Color = Color3.fromRGB(90, 74, 38)
-engStroke.Thickness = 1
-engStroke.Parent = engBtn
-
+local engBtn, engStroke2 = mkBtn("Engine: PST  ▾", 8, 334, 224, 20, 10)
 engBtn.MouseButton1Click:Connect(function()
     ddFrame.Visible = not ddFrame.Visible
 end)
 
 ddItem.MouseButton1Click:Connect(function()
     ddFrame.Visible = false
-    statLbl.Text = "engine: Stockfish 19 NNUE"
+    statLbl.Text = "engine: PST Search — chỉ tính lượt mình"
 end)
 
 
@@ -1224,10 +2100,20 @@ local function drawPieces(grid)
     for sq, g in pairs(grid) do
         local cell = cells[sq]
         if cell then
+            local shadow = Instance.new("ImageLabel")
+            shadow.Name = "pc"
+            shadow.Size = UDim2.fromScale(.88, .88)
+            shadow.Position = UDim2.new(.11, 0, .09, 0)
+            shadow.BackgroundTransparency = 1
+            shadow.Image = g.img.Image
+            shadow.ImageColor3 = Color3.fromRGB(0, 0, 0)
+            shadow.ImageTransparency = 0.45
+            shadow.ZIndex = 1
+            shadow.Parent = cell
             local img = Instance.new("ImageLabel")
             img.Name = "pc"
-            img.Size = UDim2.fromScale(.9, .9)
-            img.Position = UDim2.new(.05, 0, .05, 0)
+            img.Size = UDim2.fromScale(.92, .92)
+            img.Position = UDim2.new(.04, 0, .03, 0)
             img.BackgroundTransparency = 1
             img.Image = g.img.Image
             img.ZIndex = 2
@@ -1243,7 +2129,7 @@ local function clearArt()
         end
     end
     for _, c in ipairs(boardFrame:GetChildren()) do
-        if c.Name == "glArrow" or c.Name == "glDot" then c:Destroy() end
+        if c.Name == "glArrow" or c.Name == "glDot" or c.Name == "glRing" then c:Destroy() end
     end
 end
 
@@ -1272,34 +2158,77 @@ local function drawArrow(fromSq, toSq)
     local len = math.sqrt(dx * dx + dy * dy)
     if len < 12 then return end
     local ang = math.deg(math.atan2(dy, dx))
-    local line = Instance.new("Frame")
-    line.Name = "glArrow"
-    line.AnchorPoint = Vector2.new(0.5, 0.5)
-    line.Position = UDim2.fromOffset(x1 + dx / 2, y1 + dy / 2)
-    line.Size = UDim2.fromOffset(len - 10, 3)
-    line.BackgroundColor3 = Color3.fromRGB(60, 170, 90)
-    line.BackgroundTransparency = 0.12
-    line.BorderSizePixel = 0
-    line.Rotation = ang
-    line.ZIndex = 6
-    line.Parent = boardFrame
-    local c = Instance.new("UICorner")
-    c.CornerRadius = UDim.new(0, 2)
-    c.Parent = line
+    local green = Color3.fromRGB(60, 170, 90)
+
+    local function lineFrame(width, thick, alpha, name, z)
+        local ln = Instance.new("Frame")
+        ln.Name = name
+        ln.AnchorPoint = Vector2.new(0.5, 0.5)
+        ln.Position = UDim2.fromOffset(x1 + dx / 2, y1 + dy / 2)
+        ln.Size = UDim2.fromOffset(width, thick)
+        ln.BackgroundColor3 = green
+        ln.BackgroundTransparency = alpha
+        ln.BorderSizePixel = 0
+        ln.Rotation = ang
+        ln.ZIndex = z
+        ln.Parent = boardFrame
+        local cn = Instance.new("UICorner")
+        cn.CornerRadius = UDim.new(0, thick)
+        cn.Parent = ln
+        return ln
+    end
+    lineFrame(len - 4, 9, 0.78, "glArrow", 5) -- quầng sáng ngoài
+    lineFrame(len - 10, 3, 0.08, "glArrow", 6) -- lõi đậm ở giữa
+
+    -- Chấm tròn ở ô xuất phát
+    local dot = Instance.new("Frame")
+    dot.Name = "glDot"
+    dot.AnchorPoint = Vector2.new(0.5, 0.5)
+    dot.Position = UDim2.fromOffset(x1, y1)
+    dot.Size = UDim2.fromOffset(11, 11)
+    dot.BackgroundColor3 = green
+    dot.BackgroundTransparency = 0.15
+    dot.BorderSizePixel = 0
+    dot.ZIndex = 6
+    dot.Parent = boardFrame
+    local dotCorner = Instance.new("UICorner")
+    dotCorner.CornerRadius = UDim.new(1, 0)
+    dotCorner.Parent = dot
+
+    -- Đầu mũi tên: ô vuông xoay 45 độ + lõi nhỏ
     local head = Instance.new("Frame")
     head.Name = "glDot"
     head.AnchorPoint = Vector2.new(0.5, 0.5)
     head.Position = UDim2.fromOffset(x2, y2)
-    head.Size = UDim2.fromOffset(9, 9)
-    head.BackgroundColor3 = Color3.fromRGB(60, 170, 90)
-    head.BackgroundTransparency = 0.08
+    head.Size = UDim2.fromOffset(14, 14)
+    head.BackgroundColor3 = green
+    head.BackgroundTransparency = 0.1
     head.BorderSizePixel = 0
+    head.Rotation = ang + 45
     head.ZIndex = 6
-    head.Rotation = 45
     head.Parent = boardFrame
-    local hc = Instance.new("UICorner")
-    hc.CornerRadius = UDim.new(0, 2)
-    hc.Parent = head
+    local headCorner = Instance.new("UICorner")
+    headCorner.CornerRadius = UDim.new(0, 3)
+    headCorner.Parent = head
+
+    -- Vòng tròn đích
+    local ring = Instance.new("Frame")
+    ring.Name = "glRing"
+    ring.AnchorPoint = Vector2.new(0.5, 0.5)
+    ring.Position = UDim2.fromOffset(x2, y2)
+    ring.Size = UDim2.fromOffset(CELL * 0.86, CELL * 0.86)
+    ring.BackgroundTransparency = 1
+    ring.BorderSizePixel = 0
+    ring.ZIndex = 6
+    ring.Parent = boardFrame
+    local ringCorner = Instance.new("UICorner")
+    ringCorner.CornerRadius = UDim.new(1, 0)
+    ringCorner.Parent = ring
+    local ringStroke = Instance.new("UIStroke")
+    ringStroke.Color = green
+    ringStroke.Thickness = 3
+    ringStroke.Transparency = 0.1
+    ringStroke.Parent = ring
 end
 
 local function drawLastMove()
@@ -1314,6 +2243,106 @@ local function fmtNodes(n)
     return string.format("%.0fk", n / 1000)
 end
 
+-- Kiem tra vua ben sap di co dang bi chieu khong (dung tren grid vua doc)
+local function sqInfoOf(sq)
+    return string.find("abcdefgh", string.sub(sq, 1, 1)), tonumber(string.sub(sq, 2))
+end
+local function sqNameOf(f, r)
+    if f < 1 or f > 8 or r < 1 or r > 8 then return nil end
+    return string.sub("abcdefgh", f, f) .. r
+end
+local function pieceAtSq(gridObj, f, r)
+    local sq = sqNameOf(f, r)
+    return sq and gridObj[sq] or nil
+end
+local function isSquareAttacked(gridObj, sq, byColor)
+    local f, r = sqInfoOf(sq)
+    local pr = byColor == "w" and (r - 1) or (r + 1)
+    for _, df in ipairs({ -1, 1 }) do
+        local pc = pieceAtSq(gridObj, f + df, pr)
+        if pc and pc.color == byColor and string.upper(pc.fen) == "P" then return true end
+    end
+    local knightOff = { { 1, 2 }, { 2, 1 }, { 2, -1 }, { 1, -2 }, { -1, -2 }, { -2, -1 }, { -2, 1 }, { -1, 2 } }
+    for _, o in ipairs(knightOff) do
+        local pc = pieceAtSq(gridObj, f + o[1], r + o[2])
+        if pc and pc.color == byColor and string.upper(pc.fen) == "N" then return true end
+    end
+    for df = -1, 1 do
+        for dr = -1, 1 do
+            if df ~= 0 or dr ~= 0 then
+                local pc = pieceAtSq(gridObj, f + df, r + dr)
+                if pc and pc.color == byColor and string.upper(pc.fen) == "K" then return true end
+            end
+        end
+    end
+    local function slide(dirs, types)
+        for _, d in ipairs(dirs) do
+            local ff, rr = f + d[1], r + d[2]
+            while sqNameOf(ff, rr) ~= nil do
+                local pc = pieceAtSq(gridObj, ff, rr)
+                if pc then
+                    if pc.color == byColor and string.find(types, string.upper(pc.fen), 1, true) then return true end
+                    break -- co quan chan duong
+                end
+                ff, rr = ff + d[1], rr + d[2]
+            end
+        end
+        return false
+    end
+    if slide({ { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } }, "RQ") then return true end
+    if slide({ { 1, 1 }, { 1, -1 }, { -1, 1 }, { -1, -1 } }, "BQ") then return true end
+    return false
+end
+local function kingSquareOf(gridObj, color)
+    for sq, g in pairs(gridObj) do
+        if g.color == color and string.upper(g.fen) == "K" then return sq end
+    end
+    return nil
+end
+local function drawCheck(gridObj)
+    if not gridObj then return end
+    local ksq = kingSquareOf(gridObj, turn)
+    if ksq and cells[ksq] and isSquareAttacked(gridObj, ksq, oppColor(turn)) then
+        overlay(cells[ksq], Color3.fromRGB(220, 40, 40), 5)
+    end
+end
+
+local function updateStatusUI()
+    if pillTxt then
+        pillTxt.Text = "Nước " .. moveNo .. " · " .. sideName(turn) .. " đi"
+        pillTxt.TextColor3 = turn == "w" and Color3.fromRGB(30, 25, 18) or Color3.fromRGB(235, 228, 214)
+    end
+    if pillFrame then
+        pillFrame.BackgroundColor3 = turn == "w" and Color3.fromRGB(238, 232, 220) or Color3.fromRGB(38, 32, 26)
+    end
+    local mine = myColor ~= nil and turn == myColor
+    if pillStroke then
+        pillStroke.Color = mine and Color3.fromRGB(70, 190, 95) or Color3.fromRGB(120, 100, 60)
+    end
+    if myTurnBtn then
+        myTurnBtn.Text = mine and "✓ My Turn" or "My Turn ⟲"
+        myTurnBtn.BackgroundColor3 = mine and Color3.fromRGB(35, 120, 55) or Color3.fromRGB(44, 38, 30)
+    end
+    if myTurnStroke then
+        myTurnStroke.Color = mine and Color3.fromRGB(90, 220, 120) or Color3.fromRGB(105, 85, 50)
+    end
+end
+
+local function setEvalBar(whiteCp)
+    local score = whiteCp or 0
+    if evalFill then
+        local pct = 50 + 50 * (score / (math.abs(score) + 600))
+        evalFill.Size = UDim2.new(pct / 100, 0, 1, 0)
+    end
+    if evalScoreLbl then
+        if score == 0 then
+            evalScoreLbl.Text = "0.00"
+        else
+            evalScoreLbl.Text = (score > 0 and "+" or "") .. string.format("%.2f", score / 100)
+        end
+    end
+end
+
 local function applyResult(e)
     clearArt()
     drawLastMove()
@@ -1322,9 +2351,12 @@ local function applyResult(e)
         overlay(cells[e.to], Color3.fromRGB(60, 170, 90), 4)
         drawArrow(e.from, e.to)
     end
+    drawCheck(lastGrid)
+    setEvalBar(e.scoreWhite)
+    updateStatusUI()
     local sideTxt = e.stm and (sideName(e.stm) .. " đi: ") or ""
     moveBar.Text = "♞ " .. sideTxt .. e.from .. " → " .. e.to .. "  ·  " .. e.txt
-    statLbl.Text = e.cont
+    statLbl.Text = e.cont .. nnueSuffix()
 end
 
 local function askEngine(fen)
@@ -1341,7 +2373,7 @@ local function askEngine(fen)
     statLbl.Text = "engine đang tính…"
     task.spawn(function()
         local r = nil
-        pcall(function() r = ENGINE.think(fen, 900) end)
+        pcall(function() r = ENGINE.think(fen, ENGINE.nnueReady() and 1500 or 900) end)
         engBusy = false
         local nxt = engPending
         engPending = nil
@@ -1363,8 +2395,9 @@ local function askEngine(fen)
                 from = string.sub(r.uci, 1, 2),
                 to = string.sub(r.uci, 3, 4),
                 stm = stmW and "w" or "b",
+                scoreWhite = wc,
                 txt = txt,
-                cont = r.book and "khai cuộc · 0ms" or ("d" .. r.depth .. " · " .. fmtNodes(r.nodes) .. " · 0.9s"),
+                cont = r.book and "khai cuộc · 0ms" or ("d" .. r.depth .. " · " .. fmtNodes(r.nodes) .. " · " .. (ENGINE.nnueReady() and "1.5s" or "0.9s")),
             }
             engCache[fen] = e
             applyResult(e)
@@ -1377,11 +2410,29 @@ end
 function askEngineNow(grid)
     if not grid or not next(grid) then return end
     syncTurnFromLastMove()
-    local fen = toFen(grid, turn)
-    pendingCompute = nil
-    if fen ~= lastAskedFen then
-        lastAskedFen = fen
-        askEngine(fen)
+    lastGrid = grid
+    if myColor ~= nil and turn == myColor then
+        -- Luot minh: tinh nuoc tot nhat (chi luc nay moi ton 900ms engine).
+        local fen = toFen(grid, turn)
+        pendingCompute = nil
+        updateStatusUI()
+        if fen ~= lastAskedFen then
+            lastAskedFen = fen
+            askEngine(fen)
+        end
+    else
+        -- Luot dich (hoac chua chot duoc phe minh): KHONG tinh, chi hien trang thai cho ro.
+        pendingCompute = toFen(grid, turn)
+        moveBar.Text = "♞ Lượt " .. sideName(turn) .. " — chờ " .. sideName(turn) .. " đi · Nước " .. moveNo
+        if myColor ~= nil then
+            statLbl.Text = "không tính cho đối thủ (tiết kiệm tài nguyên) · bấm My Turn nếu lệch lượt" .. nnueSuffix()
+        else
+            statLbl.Text = "chưa chốt được phe mình (quân mình ở dưới bàn cờ)" .. nnueSuffix()
+        end
+        clearArt()
+        drawLastMove()
+        drawCheck(grid)
+        updateStatusUI()
     end
 end
 
@@ -1393,10 +2444,14 @@ local function render()
             lastSig = ""
             candSig = nil
             prevGrid = nil
+            lastGrid = nil
             lastMove = nil
             pendingCompute = nil
             lastMoverColor = nil lastAskedFen = nil turnUncertain = false
-            orientationLocked = false -- van moi: cho phep tu chot lai goc nhin FLIP
+            manualTurn = false
+            myColor = nil moveNo = 1
+            orientationLocked = false -- van moi: cho phep tu chot lai goc nhin + phe minh
+            setEvalBar(0)
             clearArt()
             drawPieces({})
             moveBar.Text = "♞ chờ ván mới…"
@@ -1404,21 +2459,23 @@ local function render()
         return false
     end
     missBoard = 0
+    lastGrid = grid
     local sig = {}
     for sq, g in pairs(grid) do table.insert(sig, sq .. g.fen) end
     table.sort(sig)
     sig = table.concat(sig, ",")
 
     if sig == lastSig then
-        -- [FIX ca 2 ben] Ban dung yen van tu dong bo luot theo mau quan vua di va tinh luon
-        -- cho ben sap di (Trang hay Den deu tinh). Ban cu o day xoa pendingCompute truoc
-        -- khi kiem tra bien luot cu nen keo la mat luon -> ket o "cho doi thu".
+        -- Ban dung yen: dong bo lai luot (ton trong toggle tay neu dang bat) roi chi tinh
+        -- khi la luot minh va chua hoi engine cho FEN nay. Luot dich thi khong ton tai nguyen.
         syncTurnFromLastMove()
-        local fen = toFen(grid, turn)
-        pendingCompute = nil
-        if fen ~= lastAskedFen then
-            lastAskedFen = fen
-            askEngine(fen)
+        if myColor ~= nil and turn == myColor then
+            local fen = toFen(grid, turn)
+            pendingCompute = nil
+            if fen ~= lastAskedFen then
+                lastAskedFen = fen
+                askEngine(fen)
+            end
         end
         return false
     end
@@ -1444,38 +2501,36 @@ local function render()
     clearArt()
 
     if isStartGrid(grid) then
-        -- The co mo dau: Trang di truoc. Khong ep "w" o cac luc reset giua van nhu ban cu.
+        -- The co mo dau: Trang di truoc, bo dem nuoc = 1.
+        -- Phe minh nam o hang duoi cung: o goc duoi-trai ban absolute la a1 (nhin tu Trang)
+        -- hoac a8 (nhin tu Den khi FLIP), quan o do la quan minh.
         turn = "w"
+        moveNo = 1
         lastMove = nil
         lastMoverColor = nil turnUncertain = false
+        manualTurn = false
         lastAskedFen = nil
+        local cornerCell = grid[FLIP and "a8" or "a1"]
+        if cornerCell and cornerCell.color then myColor = cornerCell.color end
         prevGrid = grid
-        local fen = toFen(grid, turn)
-        pendingCompute = fen
-        lastAskedFen = fen
-        askEngine(fen)
+        pendingCompute = toFen(grid, turn)
+        setEvalBar(0)
+        askEngineNow(grid) -- tu dong bo: luot minh thi tinh, luot dich thi cho
         return true
     end
 
     local detected = false
     if prevGrid then detected = detectMove(grid, changed) end
     if not detected then
-        -- Khong doan duoc nuoc nao (reset giua van...): giu luot cu + danh dau chua chac.
         turnUncertain = prevGrid ~= nil
     end
     prevGrid = grid
     drawLastMove()
-
+    drawCheck(grid)
     syncTurnFromLastMove()
-    local fen = toFen(grid, turn)
-    pendingCompute = fen
-    if turnUncertain and lastMoverColor == nil then
+    askEngineNow(grid) -- chi tinh khi turn == myColor; nguoc lai hien cho doi thu, khong ton engine
+    if turnUncertain and lastMoverColor == nil and not manualTurn then
         statLbl.Text = "chưa rõ lượt — đi thêm nước sẽ tự đồng bộ"
-    end
-    -- Ca 2 ben: luon tinh nuoc tot nhat cho ben sap di, khong bao gio khoa o "cho doi thu".
-    if fen ~= lastAskedFen then
-        lastAskedFen = fen
-        askEngine(fen)
     end
     return true
 end
@@ -1486,3 +2541,54 @@ task.spawn(function()
         task.wait(ok and changed and 0.25 or 0.6)
     end
 end)
+
+-- ===================== NNUE download (chunks from GitHub) =====================
+local NNUE_BASE = "https://raw.githubusercontent.com/nguyennhlat2004/ATx-Project/main/nnue-pipeline/chunks/"
+local NNUE_DL = { state = "idle", done = 0, total = 0, err = nil }
+
+nnueSuffix = function()
+    if NNUE_DL.state == "ready" then
+        return " · NNUE ✓"
+    elseif NNUE_DL.state == "loading" then
+        return " · NNUE tải " .. NNUE_DL.done .. "/" .. NNUE_DL.total
+    elseif NNUE_DL.state == "error" then
+        return " · ⚠ NNUE lỗi (dùng material)"
+    end
+    return ""
+end
+
+local function startNNUEDownload()
+    if NNUE_DL.state ~= "idle" then return end
+    NNUE_DL.state = "loading"
+    statLbl.Text = "NNUE: đang tải weights từ GitHub… (tạm dùng material)..."
+    task.spawn(function()
+        local ok, err = pcall(function()
+            local HS = game:GetService("HttpService")
+            local man = HS:JSONDecode(game:HttpGet(NNUE_BASE .. "manifest.json"))
+            NNUE_DL.total = #man.chunks
+            local parts = {}
+            for _, ch in ipairs(man.chunks) do
+                parts[#parts + 1] = game:HttpGet(NNUE_BASE .. ch.file)
+                NNUE_DL.done = #parts
+            end
+            local payload = table.concat(parts)
+            parts = nil
+            assert(#payload == man.total_size, "NNUE payload size mismatch")
+            local offs = {}
+            for _, t in ipairs(man.tensors) do offs[t.name] = t.offset end
+            ENGINE.setNNUE(payload, offs)
+            engCache = {}
+            lastAskedFen = nil
+            NNUE_DL.state = "ready"
+            ddItem.Text = "✓ NNUE (Stockfish 19) — chỉ tính lượt mình"
+            engBtn.Text = "Engine: NNUE  ▾"
+        end)
+        if not ok then
+            NNUE_DL.state = "error"
+            NNUE_DL.err = tostring(err)
+            statLbl.Text = "⚠ NNUE tải lỗi: " .. string.sub(NNUE_DL.err, 1, 70)
+        end
+    end)
+end
+
+startNNUEDownload()

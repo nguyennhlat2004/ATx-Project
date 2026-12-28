@@ -6,9 +6,10 @@
 -- Transport is injected by the caller:
 --   executor/HttGet environments: fetchBinary = function(url) return game:HttpGet(url, true) end
 --   official Roblox client:       fetchBinary = function(url) return HttpService:GetAsync(url, true) end
--- Inference itself is intentionally NOT in this module yet: exact Stockfish feature
--- extraction (HalfKAv2_hm + FullThreats + PP_3Wide) and accumulator semantics still
--- have to be implemented and validated against the reference engine first.
+-- NOTE: this decode-only loader is kept for reference/testing. Production
+-- inference lives in NNUE_Inference.lua (same directory), which keeps the
+-- payload as a binary string instead of decoding to number tables, and is
+-- embedded into RoChess.lua. It was validated bit-exactly against Stockfish.
 
 local NNUE_Loader = {}
 

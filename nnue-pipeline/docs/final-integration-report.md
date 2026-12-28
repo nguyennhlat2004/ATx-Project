@@ -79,9 +79,57 @@ MANIFEST URL: https://raw.githubusercontent.com/nguyennhlat2004/ATx-Project/main
 PUBLISH STATUS: PUBLISHED (chunks; RoChess/code in the following commit)
 REMOTE VERIFY STATUS: VERIFIED_VIA_API_MANIFEST_AND_SAMPLE_CHUNKS (full 110-chunk re-download not performed)
 LUAU LOADER STATUS: IMPLEMENTED_DECODE_ONLY (synthetic plain-Lua tests pass; NOT tested in Roblox)
-INFERENCE STATUS: NOT_IMPLEMENTED
-REFERENCE MATCH RATE: NOT_MEASURED (reference eval vectors captured in build/reference_evals.txt; no forward implementation yet)
-INCREMENTAL STATUS: NOT_IMPLEMENTED
+INFERENCE STATUS: IMPLEMENTED_VALIDATED (exact Lua port; see addendum below)
+REFERENCE MATCH RATE: 100% EXACT on 6 reference positions + 12 random positions vs locally built Stockfish sf_19 (internal units, psqt and positional separately exact)
+INCREMENTAL STATUS: IMPLEMENTED (diff-based accumulator sync; lazy sync on evaluate; undoSync replay also implemented and tested)
 MOBILE STATUS: NOT_TESTED
 BLOCKERS: Roblox runtime for loader/inference tests; exact feature-extraction/forward transliteration + 1000-position validation; speed benchmark for search integration
 ```
+
+
+## Addendum: exact Lua NNUE inference + RoChess integration
+
+Implementation: `luau/NNUE_Inference.lua` (also embedded verbatim into
+`RoChess.lua`, which downloads the published chunks at runtime).
+
+Key semantics (derived from sf_19 source, validated bit-exactly):
+- Feature sets: HalfKAv2_hm (PSQ, keyed on the perspective king), FullThreats
+  (attacker/attacked/from/to with LUT1/LUT2/offsets tables), PP_3Wide pawn pairs.
+- FT: accumulator = biases + sum of active feature rows per perspective;
+  PSQT accumulated per bucket; `psqt = trunc((acc[stm][b]-acc[oth][b])/2)`;
+  transformed features = `clamp(a)*clamp(b)/512` over the two accumulator halves.
+- **PSQ PSQT file layout is [feature][bucket]** (not [bucket][feature] as the
+  dump metadata suggested) — found by brute force; unique layout matching all
+  reference evals. Threat/Pair PSQT are [feature][bucket] as dumped.
+- Stack: fc0 (1024->32) -> concat[SqrClippedReLU wsb=7, ClippedReLU wsb=7] ->
+  fc1 (->32) -> concat[... wsb=6 ...] (128) -> fc2 (->1) + skip `fc0[30]-fc0[31]`;
+  `positional = trunc(fwd*9600/16384)`; value = `trunc(psqt/16)+trunc(positional/16)`.
+- All SF in-memory weight permutations/scrambles (FT packus permute, fc0 sparse
+  ChunkSize=4 transpose, fc1 pair-activation scramble) cancel out and are
+  ignored: file order is the canonical [out][in] order.
+- cp conversion mirrors SF `to_cp`: `round(100*v/a(material))`, a = win-rate
+  cubic over clamped material count (pawns+3N+3B+5R+9Q), clamped to +-30000.
+
+Validation (all exact):
+- Python reference vs Stockfish binary: 6 reference FENs + 12 random-game FENs,
+  internal units identical (psqt and positional components separately too).
+- Lua module vs Stockfish: same 18 positions exact; incremental sync == refresh
+  over a 22-ply line incl. captures/castling; undoSync restores states exactly;
+  board64From88 conversion verified.
+- RoChess integration (mock Roblox harness): chunk download via HttpGet +
+  JSONDecode manifest -> NNUE ready; think() uses NNUE eval (middlegame d2,
+  kiwipete d2 score -104, KPP endgame +629cp); perft intact (8902 / 2039);
+  material-fallback regression suite still passes when downloads are unavailable.
+
+Runtime behavior in RoChess.lua:
+- On script load a background task downloads manifest.json + 110 chunks
+  (~115 MB) from raw.githubusercontent.com, concatenates them, and keeps the
+  payload as one binary string; feature rows are read on demand.
+- While downloading (or on failure) evaluate() uses the built-in material+PST
+  eval; the status line shows `NNUE tải x/110`, `NNUE ✓`, or a loud
+  `⚠ NNUE lỗi (dùng material)` suffix. No silent fallback.
+- Accumulator sync is lazy: make/unmake only mark the board dirty; evaluate()
+  syncs by diffing feature lists (extraction is cheap, ~0.2ms; row updates and
+  the fc0 forward dominate). think() budget is 1500ms with NNUE, 900ms without.
+- Not yet tested in a real Roblox client (mock harness + plain Lua only);
+  first-run download time depends on connection (~115 MB).
