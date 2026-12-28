@@ -1538,6 +1538,15 @@ local ASSET = {
 
 local CELL = 28
 local FLIP = false
+-- [FIX Den] O tren ban overlay tuong ung voi 1 o logic (vuong co) khi nhin tu Den (FLIP=true).
+local function dispSqOf(sq)
+    if not FLIP then return sq end
+    local f = string.find("abcdefgh", string.sub(sq, 1, 1))
+    local r = tonumber(string.sub(sq, 2))
+    if not f or not r then return sq end
+    return string.sub("abcdefgh", 9 - f, 9 - f) .. (9 - r)
+end
+local applyViewFlip = function() end -- forward-declare, gan that sau khi tao cells
 local turn = "w" -- ben sap di (Trang="w" / Den="b"), tu dong theo quan vua di
 local prevGrid = nil
 local lastMove = nil
@@ -1670,7 +1679,9 @@ local function readGrid()
         end
         if #kings == 2 and homePawns >= 12 and kings[1].pxCol == kings[2].pxCol
             and ((kings[1].pxRow == 1 and kings[2].pxRow == 8) or (kings[1].pxRow == 8 and kings[2].pxRow == 1)) then
-            FLIP = kings[1].pxCol == 4
+            local newFlip = kings[1].pxCol == 4
+            if newFlip ~= FLIP then FLIP = newFlip applyViewFlip() end
+            myColor = FLIP and "b" or "w" -- [FIX Den] khoa luon phe minh theo goc nhin vua phat hien
             orientationLocked = true
         end
     end
@@ -1714,14 +1725,35 @@ local function readGrid()
         end
     end
 
+    -- [FIX Den] FLIP va myColor phai nhat quan voi nhau (ban game xoay 180 khi minh cam Den).
+    -- Neu FLIP khoa sai tu dau van thi moi lan quet deu ra the co lat nguoc -> bot danh nhu thi quan.
+    if not manualFlip and myColor ~= nil and FLIP ~= (myColor == "b") then
+        FLIP = (myColor == "b")
+        orientationLocked = true
+        applyViewFlip()
+        prevGrid = nil
+        for _, e in ipairs(raw) do
+            local col, row = e.pxCol, e.pxRow
+            if FLIP then col, row = 9 - col, 9 - row end
+            e.sq = string.sub("abcdefgh", col, col) .. (9 - row)
+            e.rank = 9 - row
+        end
+        local hasKe1b, hasKe8b = false, false
+        for _, e in ipairs(raw) do
+            if e.letter == "K" and e.sq == "e1" then hasKe1b = true end
+            if e.letter == "K" and e.sq == "e8" then hasKe8b = true end
+        end
+        kingHome = hasKe1b and hasKe8b
+    end
+
     local grid = {}
     for _, e in ipairs(raw) do
         local col = nil
         if e.isWhite ~= nil then
             col = e.isWhite and "w" or "b"
         elseif kingHome then
-            if (e.letter == "P" and e.rank == 2) or e.sq == "e1" then col = "w"
-            elseif (e.letter == "P" and e.rank == 7) or e.sq == "e8" then col = "b" end
+            if (e.letter == "P" and e.rank == 2) or e.sq == "e1" or e.rank == 1 then col = "w"
+            elseif (e.letter == "P" and e.rank == 7) or e.sq == "e8" or e.rank == 8 then col = "b" end
         end
         if not col then col = "w" end
         grid[e.sq] = {
@@ -1922,21 +1954,42 @@ for row = 1, 8 do
         cell.BackgroundColor3 = (row + col) % 2 == 0 and Color3.fromRGB(236, 220, 190) or Color3.fromRGB(150, 111, 78)
         cell.BorderSizePixel = 0
         cell.Parent = boardFrame
-        -- Chi hien toa do o cot trai + hang duoi cho gon (ban cu hien o moi o)
-        if col == 1 or row == 8 then
+        cells[string.sub("abcdefgh", col, col) .. (9 - row)] = cell
+    end
+end
+
+-- [FIX Den] Ban overlay lat theo FLIP: cam Den thi o tren ban overlay phai la hang 1 (quan minh o duoi),
+-- mui ten va nhan toa do cung lat. Truoc day cells co dinh goc Trang nen nguoi cam Den thay goi y o phia nguoc han.
+applyViewFlip = function()
+    for sq, cell in pairs(cells) do
+        local dsq = dispSqOf(sq)
+        local col = string.find("abcdefgh", string.sub(dsq, 1, 1))
+        local rank = tonumber(string.sub(dsq, 2))
+        cell.Position = UDim2.fromOffset((col - 1) * CELL, (9 - rank - 1) * CELL)
+        for _, c in ipairs(cell:GetChildren()) do
+            if c.Name == "ctag" then c:Destroy() end
+        end
+    end
+    for sq, cell in pairs(cells) do
+        local dsq = dispSqOf(sq)
+        local col = string.find("abcdefgh", string.sub(dsq, 1, 1))
+        local rank = tonumber(string.sub(dsq, 2))
+        local drow = 9 - rank
+        if col == 1 or drow == 8 then
             local tag = Instance.new("TextLabel")
+            tag.Name = "ctag"
             tag.Size = UDim2.new(1, 0, 1, 0)
             tag.BackgroundTransparency = 1
-            tag.Text = string.sub("abcdefgh", col, col) .. (9 - row)
+            tag.Text = dsq
             tag.TextSize = 8
-            tag.TextColor3 = (row + col) % 2 == 0 and Color3.fromRGB(150, 111, 78) or Color3.fromRGB(236, 220, 190)
+            tag.TextColor3 = (col + drow) % 2 == 0 and Color3.fromRGB(150, 111, 78) or Color3.fromRGB(236, 220, 190)
             tag.Font = Enum.Font.GothamBold
             tag.TextTransparency = 0.3
             tag.Parent = cell
         end
-        cells[string.sub("abcdefgh", col, col) .. (9 - row)] = cell
     end
 end
+applyViewFlip()
 
 -- Thanh danh gia (Trang trai - Den phai), cap nhat khi engine tinh xong o luot minh
 local evalBarBg = Instance.new("Frame")
@@ -2018,15 +2071,33 @@ myTurnBtn.MouseButton1Click:Connect(function()
     manualTurn = true
     lastAskedFen = nil
     local grid = readGrid()
-    if grid then askEngineNow(grid) end
+    if grid then
+        -- [FIX Den] Chua chot duoc phe minh thi suy tu goc nhin (minh luon o duoi ban co)
+        -- de nut My Turn co tac dung ngay, khong bi chan boi dieu kien myColor ~= nil.
+        if myColor == nil then myColor = FLIP and "b" or "w" end
+        askEngineNow(grid)
+    end
 end)
 
 local syncBtn = mkBtn("↻ Đồng bộ", 110, 303, 62, 25, 10)
 syncBtn.MouseButton1Click:Connect(function()
+    -- [FIX Den] Dong bo phai mo khoa ca goc nhin + phe minh de quet lai tu dau:
+    -- truoc day nut nay khong reset orientationLocked/myColor nen khoa sai thi bam mai van sai.
     manualTurn = false
+    manualFlip = false
+    orientationLocked = false
+    myColor = nil
+    prevGrid = nil
+    lastGrid = nil
+    lastMove = nil
+    lastMoverColor = nil
+    turnUncertain = false
+    moveNo = 1
+    engCache = {}
     lastAskedFen = nil
     lastSig = ""
     candSig = nil
+    candCount = 0
     local grid = readGrid()
     if grid then askEngineNow(grid) end
 end)
@@ -2034,6 +2105,7 @@ end)
 local flipBtn = mkBtn("⇄ Lật bàn", 176, 303, 56, 25, 10)
 flipBtn.MouseButton1Click:Connect(function()
     FLIP = not FLIP
+    applyViewFlip()
     manualFlip = true
     orientationLocked = false
     myColor = nil
@@ -2146,8 +2218,9 @@ local function overlay(cell, color, z)
 end
 
 local function centerOf(sq)
-    local col = string.find("abcdefgh", string.sub(sq, 1, 1))
-    local rank = tonumber(string.sub(sq, 2))
+    local dsq = dispSqOf(sq)
+    local col = string.find("abcdefgh", string.sub(dsq, 1, 1))
+    local rank = tonumber(string.sub(dsq, 2))
     return (col - 0.5) * CELL, (9 - rank - 0.5) * CELL
 end
 
@@ -2511,7 +2584,12 @@ local function render()
         manualTurn = false
         lastAskedFen = nil
         local cornerCell = grid[FLIP and "a8" or "a1"]
-        if cornerCell and cornerCell.color then myColor = cornerCell.color end
+        if orientationLocked or manualFlip then
+            -- [FIX Den] Goc nhin da khoa thi phe minh suy thang tu FLIP, dung de mau o anh quan la mac dinh "w" khoa nham phe.
+            myColor = FLIP and "b" or "w"
+        elseif cornerCell and cornerCell.color then
+            myColor = cornerCell.color
+        end
         prevGrid = grid
         pendingCompute = toFen(grid, turn)
         setEvalBar(0)
