@@ -774,9 +774,13 @@ local E = (function()
     ZSH = rk() ZSL = rk()
   end
 
-  local TTSz = 65536
+  local TTSz = 131072
   local TTM = TTSz - 1
   local TThh, TTll, TTdd, TTff, TTss, TTmm = {}, {}, {}, {}, {}, {}
+  -- Xoa TT khi doi che do eval: diem TT tinh bang material lam nhiem search NNUE va nguoc lai.
+  local function ttClear()
+    for i = 1, TTSz do TThh[i] = -1 end
+  end
   local PKh, PKl = {}, {}
 
   local function hashSync()
@@ -844,6 +848,7 @@ local E = (function()
   local nnueBd = {}
   local nnueLive = false -- accumulator valid (refreshed at least once)?
   local nnueOn = false -- snapshot in think(): use NNUE eval for this search?
+  local lastNnueOn = false -- che do eval cua lan think truoc (TT chi dung lai khi khong doi che do)
   local nnueDirty = false -- B changed since accumulator was last synced?
   local function nnueLazySync()
     if nnueDirty then
@@ -1406,7 +1411,17 @@ local E = (function()
         if i == 1 then
           sc = -search(depth - 1, -beta, -alpha, ply + 1)
         else
-          sc = -search(depth - 1, -alpha - 1, -alpha, ply + 1)
+          -- [LMR] Giam depth cho nuoc di im lang den som o depth >= 3 (khong ap dung khi an quan/phong cap/dang bi chieu).
+          local ct0 = math.floor(m / 131072) % 8
+          local pr0 = math.floor(m / 1048576) % 8
+          local red = 0
+          if depth >= 3 and i > 3 and ct0 == 0 and pr0 == 0 and not inCh then red = 1 end
+          local nd = depth - 1 - red
+          if nd < 0 then nd = 0 end
+          sc = -search(nd, -alpha - 1, -alpha, ply + 1)
+          if sc > alpha and red > 0 then
+            sc = -search(depth - 1, -alpha - 1, -alpha, ply + 1)
+          end
           if sc > alpha and sc < beta then
             sc = -search(depth - 1, -beta, -alpha, ply + 1)
           end
@@ -1444,18 +1459,49 @@ local E = (function()
     return best
   end
 
+  -- [BOOK] Khai cuoc + phong thu pho bien nhung san (key = the co + ben di + nhap thanh; ep luon "-").
+  local BOOK = {}
+  do
+    local bd = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq=e2e4;rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq=e7e5;rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq=g1f3;rnbqkbnr/pppp1ppp/8/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq=b8c6;r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq=f1c4;r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R b KQkq=f8c5;r1bqk1nr/pppp1ppp/2n5/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq=c2c3;r1bqk1nr/pppp1ppp/2n5/2b1p3/2B1P3/2P2N2/PP1P1PPP/RNBQK2R b KQkq=g8f6;r1bqk2r/pppp1ppp/2n2n2/2b1p3/2B1P3/2P2N2/PP1P1PPP/RNBQK2R w KQkq=d2d3;r1bqk2r/pppp1ppp/2n2n2/2b1p3/2B1P3/2PP1N2/PP3PPP/RNBQK2R b KQkq=a7a6;r1bqk2r/1ppp1ppp/p1n2n2/2b1p3/2B1P3/2PP1N2/PP3PPP/RNBQK2R w KQkq=e1g1;r1bqk1nr/pppp1ppp/2n5/2b1p3/2BPP3/5N2/PPP2PPP/RNBQK2R b KQkq=e5d4;r1bqk1nr/pppp1ppp/2n5/2b5/2BpP3/5N2/PPP2PPP/RNBQK2R w KQkq=e1g1;r1bqk1nr/pppp1ppp/2n5/2b5/2BpP3/5N2/PPP2PPP/RNBQ1RK1 b kq=g8f6;r1bqkb1r/pppp1ppp/2n2n2/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq=d2d3;r1bqkb1r/pppp1ppp/2n2n2/4p3/2B1P3/3P1N2/PPP2PPP/RNBQK2R b KQkq=f8c5;r1bqk2r/pppp1ppp/2n2n2/2b1p3/2B1P3/3P1N2/PPP2PPP/RNBQK2R w KQkq=c2c3;r1bqkbnr/pppp1ppp/2n5/1B2p3/4P3/5N2/PPPP1PPP/RNBQK2R b KQkq=a7a6;r1bqkbnr/1ppp1ppp/p1n5/1B2p3/4P3/5N2/PPPP1PPP/RNBQK2R w KQkq=b5a4;r1bqkbnr/1ppp1ppp/p1n5/4p3/B3P3/5N2/PPPP1PPP/RNBQK2R b KQkq=g8f6;r1bqkb1r/1ppp1ppp/p1n2n2/4p3/B3P3/5N2/PPPP1PPP/RNBQK2R w KQkq=e1g1;r1bqkb1r/1ppp1ppp/p1n2n2/4p3/B3P3/5N2/PPPP1PPP/RNBQ1RK1 b kq=f8e7;r1bqk2r/1pppbppp/p1n2n2/4p3/B3P3/5N2/PPPP1PPP/RNBQ1RK1 w kq=f1e1;r1bqk2r/1pppbppp/p1n2n2/4p3/B3P3/5N2/PPPP1PPP/RNBQR1K1 b kq=b7b5;r1bqk2r/2ppbppp/p1n2n2/1p2p3/B3P3/5N2/PPPP1PPP/RNBQR1K1 w kq=a4b3;r1bqk2r/2ppbppp/p1n2n2/1p2p3/4P3/1B3N2/PPPP1PPP/RNBQR1K1 b kq=e8g8;r1bqkbnr/1ppp1ppp/p1B5/4p3/4P3/5N2/PPPP1PPP/RNBQK2R b KQkq=d7c6;r1bqkbnr/1pp2ppp/p1p5/4p3/4P3/5N2/PPPP1PPP/RNBQK2R w KQkq=e1g1;r1bqkbnr/1pp2ppp/p1p5/4p3/4P3/5N2/PPPP1PPP/RNBQ1RK1 b kq=f7f6;r1bqkb1r/pppp1ppp/2n2n2/1B2p3/4P3/5N2/PPPP1PPP/RNBQK2R w KQkq=e1g1;r1bqkb1r/pppp1ppp/2n2n2/1B2p3/4P3/5N2/PPPP1PPP/RNBQ1RK1 b kq=f6e4;r1bqkb1r/pppp1ppp/2n5/1B2p3/4n3/5N2/PPPP1PPP/RNBQ1RK1 w kq=d2d4;r1bqkb1r/pppp1ppp/2n5/1B2p3/3Pn3/5N2/PPP2PPP/RNBQ1RK1 b kq=d7d6;r1bqkb1r/ppp2ppp/2np4/1B2p3/3Pn3/5N2/PPP2PPP/RNBQ1RK1 w kq=b1c3;r1bqkb1r/ppp2ppp/2np4/1B2p3/3Pn3/2N2N2/PPP2PPP/R1BQ1RK1 b kq=f8e7;r1bqkbnr/pppp1ppp/2n5/4p3/3PP3/5N2/PPP2PPP/RNBQKB1R b KQkq=e5d4;r1bqkbnr/pppp1ppp/2n5/8/3pP3/5N2/PPP2PPP/RNBQKB1R w KQkq=f3d4;r1bqkbnr/pppp1ppp/2n5/8/3NP3/8/PPP2PPP/RNBQKB1R b KQkq=g8f6;r1bqkb1r/pppp1ppp/2n2n2/8/3NP3/8/PPP2PPP/RNBQKB1R w KQkq=d4c6;r1bqkb1r/pppp1ppp/2N2n2/8/4P3/8/PPP2PPP/RNBQKB1R b KQkq=b7c6;r1bqkb1r/p1pp1ppp/2p2n2/8/4P3/8/PPP2PPP/RNBQKB1R w KQkq=e4e5;r1bqkb1r/p1pp1ppp/2p2n2/4P3/8/8/PPP2PPP/RNBQKB1R b KQkq=d8e7;rnbqkb1r/pppp1ppp/5n2/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq=f3e5;rnbqkb1r/pppp1ppp/5n2/4N3/4P3/8/PPPP1PPP/RNBQKB1R b KQkq=d7d6;rnbqkb1r/ppp2ppp/3p1n2/4N3/4P3/8/PPPP1PPP/RNBQKB1R w KQkq=e5f3;rnbqkb1r/ppp2ppp/3p1n2/8/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq=f6e4;rnbqkb1r/ppp2ppp/3p4/8/4n3/5N2/PPPP1PPP/RNBQKB1R w KQkq=d2d4;rnbqkb1r/ppp2ppp/3p4/8/3Pn3/5N2/PPP2PPP/RNBQKB1R b KQkq=d6d5;rnbqkb1r/ppp2ppp/8/3p4/3Pn3/5N2/PPP2PPP/RNBQKB1R w KQkq=f1d3;rnbqkb1r/ppp2ppp/8/3p4/3Pn3/3B1N2/PPP2PPP/RNBQK2R b KQkq=b8c6;r1bqkb1r/ppp2ppp/2n5/3p4/3Pn3/3B1N2/PPP2PPP/RNBQK2R w KQkq=e1g1;r1bqkb1r/ppp2ppp/2n5/3p4/3Pn3/3B1N2/PPP2PPP/RNBQ1RK1 b kq=f8e7;rnbqkbnr/ppp2ppp/3p4/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq=d2d4;rnbqkbnr/ppp2ppp/3p4/4p3/3PP3/5N2/PPP2PPP/RNBQKB1R b KQkq=g8f6;rnbqkb1r/ppp2ppp/3p1n2/4p3/3PP3/5N2/PPP2PPP/RNBQKB1R w KQkq=b1c3;rnbqkb1r/ppp2ppp/3p1n2/4p3/3PP3/2N2N2/PPP2PPP/R1BQKB1R b KQkq=b8d7;rnbqkbnr/pppp1ppp/8/4p3/4P3/2N5/PPPP1PPP/R1BQKBNR b KQkq=g8f6;rnbqkb1r/pppp1ppp/5n2/4p3/4P3/2N5/PPPP1PPP/R1BQKBNR w KQkq=f2f4;rnbqkb1r/pppp1ppp/5n2/4p3/4PP2/2N5/PPPP2PP/R1BQKBNR b KQkq=d7d5;rnbqkb1r/ppp2ppp/5n2/3pp3/4PP2/2N5/PPPP2PP/R1BQKBNR w KQkq=f4e5;rnbqkb1r/ppp2ppp/5n2/3pP3/4P3/2N5/PPPP2PP/R1BQKBNR b KQkq=f6e4;rnbqkb1r/ppp2ppp/8/3pP3/4n3/2N5/PPPP2PP/R1BQKBNR w KQkq=g1f3;rnbqkb1r/ppp2ppp/8/3pP3/4n3/2N2N2/PPPP2PP/R1BQKB1R b KQkq=b8c6;r1bqk1nr/ppp2ppp/2np4/2b5/2BpP3/5N2/PPP2PPP/RNBQ1RK1 w kq=c2c3;r1bqk1nr/ppp2ppp/2np4/2b5/2BpP3/2P2N2/PP3PPP/RNBQ1RK1 b kq=g8f6;rnbqkbnr/pp1ppppp/8/2p5/4P3/8/PPPP1PPP/RNBQKBNR w KQkq=g1f3;rnbqkbnr/pp1ppppp/8/2p5/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq=d7d6;rnbqkbnr/pp2pppp/3p4/2p5/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq=d2d4;rnbqkbnr/pp2pppp/3p4/2p5/3PP3/5N2/PPP2PPP/RNBQKB1R b KQkq=c5d4;rnbqkbnr/pp2pppp/3p4/8/3pP3/5N2/PPP2PPP/RNBQKB1R w KQkq=f3d4;rnbqkbnr/pp2pppp/3p4/8/3NP3/8/PPP2PPP/RNBQKB1R b KQkq=g8f6;rnbqkb1r/pp2pppp/3p1n2/8/3NP3/8/PPP2PPP/RNBQKB1R w KQkq=b1c3;rnbqkb1r/pp2pppp/3p1n2/8/3NP3/2N5/PPP2PPP/R1BQKB1R b KQkq=a7a6;rnbqkb1r/1p2pppp/p2p1n2/8/3NP3/2N5/PPP2PPP/R1BQKB1R w KQkq=c1e3;rnbqkb1r/1p2pppp/p2p1n2/8/3NP3/2N1B3/PPP2PPP/R2QKB1R b KQkq=e7e5;rnbqkb1r/1p3ppp/p2p1n2/4p3/3NP3/2N1B3/PPP2PPP/R2QKB1R w KQkq=d4b3;rnbqkb1r/1p3ppp/p2p1n2/4p3/4P3/1NN1B3/PPP2PPP/R2QKB1R b KQkq=c8e6;rn1qkb1r/1p3ppp/p2pbn2/4p3/4P3/1NN1B3/PPP2PPP/R2QKB1R w KQkq=f2f3;rn1qkb1r/1p3ppp/p2pbn2/4p3/4P3/1NN1BP2/PPP3PP/R2QKB1R b KQkq=b8d7;rnbqkbnr/pp1p1ppp/4p3/2p5/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq=d2d4;rnbqkbnr/pp1p1ppp/4p3/2p5/3PP3/5N2/PPP2PPP/RNBQKB1R b KQkq=c5d4;rnbqkbnr/pp1p1ppp/4p3/8/3pP3/5N2/PPP2PPP/RNBQKB1R w KQkq=f3d4;rnbqkbnr/pp1p1ppp/4p3/8/3NP3/8/PPP2PPP/RNBQKB1R b KQkq=a7a6;rnbqkbnr/1p1p1ppp/p3p3/8/3NP3/8/PPP2PPP/RNBQKB1R w KQkq=f1d3;rnbqkbnr/1p1p1ppp/p3p3/8/3NP3/3B4/PPP2PPP/RNBQK2R b KQkq=g8f6;rnbqkb1r/1p1p1ppp/p3pn2/8/3NP3/3B4/PPP2PPP/RNBQK2R w KQkq=e1g1;rnbqkb1r/1p1p1ppp/p3pn2/8/3NP3/3B4/PPP2PPP/RNBQ1RK1 b kq=d7d6;rnbqkb1r/1p3ppp/p2ppn2/8/3NP3/3B4/PPP2PPP/RNBQ1RK1 w kq=c2c4;rnbqkb1r/1p3ppp/p2ppn2/8/2PNP3/3B4/PP3PPP/RNBQ1RK1 b kq=g7g6;r1bqkbnr/pp1ppppp/2n5/2p5/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq=d2d4;r1bqkbnr/pp1ppppp/2n5/2p5/3PP3/5N2/PPP2PPP/RNBQKB1R b KQkq=c5d4;r1bqkbnr/pp1ppppp/2n5/8/3pP3/5N2/PPP2PPP/RNBQKB1R w KQkq=f3d4;r1bqkbnr/pp1ppppp/2n5/8/3NP3/8/PPP2PPP/RNBQKB1R b KQkq=g8f6;r1bqkb1r/pp1ppppp/2n2n2/8/3NP3/8/PPP2PPP/RNBQKB1R w KQkq=b1c3;r1bqkb1r/pp1ppppp/2n2n2/8/3NP3/2N5/PPP2PPP/R1BQKB1R b KQkq=e7e5;r1bqkb1r/pp1p1ppp/2n2n2/4p3/3NP3/2N5/PPP2PPP/R1BQKB1R w KQkq=d4b5;r1bqkb1r/pp1p1ppp/2n2n2/1N2p3/4P3/2N5/PPP2PPP/R1BQKB1R b KQkq=d7d6;r1bqkb1r/pp3ppp/2np1n2/1N2p3/4P3/2N5/PPP2PPP/R1BQKB1R w KQkq=c1g5;r1bqkb1r/pp3ppp/2np1n2/1N2p1B1/4P3/2N5/PPP2PPP/R2QKB1R b KQkq=a7a6;r1bqkb1r/1p3ppp/p1np1n2/1N2p1B1/4P3/2N5/PPP2PPP/R2QKB1R w KQkq=g5e3;rnbqkbnr/pp1ppppp/8/2p5/4P3/2P5/PP1P1PPP/RNBQKBNR b KQkq=g8f6;rnbqkb1r/pp1ppppp/5n2/2p5/4P3/2P5/PP1P1PPP/RNBQKBNR w KQkq=e4e5;rnbqkb1r/pp1ppppp/5n2/2p1P3/8/2P5/PP1P1PPP/RNBQKBNR b KQkq=f6d5;rnbqkb1r/pp1ppppp/8/2pnP3/8/2P5/PP1P1PPP/RNBQKBNR w KQkq=d2d4;rnbqkb1r/pp1ppppp/8/2pnP3/3P4/2P5/PP3PPP/RNBQKBNR b KQkq=c5d4;rnbqkb1r/pp1ppppp/8/3nP3/3p4/2P5/PP3PPP/RNBQKBNR w KQkq=g1f3;rnbqkb1r/pp1ppppp/8/3nP3/3p4/2P2N2/PP3PPP/RNBQKB1R b KQkq=b8c6;r1bqkbnr/pp1ppppp/2n5/1Bp5/4P3/5N2/PPPP1PPP/RNBQK2R b KQkq=g7g6;r1bqkbnr/pp1ppp1p/2n3p1/1Bp5/4P3/5N2/PPPP1PPP/RNBQK2R w KQkq=e1g1;r1bqkbnr/pp1ppp1p/2n3p1/1Bp5/4P3/5N2/PPPP1PPP/RNBQ1RK1 b kq=f8g7;r1bqk1nr/pp1pppbp/2n3p1/1Bp5/4P3/5N2/PPPP1PPP/RNBQ1RK1 w kq=c2c3;r1bqk1nr/pp1pppbp/2n3p1/1Bp5/4P3/2P2N2/PP1P1PPP/RNBQ1RK1 b kq=g8f6;rnbqkbnr/pp1ppppp/2p5/8/4P3/8/PPPP1PPP/RNBQKBNR w KQkq=d2d4;rnbqkbnr/pp1ppppp/2p5/8/3PP3/8/PPP2PPP/RNBQKBNR b KQkq=d7d5;rnbqkbnr/pp2pppp/2p5/3p4/3PP3/8/PPP2PPP/RNBQKBNR w KQkq=e4e5;rnbqkbnr/pp2pppp/2p5/3pP3/3P4/8/PPP2PPP/RNBQKBNR b KQkq=c8f5;rn1qkbnr/pp2pppp/2p5/3pPb2/3P4/8/PPP2PPP/RNBQKBNR w KQkq=g1f3;rn1qkbnr/pp2pppp/2p5/3pPb2/3P4/5N2/PPP2PPP/RNBQKB1R b KQkq=e7e6;rn1qkbnr/pp3ppp/2p1p3/3pPb2/3P4/5N2/PPP2PPP/RNBQKB1R w KQkq=f1e2;rn1qkbnr/pp3ppp/2p1p3/3pPb2/3P4/5N2/PPP1BPPP/RNBQK2R b KQkq=b8d7;r2qkbnr/pp1n1ppp/2p1p3/3pPb2/3P4/5N2/PPP1BPPP/RNBQK2R w KQkq=e1g1;r2qkbnr/pp1n1ppp/2p1p3/3pPb2/3P4/5N2/PPP1BPPP/RNBQ1RK1 b kq=g8e7;rnbqkbnr/pp2pppp/2p5/3p4/3PP3/2N5/PPP2PPP/R1BQKBNR b KQkq=d5e4;rnbqkbnr/pp2pppp/2p5/8/3Pp3/2N5/PPP2PPP/R1BQKBNR w KQkq=c3e4;rnbqkbnr/pp2pppp/2p5/8/3PN3/8/PPP2PPP/R1BQKBNR b KQkq=c8f5;rn1qkbnr/pp2pppp/2p5/5b2/3PN3/8/PPP2PPP/R1BQKBNR w KQkq=e4g3;rn1qkbnr/pp2pppp/2p5/5b2/3P4/6N1/PPP2PPP/R1BQKBNR b KQkq=f5g6;rn1qkbnr/pp2pppp/2p3b1/8/3P4/6N1/PPP2PPP/R1BQKBNR w KQkq=h2h4;rn1qkbnr/pp2pppp/2p3b1/8/3P3P/6N1/PPP2PP1/R1BQKBNR b KQkq=h7h6;rn1qkbnr/pp2ppp1/2p3bp/8/3P3P/6N1/PPP2PP1/R1BQKBNR w KQkq=g1f3;rn1qkbnr/pp2ppp1/2p3bp/8/3P3P/5NN1/PPP2PP1/R1BQKB1R b KQkq=b8d7;r2qkbnr/pp1nppp1/2p3bp/8/3P3P/5NN1/PPP2PP1/R1BQKB1R w KQkq=h4h5;r2qkbnr/pp1nppp1/2p3bp/7P/3P4/5NN1/PPP2PP1/R1BQKB1R b KQkq=g6h7;rnbqkbnr/pp2pppp/2p5/3P4/3P4/8/PPP2PPP/RNBQKBNR b KQkq=c6d5;rnbqkbnr/pp2pppp/8/3p4/3P4/8/PPP2PPP/RNBQKBNR w KQkq=g1f3;rnbqkbnr/pp2pppp/8/3p4/3P4/5N2/PPP2PPP/RNBQKB1R b KQkq=b8c6;r1bqkbnr/pp2pppp/2n5/3p4/3P4/5N2/PPP2PPP/RNBQKB1R w KQkq=f1d3;r1bqkbnr/pp2pppp/2n5/3p4/3P4/3B1N2/PPP2PPP/RNBQK2R b KQkq=c8g4;rnbqkbnr/pppp1ppp/4p3/8/4P3/8/PPPP1PPP/RNBQKBNR w KQkq=d2d4;rnbqkbnr/pppp1ppp/4p3/8/3PP3/8/PPP2PPP/RNBQKBNR b KQkq=d7d5;rnbqkbnr/ppp2ppp/4p3/3p4/3PP3/8/PPP2PPP/RNBQKBNR w KQkq=b1c3;rnbqkbnr/ppp2ppp/4p3/3p4/3PP3/2N5/PPP2PPP/R1BQKBNR b KQkq=g8f6;rnbqkb1r/ppp2ppp/4pn2/3p4/3PP3/2N5/PPP2PPP/R1BQKBNR w KQkq=e4e5;rnbqkb1r/ppp2ppp/4pn2/3pP3/3P4/2N5/PPP2PPP/R1BQKBNR b KQkq=f6d7;rnbqkb1r/pppn1ppp/4p3/3pP3/3P4/2N5/PPP2PPP/R1BQKBNR w KQkq=f2f4;rnbqkb1r/pppn1ppp/4p3/3pP3/3P1P2/2N5/PPP3PP/R1BQKBNR b KQkq=c7c5;rnbqkb1r/pp1n1ppp/4p3/2ppP3/3P1P2/2N5/PPP3PP/R1BQKBNR w KQkq=g1f3;rnbqkb1r/pp1n1ppp/4p3/2ppP3/3P1P2/2N2N2/PPP3PP/R1BQKB1R b KQkq=b8c6;rnbqkbnr/ppp2ppp/4p3/3pP3/3P4/8/PPP2PPP/RNBQKBNR b KQkq=c7c5;rnbqkbnr/pp3ppp/4p3/2ppP3/3P4/8/PPP2PPP/RNBQKBNR w KQkq=c2c3;rnbqkbnr/pp3ppp/4p3/2ppP3/3P4/2P5/PP3PPP/RNBQKBNR b KQkq=b8c6;r1bqkbnr/pp3ppp/2n1p3/2ppP3/3P4/2P5/PP3PPP/RNBQKBNR w KQkq=g1f3;r1bqkbnr/pp3ppp/2n1p3/2ppP3/3P4/2P2N2/PP3PPP/RNBQKB1R b KQkq=d8b6;r1b1kbnr/pp3ppp/1qn1p3/2ppP3/3P4/2P2N2/PP3PPP/RNBQKB1R w KQkq=a2a3;r1b1kbnr/pp3ppp/1qn1p3/2ppP3/3P4/P1P2N2/1P3PPP/RNBQKB1R b KQkq=g8h6;rnbqk1nr/ppp2ppp/4p3/3p4/1b1PP3/2N5/PPP2PPP/R1BQKBNR w KQkq=e4e5;rnbqk1nr/ppp2ppp/4p3/3pP3/1b1P4/2N5/PPP2PPP/R1BQKBNR b KQkq=c7c5;rnbqk1nr/pp3ppp/4p3/2ppP3/1b1P4/2N5/PPP2PPP/R1BQKBNR w KQkq=a2a3;rnbqk1nr/pp3ppp/4p3/2ppP3/1b1P4/P1N5/1PP2PPP/R1BQKBNR b KQkq=b4c3;rnbqk1nr/pp3ppp/4p3/2ppP3/3P4/P1b5/1PP2PPP/R1BQKBNR w KQkq=b2c3;rnbqk1nr/pp3ppp/4p3/2ppP3/3P4/P1P5/2P2PPP/R1BQKBNR b KQkq=g8e7;rnbqkbnr/ppp2ppp/4p3/3p4/3PP3/8/PPPN1PPP/R1BQKBNR b KQkq=c7c5;rnbqkbnr/pp3ppp/4p3/2pp4/3PP3/8/PPPN1PPP/R1BQKBNR w KQkq=e4d5;rnbqkbnr/pp3ppp/4p3/2pP4/3P4/8/PPPN1PPP/R1BQKBNR b KQkq=d8d5;rnb1kbnr/pp3ppp/4p3/2pq4/3P4/8/PPPN1PPP/R1BQKBNR w KQkq=f1c4;rnb1kbnr/pp3ppp/4p3/2pq4/2BP4/8/PPPN1PPP/R1BQK1NR b KQkq=d5d6;rnbqkbnr/ppp1pppp/8/3p4/4P3/8/PPPP1PPP/RNBQKBNR w KQkq=e4d5;rnbqkbnr/ppp1pppp/8/3P4/8/8/PPPP1PPP/RNBQKBNR b KQkq=d8d5;rnb1kbnr/ppp1pppp/8/3q4/8/8/PPPP1PPP/RNBQKBNR w KQkq=b1c3;rnb1kbnr/ppp1pppp/8/3q4/8/2N5/PPPP1PPP/R1BQKBNR b KQkq=d5a5;rnb1kbnr/ppp1pppp/8/q7/8/2N5/PPPP1PPP/R1BQKBNR w KQkq=d2d4;rnb1kbnr/ppp1pppp/8/q7/3P4/2N5/PPP2PPP/R1BQKBNR b KQkq=g8f6;rnb1kb1r/ppp1pppp/5n2/q7/3P4/2N5/PPP2PPP/R1BQKBNR w KQkq=g1f3;rnb1kb1r/ppp1pppp/5n2/q7/3P4/2N2N2/PPP2PPP/R1BQKB1R b KQkq=c7c6;rnb1kb1r/pp2pppp/2p2n2/q7/3P4/2N2N2/PPP2PPP/R1BQKB1R w KQkq=f1c4;rnb1kb1r/pp2pppp/2p2n2/q7/2BP4/2N2N2/PPP2PPP/R1BQK2R b KQkq=c8f5;rnbqkb1r/pppppppp/5n2/8/4P3/8/PPPP1PPP/RNBQKBNR w KQkq=e4e5;rnbqkb1r/pppppppp/5n2/4P3/8/8/PPPP1PPP/RNBQKBNR b KQkq=f6d5;rnbqkb1r/pppppppp/8/3nP3/8/8/PPPP1PPP/RNBQKBNR w KQkq=d2d4;rnbqkb1r/pppppppp/8/3nP3/3P4/8/PPP2PPP/RNBQKBNR b KQkq=d7d6;rnbqkb1r/ppp1pppp/3p4/3nP3/3P4/8/PPP2PPP/RNBQKBNR w KQkq=g1f3;rnbqkb1r/ppp1pppp/3p4/3nP3/3P4/5N2/PPP2PPP/RNBQKB1R b KQkq=d6e5;rnbqkb1r/ppp1pppp/8/3np3/3P4/5N2/PPP2PPP/RNBQKB1R w KQkq=f3e5;rnbqkb1r/ppp1pppp/8/3nN3/3P4/8/PPP2PPP/RNBQKB1R b KQkq=c7c6;rnbqkb1r/pp2pppp/2p5/3nN3/3P4/8/PPP2PPP/RNBQKB1R w KQkq=e5f3;rnbqkb1r/pp2pppp/2p5/3n4/3P4/5N2/PPP2PPP/RNBQKB1R b KQkq=c8f5;rnbqkbnr/ppp1pppp/3p4/8/4P3/8/PPPP1PPP/RNBQKBNR w KQkq=d2d4;rnbqkbnr/ppp1pppp/3p4/8/3PP3/8/PPP2PPP/RNBQKBNR b KQkq=g8f6;rnbqkb1r/ppp1pppp/3p1n2/8/3PP3/8/PPP2PPP/RNBQKBNR w KQkq=b1c3;rnbqkb1r/ppp1pppp/3p1n2/8/3PP3/2N5/PPP2PPP/R1BQKBNR b KQkq=g7g6;rnbqkb1r/ppp1pp1p/3p1np1/8/3PP3/2N5/PPP2PPP/R1BQKBNR w KQkq=g1f3;rnbqkb1r/ppp1pp1p/3p1np1/8/3PP3/2N2N2/PPP2PPP/R1BQKB1R b KQkq=f8g7;rnbqk2r/ppp1ppbp/3p1np1/8/3PP3/2N2N2/PPP2PPP/R1BQKB1R w KQkq=f1e2;rnbqk2r/ppp1ppbp/3p1np1/8/3PP3/2N2N2/PPP1BPPP/R1BQK2R b KQkq=e8g8;rnbq1rk1/ppp1ppbp/3p1np1/8/3PP3/2N2N2/PPP1BPPP/R1BQK2R w KQ=e1g1;rnbq1rk1/ppp1ppbp/3p1np1/8/3PP3/2N2N2/PPP1BPPP/R1BQ1RK1 b -=c7c6;rnbqkbnr/pppppp1p/6p1/8/4P3/8/PPPP1PPP/RNBQKBNR w KQkq=d2d4;rnbqkbnr/pppppp1p/6p1/8/3PP3/8/PPP2PPP/RNBQKBNR b KQkq=f8g7;rnbqk1nr/ppppppbp/6p1/8/3PP3/8/PPP2PPP/RNBQKBNR w KQkq=b1c3;rnbqk1nr/ppppppbp/6p1/8/3PP3/2N5/PPP2PPP/R1BQKBNR b KQkq=d7d6;rnbqk1nr/ppp1ppbp/3p2p1/8/3PP3/2N5/PPP2PPP/R1BQKBNR w KQkq=f2f4;rnbqk1nr/ppp1ppbp/3p2p1/8/3PPP2/2N5/PPP3PP/R1BQKBNR b KQkq=g8f6;rnbqk2r/ppp1ppbp/3p1np1/8/3PPP2/2N5/PPP3PP/R1BQKBNR w KQkq=g1f3;rnbqk2r/ppp1ppbp/3p1np1/8/3PPP2/2N2N2/PPP3PP/R1BQKB1R b KQkq=e8g8;rnbqkbnr/pppppppp/8/8/3P4/8/PPP1PPPP/RNBQKBNR b KQkq=g8f6;rnbqkb1r/pppppppp/5n2/8/3P4/8/PPP1PPPP/RNBQKBNR w KQkq=c2c4;rnbqkb1r/pppppppp/5n2/8/2PP4/8/PP2PPPP/RNBQKBNR b KQkq=g7g6;rnbqkb1r/pppppp1p/5np1/8/2PP4/8/PP2PPPP/RNBQKBNR w KQkq=b1c3;rnbqkb1r/pppppp1p/5np1/8/2PP4/2N5/PP2PPPP/R1BQKBNR b KQkq=f8g7;rnbqk2r/ppppppbp/5np1/8/2PP4/2N5/PP2PPPP/R1BQKBNR w KQkq=e2e4;rnbqk2r/ppppppbp/5np1/8/2PPP3/2N5/PP3PPP/R1BQKBNR b KQkq=d7d6;rnbqk2r/ppp1ppbp/3p1np1/8/2PPP3/2N5/PP3PPP/R1BQKBNR w KQkq=g1f3;rnbqk2r/ppp1ppbp/3p1np1/8/2PPP3/2N2N2/PP3PPP/R1BQKB1R b KQkq=e8g8;rnbq1rk1/ppp1ppbp/3p1np1/8/2PPP3/2N2N2/PP3PPP/R1BQKB1R w KQ=f1e2;rnbq1rk1/ppp1ppbp/3p1np1/8/2PPP3/2N2N2/PP2BPPP/R1BQK2R b KQ=e7e5;rnbq1rk1/ppp2pbp/3p1np1/4p3/2PPP3/2N2N2/PP2BPPP/R1BQK2R w KQ=e1g1;rnbq1rk1/ppp2pbp/3p1np1/4p3/2PPP3/2N2N2/PP2BPPP/R1BQ1RK1 b -=b8c6;r1bq1rk1/ppp2pbp/2np1np1/4p3/2PPP3/2N2N2/PP2BPPP/R1BQ1RK1 w -=d4d5;r1bq1rk1/ppp2pbp/2np1np1/3Pp3/2P1P3/2N2N2/PP2BPPP/R1BQ1RK1 b -=c6e7;rnbqkb1r/ppp1pp1p/5np1/3p4/2PP4/2N5/PP2PPPP/R1BQKBNR w KQkq=c4d5;rnbqkb1r/ppp1pp1p/5np1/3P4/3P4/2N5/PP2PPPP/R1BQKBNR b KQkq=f6d5;rnbqkb1r/ppp1pp1p/6p1/3n4/3P4/2N5/PP2PPPP/R1BQKBNR w KQkq=e2e4;rnbqkb1r/ppp1pp1p/6p1/3n4/3PP3/2N5/PP3PPP/R1BQKBNR b KQkq=d5c3;rnbqkb1r/ppp1pp1p/6p1/8/3PP3/2n5/PP3PPP/R1BQKBNR w KQkq=b2c3;rnbqkb1r/ppp1pp1p/6p1/8/3PP3/2P5/P4PPP/R1BQKBNR b KQkq=f8g7;rnbqk2r/ppp1ppbp/6p1/8/3PP3/2P5/P4PPP/R1BQKBNR w KQkq=f1c4;rnbqk2r/ppp1ppbp/6p1/8/2BPP3/2P5/P4PPP/R1BQK1NR b KQkq=c7c5;rnbqkbnr/ppp1pppp/8/3p4/3P4/8/PPP1PPPP/RNBQKBNR w KQkq=c2c4;rnbqkbnr/ppp1pppp/8/3p4/2PP4/8/PP2PPPP/RNBQKBNR b KQkq=c7c6;rnbqkbnr/pp2pppp/2p5/3p4/2PP4/8/PP2PPPP/RNBQKBNR w KQkq=b1c3;rnbqkbnr/pp2pppp/2p5/3p4/2PP4/2N5/PP2PPPP/R1BQKBNR b KQkq=g8f6;rnbqkb1r/pp2pppp/2p2n2/3p4/2PP4/2N5/PP2PPPP/R1BQKBNR w KQkq=g1f3;rnbqkb1r/pp2pppp/2p2n2/3p4/2PP4/2N2N2/PP2PPPP/R1BQKB1R b KQkq=e7e6;rnbqkb1r/pp3ppp/2p1pn2/3p4/2PP4/2N2N2/PP2PPPP/R1BQKB1R w KQkq=e2e3;rnbqkb1r/pp3ppp/2p1pn2/3p4/2PP4/2N1PN2/PP3PPP/R1BQKB1R b KQkq=b8d7;r1bqkb1r/pp1n1ppp/2p1pn2/3p4/2PP4/2N1PN2/PP3PPP/R1BQKB1R w KQkq=f1d3;r1bqkb1r/pp1n1ppp/2p1pn2/3p4/2PP4/2NBPN2/PP3PPP/R1BQK2R b KQkq=d5c4;r1bqkb1r/pp1n1ppp/2p1pn2/8/2pP4/2NBPN2/PP3PPP/R1BQK2R w KQkq=d3c4;r1bqkb1r/pp1n1ppp/2p1pn2/8/2BP4/2N1PN2/PP3PPP/R1BQK2R b KQkq=b7b5;r1bqkb1r/p2n1ppp/2p1pn2/1p6/2BP4/2N1PN2/PP3PPP/R1BQK2R w KQkq=c4d3;r1bqkb1r/p2n1ppp/2p1pn2/1p6/3P4/2NBPN2/PP3PPP/R1BQK2R b KQkq=c8b7;r2qkb1r/pb1n1ppp/2p1pn2/1p6/3P4/2NBPN2/PP3PPP/R1BQK2R w KQkq=e1g1;r2qkb1r/pb1n1ppp/2p1pn2/1p6/3P4/2NBPN2/PP3PPP/R1BQ1RK1 b kq=f8e7;rnbqkbnr/pp2pppp/2p5/3p4/2PP4/5N2/PP2PPPP/RNBQKB1R b KQkq=g8f6;rnbqkb1r/pp2pppp/2p2n2/3p4/2PP4/5N2/PP2PPPP/RNBQKB1R w KQkq=e2e3;rnbqkb1r/pp2pppp/2p2n2/3p4/2PP4/4PN2/PP3PPP/RNBQKB1R b KQkq=e7e6;rnbqkb1r/pp3ppp/2p1pn2/3p4/2PP4/4PN2/PP3PPP/RNBQKB1R w KQkq=b1c3;rnbqkb1r/pp3ppp/2p1pn2/8/2pP4/2N1PN2/PP3PPP/R1BQKB1R w KQkq=f1c4;rnbqkb1r/pp3ppp/2p1pn2/8/2BP4/2N1PN2/PP3PPP/R1BQK2R b KQkq=f8b4;rnbqkb1r/pppp1ppp/4pn2/8/2PP4/8/PP2PPPP/RNBQKBNR w KQkq=b1c3;rnbqkb1r/pppp1ppp/4pn2/8/2PP4/2N5/PP2PPPP/R1BQKBNR b KQkq=f8b4;rnbqk2r/pppp1ppp/4pn2/8/1bPP4/2N5/PP2PPPP/R1BQKBNR w KQkq=e2e3;rnbqk2r/pppp1ppp/4pn2/8/1bPP4/2N1P3/PP3PPP/R1BQKBNR b KQkq=e8g8;rnbq1rk1/pppp1ppp/4pn2/8/1bPP4/2N1P3/PP3PPP/R1BQKBNR w KQ=f1d3;rnbq1rk1/pppp1ppp/4pn2/8/1bPP4/2NBP3/PP3PPP/R1BQK1NR b KQ=d7d5;rnbq1rk1/ppp2ppp/4pn2/3p4/1bPP4/2NBP3/PP3PPP/R1BQK1NR w KQ=g1f3;rnbq1rk1/ppp2ppp/4pn2/3p4/1bPP4/2NBPN2/PP3PPP/R1BQK2R b KQ=c7c5;rnbq1rk1/pp3ppp/4pn2/2pp4/1bPP4/2NBPN2/PP3PPP/R1BQK2R w KQ=e1g1;rnbq1rk1/pp3ppp/4pn2/2pp4/1bPP4/2NBPN2/PP3PPP/R1BQ1RK1 b -=d5c4;rnbq1rk1/pp3ppp/4pn2/2p5/1bpP4/2NBPN2/PP3PPP/R1BQ1RK1 w -=d3c4;rnbq1rk1/pp3ppp/4pn2/2p5/1bBP4/2N1PN2/PP3PPP/R1BQ1RK1 b -=b8d7;rnbqkb1r/pppp1ppp/4pn2/8/2PP4/5N2/PP2PPPP/RNBQKB1R b KQkq=b7b6;rnbqkb1r/p1pp1ppp/1p2pn2/8/2PP4/5N2/PP2PPPP/RNBQKB1R w KQkq=g2g3;rnbqkb1r/p1pp1ppp/1p2pn2/8/2PP4/5NP1/PP2PP1P/RNBQKB1R b KQkq=c8a6;rn1qkb1r/p1pp1ppp/bp2pn2/8/2PP4/5NP1/PP2PP1P/RNBQKB1R w KQkq=b2b3;rn1qkb1r/p1pp1ppp/bp2pn2/8/2PP4/1P3NP1/P3PP1P/RNBQKB1R b KQkq=a6b7;rn1qkb1r/pbpp1ppp/1p2pn2/8/2PP4/1P3NP1/P3PP1P/RNBQKB1R w KQkq=f1g2;rn1qkb1r/pbpp1ppp/1p2pn2/8/2PP4/1P3NP1/P3PPBP/RNBQK2R b KQkq=f8e7;rn1qk2r/pbppbppp/1p2pn2/8/2PP4/1P3NP1/P3PPBP/RNBQK2R w KQkq=e1g1;rn1qk2r/pbppbppp/1p2pn2/8/2PP4/1P3NP1/P3PPBP/RNBQ1RK1 b kq=e8g8;rnbqkbnr/ppppp1pp/8/5p2/3P4/8/PPP1PPPP/RNBQKBNR w KQkq=g2g3;rnbqkbnr/ppppp1pp/8/5p2/3P4/6P1/PPP1PP1P/RNBQKBNR b KQkq=g8f6;rnbqkb1r/ppppp1pp/5n2/5p2/3P4/6P1/PPP1PP1P/RNBQKBNR w KQkq=f1g2;rnbqkb1r/ppppp1pp/5n2/5p2/3P4/6P1/PPP1PPBP/RNBQK1NR b KQkq=e7e6;rnbqkb1r/pppp2pp/4pn2/5p2/3P4/6P1/PPP1PPBP/RNBQK1NR w KQkq=c2c4;rnbqkb1r/pppp2pp/4pn2/5p2/2PP4/6P1/PP2PPBP/RNBQK1NR b KQkq=d7d5;rnbqkb1r/ppp3pp/4pn2/3p1p2/2PP4/6P1/PP2PPBP/RNBQK1NR w KQkq=g1f3;rnbqkb1r/ppp3pp/4pn2/3p1p2/2PP4/5NP1/PP2PPBP/RNBQK2R b KQkq=c7c6;rnbqkb1r/pp4pp/2p1pn2/3p1p2/2PP4/5NP1/PP2PPBP/RNBQK2R w KQkq=e1g1;rnbqkb1r/pp4pp/2p1pn2/3p1p2/2PP4/5NP1/PP2PPBP/RNBQ1RK1 b kq=f8d6;rnbqkb1r/pppp1ppp/4pn2/8/2PP4/6P1/PP2PP1P/RNBQKBNR b KQkq=d7d5;rnbqkb1r/ppp2ppp/4pn2/3p4/2PP4/6P1/PP2PP1P/RNBQKBNR w KQkq=f1g2;rnbqkb1r/ppp2ppp/4pn2/3p4/2PP4/6P1/PP2PPBP/RNBQK1NR b KQkq=f8e7;rnbqk2r/ppp1bppp/4pn2/3p4/2PP4/6P1/PP2PPBP/RNBQK1NR w KQkq=g1f3;rnbqk2r/ppp1bppp/4pn2/3p4/2PP4/5NP1/PP2PPBP/RNBQK2R b KQkq=e8g8;rnbq1rk1/ppp1bppp/4pn2/3p4/2PP4/5NP1/PP2PPBP/RNBQK2R w KQ=e1g1;rnbq1rk1/ppp1bppp/4pn2/3p4/2PP4/5NP1/PP2PPBP/RNBQ1RK1 b -=d5c4;rnbq1rk1/ppp1bppp/4pn2/8/2pP4/5NP1/PP2PPBP/RNBQ1RK1 w -=d1c2;rnbq1rk1/ppp1bppp/4pn2/8/2pP4/5NP1/PPQ1PPBP/RNB2RK1 b -=a7a6;rnbq1rk1/1pp1bppp/p3pn2/8/2pP4/5NP1/PPQ1PPBP/RNB2RK1 w -=c2c4;rnbq1rk1/1pp1bppp/p3pn2/8/2QP4/5NP1/PP2PPBP/RNB2RK1 b -=b7b5;rnbqkbnr/ppp1pppp/8/3p4/3P1B2/8/PPP1PPPP/RN1QKBNR b KQkq=g8f6;rnbqkb1r/ppp1pppp/5n2/3p4/3P1B2/8/PPP1PPPP/RN1QKBNR w KQkq=e2e3;rnbqkb1r/ppp1pppp/5n2/3p4/3P1B2/4P3/PPP2PPP/RN1QKBNR b KQkq=e7e6;rnbqkb1r/ppp2ppp/4pn2/3p4/3P1B2/4P3/PPP2PPP/RN1QKBNR w KQkq=g1f3;rnbqkb1r/ppp2ppp/4pn2/3p4/3P1B2/4PN2/PPP2PPP/RN1QKB1R b KQkq=c7c5;rnbqkb1r/pp3ppp/4pn2/2pp4/3P1B2/4PN2/PPP2PPP/RN1QKB1R w KQkq=c2c3;rnbqkb1r/pp3ppp/4pn2/2pp4/3P1B2/2P1PN2/PP3PPP/RN1QKB1R b KQkq=b8c6;r1bqkb1r/pp3ppp/2n1pn2/2pp4/3P1B2/2P1PN2/PP3PPP/RN1QKB1R w KQkq=b1d2;r1bqkb1r/pp3ppp/2n1pn2/2pp4/3P1B2/2P1PN2/PP1N1PPP/R2QKB1R b KQkq=f8d6;r1bqk2r/pp3ppp/2nbpn2/2pp4/3P1B2/2P1PN2/PP1N1PPP/R2QKB1R w KQkq=f4g3;r1bqk2r/pp3ppp/2nbpn2/2pp4/3P4/2P1PNB1/PP1N1PPP/R2QKB1R b KQkq=e8g8;rnbqkbnr/pppppppp/8/8/2P5/8/PP1PPPPP/RNBQKBNR b KQkq=e7e5;rnbqkbnr/pppp1ppp/8/4p3/2P5/8/PP1PPPPP/RNBQKBNR w KQkq=b1c3;rnbqkbnr/pppp1ppp/8/4p3/2P5/2N5/PP1PPPPP/R1BQKBNR b KQkq=g8f6;rnbqkb1r/pppp1ppp/5n2/4p3/2P5/2N5/PP1PPPPP/R1BQKBNR w KQkq=g2g3;rnbqkb1r/pppp1ppp/5n2/4p3/2P5/2N3P1/PP1PPP1P/R1BQKBNR b KQkq=d7d5;rnbqkb1r/ppp2ppp/5n2/3pp3/2P5/2N3P1/PP1PPP1P/R1BQKBNR w KQkq=c4d5;rnbqkb1r/ppp2ppp/5n2/3Pp3/8/2N3P1/PP1PPP1P/R1BQKBNR b KQkq=f6d5;rnbqkb1r/ppp2ppp/8/3np3/8/2N3P1/PP1PPP1P/R1BQKBNR w KQkq=f1g2;rnbqkb1r/ppp2ppp/8/3np3/8/2N3P1/PP1PPPBP/R1BQK1NR b KQkq=d5b6;rnbqkb1r/ppp2ppp/1n6/4p3/8/2N3P1/PP1PPPBP/R1BQK1NR w KQkq=g1f3;rnbqkb1r/ppp2ppp/1n6/4p3/8/2N2NP1/PP1PPPBP/R1BQK2R b KQkq=b8c6;r1bqkb1r/ppp2ppp/1nn5/4p3/8/2N2NP1/PP1PPPBP/R1BQK2R w KQkq=e1g1;r1bqkb1r/ppp2ppp/1nn5/4p3/8/2N2NP1/PP1PPPBP/R1BQ1RK1 b kq=f8e7;rnbqkbnr/pp1ppppp/8/2p5/2P5/8/PP1PPPPP/RNBQKBNR w KQkq=b1c3;rnbqkbnr/pp1ppppp/8/2p5/2P5/2N5/PP1PPPPP/R1BQKBNR b KQkq=b8c6;r1bqkbnr/pp1ppppp/2n5/2p5/2P5/2N5/PP1PPPPP/R1BQKBNR w KQkq=g2g3;r1bqkbnr/pp1ppppp/2n5/2p5/2P5/2N3P1/PP1PPP1P/R1BQKBNR b KQkq=g7g6;r1bqkbnr/pp1ppp1p/2n3p1/2p5/2P5/2N3P1/PP1PPP1P/R1BQKBNR w KQkq=f1g2;r1bqkbnr/pp1ppp1p/2n3p1/2p5/2P5/2N3P1/PP1PPPBP/R1BQK1NR b KQkq=f8g7;r1bqk1nr/pp1pppbp/2n3p1/2p5/2P5/2N3P1/PP1PPPBP/R1BQK1NR w KQkq=g1f3;r1bqk1nr/pp1pppbp/2n3p1/2p5/2P5/2N2NP1/PP1PPPBP/R1BQK2R b KQkq=g8f6;rnbqkbnr/pppppppp/8/8/8/5N2/PPPPPPPP/RNBQKB1R b KQkq=d7d5;rnbqkbnr/ppp1pppp/8/3p4/8/5N2/PPPPPPPP/RNBQKB1R w KQkq=g2g3;rnbqkbnr/ppp1pppp/8/3p4/8/5NP1/PPPPPP1P/RNBQKB1R b KQkq=g8f6;rnbqkb1r/ppp1pppp/5n2/3p4/8/5NP1/PPPPPP1P/RNBQKB1R w KQkq=f1g2;rnbqkb1r/ppp1pppp/5n2/3p4/8/5NP1/PPPPPPBP/RNBQK2R b KQkq=e7e6;rnbqkb1r/ppp2ppp/4pn2/3p4/8/5NP1/PPPPPPBP/RNBQK2R w KQkq=e1g1;rnbqkb1r/ppp2ppp/4pn2/3p4/8/5NP1/PPPPPPBP/RNBQ1RK1 b kq=f8e7;rnbqk2r/ppp1bppp/4pn2/3p4/8/5NP1/PPPPPPBP/RNBQ1RK1 w kq=c2c4;rnbqk2r/ppp1bppp/4pn2/3p4/2P5/5NP1/PP1PPPBP/RNBQ1RK1 b kq=e8g8"
+    for kv in string.gmatch(bd, "[^;]+") do
+      local eq = string.find(kv, "=", 1, true)
+      if eq then BOOK[string.sub(kv, 1, eq - 1)] = string.sub(kv, eq + 1) end
+    end
+  end
+  local function bookKeyOf()
+    local rows = {}
+    for r = 7, 0, -1 do
+      local row, emp = "", 0
+      for f = 0, 7 do
+        local p = B[f + r * 16]
+        if p == 0 then emp = emp + 1
+        else
+          if emp > 0 then row = row .. emp emp = 0 end
+          local L = string.sub("PNBRQK", math.abs(p), math.abs(p))
+          row = row .. (p > 0 and L or string.lower(L))
+        end
+      end
+      if emp > 0 then row = row .. emp end
+      rows[#rows + 1] = row
+    end
+    local cst = ""
+    if band(castling, 1) ~= 0 then cst = cst .. "K" end
+    if band(castling, 2) ~= 0 then cst = cst .. "Q" end
+    if band(castling, 4) ~= 0 then cst = cst .. "k" end
+    if band(castling, 8) ~= 0 then cst = cst .. "q" end
+    if cst == "" then cst = "-" end
+    return table.concat(rows, "/") .. " " .. (turn > 0 and "w" or "b") .. " " .. cst
+  end
+
   local function think(fen, budgetMs)
     fromFen(fen)
     nnueOn = nnueLive
+    if nnueOn ~= lastNnueOn then lastNnueOn = nnueOn ttClear() end
     nodes = 0
     timeUp = false
     killers = {}
     histT = {}
     PKh[0] = zh PKl[0] = zl
-    if string.find(fen or "", "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR", 1, true) == 1 and string.find(fen, " w ", 1, true) then
-      local bk = { "e2e4", "d2d4", "g1f3", "c2c4" }
-      return { uci = bk[math.random(1, #bk)], score = 0, depth = 0, nodes = 0, book = true }
-    end
     lastY = os.clock()
     deadline = os.clock() + (budgetMs or 1000) / 1000
     local ms = order(gen(false))
@@ -1468,6 +1514,20 @@ local E = (function()
       unmake()
     end
     if #legal == 0 then return nil end
+    local bookMv = BOOK[bookKeyOf()]
+    if bookMv then
+      for i = 1, #legal do
+        local m = legal[i]
+        local f = m % 128
+        local t = math.floor(m / 128) % 128
+        local pr = math.floor(m / 1048576) % 8
+        local u = sqName(f) .. sqName(t)
+        if pr ~= 0 then u = u .. string.sub("nbrq", pr - 1, pr - 1) end
+        if u == bookMv then
+          return { uci = u, score = evaluate(), depth = 0, nodes = 0, book = true }
+        end
+      end
+    end
     local best = legal[1]
     local bestScore = 0
     local doneDepth = 0
@@ -2035,6 +2095,331 @@ statLbl.TextSize = 9
 statLbl.TextXAlignment = Enum.TextXAlignment.Left
 statLbl.Parent = root
 
+-- Pure-Luau PNG decoder (inflate + unfilter) -> RGBA8. Supports non-interlaced
+-- color types 0/2/3/4/6; bit depths 8 for all, plus 1/2/4 for gray/palette. Errors via error().
+local function pnInflate(data)
+  local pos = 2 -- skip 2-byte zlib header; pos = index of last byte loaded
+  local bitbuf, bitcnt = 0, 0
+  local function getbits(n)
+    while bitcnt < n do
+      pos = pos + 1
+      local b = string.byte(data, pos)
+      if not b then error("inflate eof") end
+      bitbuf = bit32.bor(bitbuf, bit32.lshift(b, bitcnt))
+      bitcnt = bitcnt + 8
+    end
+    local v = bit32.band(bitbuf, bit32.lshift(1, n) - 1)
+    bitbuf = bit32.rshift(bitbuf, n)
+    bitcnt = bitcnt - n
+    return v
+  end
+  local function getbit()
+    return getbits(1)
+  end
+  local function buildDec(lengths)
+    local maxlen = 0
+    for i = 1, #lengths do
+      if lengths[i] > maxlen then maxlen = lengths[i] end
+    end
+    local blcount = {}
+    for i = 1, #lengths do
+      local l = lengths[i]
+      if l > 0 then blcount[l] = (blcount[l] or 0) + 1 end
+    end
+    local nextcode = {}
+    local code = 0
+    for bits = 1, maxlen do
+      code = (code + (blcount[bits - 1] or 0)) * 2
+      nextcode[bits] = code
+    end
+    local dec = {}
+    for sym = 1, #lengths do
+      local l = lengths[sym]
+      if l > 0 then
+        if not dec[l] then dec[l] = {} end
+        dec[l][nextcode[l]] = sym - 1
+        nextcode[l] = nextcode[l] + 1
+      end
+    end
+    return dec, maxlen
+  end
+  local function decodeSym(dec, maxlen)
+    local code, len = 0, 0
+    while len < maxlen do
+      code = code * 2 + getbit()
+      len = len + 1
+      local t = dec[len]
+      if t then
+        local s = t[code]
+        if s ~= nil then return s end
+      end
+    end
+    error("bad huffman code")
+  end
+  local LENBASE = {3,4,5,6,7,8,9,10,11,13,15,17,19,23,27,31,35,43,51,59,67,83,99,115,131,163,195,227,258}
+  local LENEXTRA = {0,0,0,0,0,0,0,0,1,1,1,1,2,2,2,2,3,3,3,3,4,4,4,4,5,5,5,5,0}
+  local DISTBASE = {1,2,3,4,5,7,9,13,17,25,33,49,65,97,129,193,257,385,513,769,1025,1537,2049,3073,4097,6145,8193,12289,16385,24577}
+  local DISTEXTRA = {0,0,0,0,1,1,2,2,3,3,4,4,5,5,6,6,7,7,8,8,9,9,10,10,11,11,12,12,13,13}
+  local out = {}
+  local function outbyte(b)
+    out[#out + 1] = b
+  end
+  while true do
+    local bfinal = getbits(1)
+    local btype = getbits(2)
+    if btype == 0 then
+      bitbuf, bitcnt = 0, 0
+      local function getbyte()
+        pos = pos + 1
+        return string.byte(data, pos)
+      end
+      local len = getbyte() + getbyte() * 256
+      getbyte(); getbyte() -- NLEN
+      for _ = 1, len do outbyte(getbyte()) end
+    elseif btype == 1 or btype == 2 then
+      local litlens, distlens
+      if btype == 1 then
+        litlens = {}
+        for i = 1, 288 do
+          litlens[i] = (i <= 144 and 8) or (i <= 256 and 9) or (i <= 280 and 7) or 8
+        end
+        distlens = {}
+        for i = 1, 30 do distlens[i] = 5 end
+      else
+        local HLIT = getbits(5) + 257
+        local HDIST = getbits(5) + 1
+        local HCLEN = getbits(4) + 4
+        local order = {16,17,18,0,8,7,9,6,10,5,11,4,12,3,13,2,14,1,15}
+        local cl = {}
+        for i = 1, 19 do cl[i] = 0 end
+        for i = 1, HCLEN do cl[order[i] + 1] = getbits(3) end
+        local cdec, cmax = buildDec(cl)
+        local all = {}
+        while #all < HLIT + HDIST do
+          local s = decodeSym(cdec, cmax)
+          if s < 16 then
+            all[#all + 1] = s
+          elseif s == 16 then
+            local rep = 3 + getbits(2)
+            local prev = all[#all]
+            for _ = 1, rep do all[#all + 1] = prev end
+          elseif s == 17 then
+            local rep = 3 + getbits(3)
+            for _ = 1, rep do all[#all + 1] = 0 end
+          else
+            local rep = 11 + getbits(7)
+            for _ = 1, rep do all[#all + 1] = 0 end
+          end
+        end
+        litlens = {}
+        for i = 1, HLIT do litlens[i] = all[i] end
+        distlens = {}
+        for i = 1, HDIST do distlens[i] = all[HLIT + i] end
+      end
+      local ldec, lmax = buildDec(litlens)
+      local ddec, dmax = buildDec(distlens)
+      while true do
+        local s = decodeSym(ldec, lmax)
+        if s < 256 then
+          outbyte(s)
+        elseif s == 256 then
+          break
+        else
+          local li = s - 256
+          local length = LENBASE[li] + getbits(LENEXTRA[li])
+          local ds = decodeSym(ddec, dmax)
+          local dist = DISTBASE[ds + 1] + getbits(DISTEXTRA[ds + 1])
+          local start = #out - dist + 1
+          for i = 1, length do outbyte(out[start + i - 1]) end
+        end
+      end
+    else
+      error("bad btype")
+    end
+    if bfinal == 1 then break end
+  end
+  local parts = {}
+  local i = 1
+  while i <= #out do
+    local j = math.min(i + 999, #out)
+    parts[#parts + 1] = string.char(table.unpack(out, i, j))
+    i = j + 1
+  end
+  return table.concat(parts)
+end
+
+local function pnPaeth(a, b, c)
+  local p = a + b - c
+  local pa = math.abs(p - a)
+  local pb = math.abs(p - b)
+  local pc = math.abs(p - c)
+  if pa <= pb and pa <= pc then return a end
+  if pb <= pc then return b end
+  return c
+end
+
+local function pnByte4(s, p)
+  local v = string.unpack(">I4", s, p)
+  return v
+end
+
+local function decodePNGBytes(data)
+  if string.sub(data, 1, 8) ~= "\137PNG\r\n\26\n" then return nil end
+  local pos = 9
+  local w, h, bd, ct, inter
+  local idat = {}
+  local plte = nil
+  local trns = nil
+  while pos + 8 <= #data do
+    local len = pnByte4(data, pos)
+    local typ = string.sub(data, pos + 4, pos + 7)
+    local chunk = string.sub(data, pos + 8, pos + 7 + len)
+    if typ == "IHDR" then
+      w = pnByte4(chunk, 1)
+      h = pnByte4(chunk, 5)
+      bd = string.byte(chunk, 9)
+      ct = string.byte(chunk, 10)
+      inter = string.byte(chunk, 13)
+    elseif typ == "PLTE" then
+      plte = chunk
+    elseif typ == "tRNS" then
+      trns = chunk
+    elseif typ == "IDAT" then
+      idat[#idat + 1] = chunk
+    elseif typ == "IEND" then
+      break
+    end
+    pos = pos + 12 + len
+  end
+  if not w or inter ~= 0 then return nil end
+  local channels = ({ [0] = 1, [2] = 3, [3] = 1, [4] = 2, [6] = 4 })[ct]
+  if not channels then return nil end
+  if ct == 0 or ct == 3 then
+    if bd ~= 1 and bd ~= 2 and bd ~= 4 and bd ~= 8 then return nil end
+  elseif bd ~= 8 then
+    return nil
+  end
+  local bitsPP = channels * bd
+  local rowBytes = math.ceil(w * bitsPP / 8)
+  local filtBpp = math.max(1, math.floor(bitsPP / 8))
+  local ok, raw = pcall(pnInflate, table.concat(idat))
+  if not ok or not raw then return nil end
+  if #raw < h * (rowBytes + 1) then return nil end
+  local rows = {}
+  local prev = table.create(rowBytes, 0)
+  local p = 1
+  for y = 1, h do
+    local f = string.byte(raw, p)
+    p = p + 1
+    local row = { string.byte(raw, p, p + rowBytes - 1) }
+    p = p + rowBytes
+    if f == 1 then
+      for i = filtBpp + 1, rowBytes do row[i] = (row[i] + row[i - filtBpp]) % 256 end
+    elseif f == 2 then
+      for i = 1, rowBytes do row[i] = (row[i] + prev[i]) % 256 end
+    elseif f == 3 then
+      for i = 1, rowBytes do
+        local a = i > filtBpp and row[i - filtBpp] or 0
+        row[i] = (row[i] + math.floor((a + prev[i]) / 2)) % 256
+      end
+    elseif f == 4 then
+      for i = 1, rowBytes do
+        local a = i > filtBpp and row[i - filtBpp] or 0
+        local b = prev[i]
+        local c = i > filtBpp and prev[i - filtBpp] or 0
+        row[i] = (row[i] + pnPaeth(a, b, c)) % 256
+      end
+    elseif f ~= 0 then
+      return nil
+    end
+    rows[y] = row
+    prev = row
+  end
+  local function sampleAt(row, x)
+    if bd == 8 then return row[x + 1] end
+    local bitpos = x * bd
+    local byteIdx = math.floor(bitpos / 8) + 1
+    local shift = 8 - bd - (bitpos % 8)
+    return bit32.band(bit32.rshift(row[byteIdx], shift), bit32.lshift(1, bd) - 1)
+  end
+  local rgba = {}
+  for y = 1, h do
+    local row = rows[y]
+    for x = 1, w do
+      if ct == 6 then
+        local i = (x - 1) * 4
+        rgba[#rgba + 1] = string.char(row[i + 1], row[i + 2], row[i + 3], row[i + 4])
+      elseif ct == 2 then
+        local i = (x - 1) * 3
+        rgba[#rgba + 1] = string.char(row[i + 1], row[i + 2], row[i + 3], 255)
+      elseif ct == 4 then
+        local i = (x - 1) * 2
+        local v = row[i + 1]
+        rgba[#rgba + 1] = string.char(v, v, v, row[i + 2])
+      elseif ct == 0 then
+        local v = sampleAt(row, x - 1)
+        if bd ~= 8 then v = v * (255 / (bit32.lshift(1, bd) - 1)) end
+        local fv = math.floor(v)
+        rgba[#rgba + 1] = string.char(fv, fv, fv, 255)
+      elseif ct == 3 then
+        if not plte then return nil end
+        local idx = sampleAt(row, x - 1)
+        local r = string.byte(plte, idx * 3 + 1)
+        local g = string.byte(plte, idx * 3 + 2)
+        local b = string.byte(plte, idx * 3 + 3)
+        if not r then return nil end
+        local a = 255
+        if trns then a = string.byte(trns, idx + 1) or 255 end
+        rgba[#rgba + 1] = string.char(r, g, b, a)
+      end
+    end
+  end
+  return { w = w, h = h, rgba = table.concat(rgba) }
+end
+
+-- [ICON API] Tai icon PNG tu GitHub (material-design-icons) luc chay, giai ma PNG thuan Luau
+-- roi dua vao EditableImage. Loi bat ky cho nao (mang/UDM) thi tu dong giu ky tu thay the.
+local ICON_BASE = "https://raw.githubusercontent.com/google/material-design-icons/master/png/"
+local function fetchIconEditable(url)
+  local ok0, ei = pcall(function()
+    local data = game:HttpGet(url)
+    if not data or #data < 8 then return nil end
+    local img = decodePNGBytes(data)
+    if not img then return nil end
+    local e = Instance.new("EditableImage")
+    e.Size = UDim2.fromOffset(img.w, img.h)
+    e:WritePixelsAsync(Vector2.new(img.w, img.h), buffer.fromstring(img.rgba))
+    if not e.ContentId or e.ContentId == "" then return nil end
+    return e
+  end)
+  if ok0 then return ei end
+  return nil
+end
+local function addBtnIcon(btn, relPath, sz)
+  if not btn then return end
+  sz = sz or 15
+  task.spawn(function()
+    local e = fetchIconEditable(ICON_BASE .. relPath)
+    if not e then return end
+    local ic = Instance.new("ImageLabel")
+    ic.Name = "btnIcon"
+    ic.Size = UDim2.fromOffset(sz, sz)
+    ic.Position = UDim2.new(0, 5, 0.5, -math.floor(sz / 2))
+    ic.BackgroundTransparency = 1
+    ic.ImageColor3 = Color3.fromRGB(240, 197, 90)
+    ic.ZIndex = 3
+    local ok1 = pcall(function() ic.Image = e.ContentId end)
+    if not ok1 then ic:Destroy() return end
+    ic.Parent = btn
+    pcall(function()
+      btn.TextXAlignment = Enum.TextXAlignment.Right
+      local pad = Instance.new("UIPadding")
+      pad.PaddingRight = UDim.new(0, 7)
+      pad.Parent = btn
+    end)
+  end)
+end
+
 local function mkBtn(text, x, y, w, h, txtSize)
     local b = Instance.new("TextButton")
     b.Size = UDim2.fromOffset(w, h)
@@ -2057,6 +2442,7 @@ local function mkBtn(text, x, y, w, h, txtSize)
 end
 
 local closeBtn = mkBtn("×", 222, 5, 13, 18, 12)
+addBtnIcon(closeBtn, "navigation/close/materialicons/48dp/2x/baseline_close_black_48dp.png", 11)
 closeBtn.MouseButton1Click:Connect(function()
     dead = true
     gui:Destroy()
@@ -2066,6 +2452,7 @@ end)
 -- Dang o luot dich ma bam -> chuyen thang sang luot minh va tinh ngay (cuu lech luot).
 -- Dang o luot minh ma bam -> tat sang cho doi thu. Nuoc di that tiep theo se tu dong bo lai.
 local myTurnBtn, myTurnStroke = mkBtn("My Turn ⟲", 8, 303, 98, 25, 11)
+addBtnIcon(myTurnBtn, "action/check_circle/materialicons/48dp/2x/baseline_check_circle_black_48dp.png")
 myTurnBtn.MouseButton1Click:Connect(function()
     turn = oppColor(turn)
     manualTurn = true
@@ -2080,6 +2467,7 @@ myTurnBtn.MouseButton1Click:Connect(function()
 end)
 
 local syncBtn = mkBtn("↻ Đồng bộ", 110, 303, 62, 25, 10)
+addBtnIcon(syncBtn, "navigation/refresh/materialicons/48dp/2x/baseline_refresh_black_48dp.png")
 syncBtn.MouseButton1Click:Connect(function()
     -- [FIX Den] Dong bo phai mo khoa ca goc nhin + phe minh de quet lai tu dau:
     -- truoc day nut nay khong reset orientationLocked/myColor nen khoa sai thi bam mai van sai.
@@ -2103,6 +2491,7 @@ syncBtn.MouseButton1Click:Connect(function()
 end)
 
 local flipBtn = mkBtn("⇄ Lật bàn", 176, 303, 56, 25, 10)
+addBtnIcon(flipBtn, "action/swap_horiz/materialicons/48dp/2x/baseline_swap_horiz_black_48dp.png")
 flipBtn.MouseButton1Click:Connect(function()
     FLIP = not FLIP
     applyViewFlip()
@@ -2151,8 +2540,10 @@ ddItem.Parent = ddFrame
 local ddItemCorner = Instance.new("UICorner")
 ddItemCorner.CornerRadius = UDim.new(0, 6)
 ddItemCorner.Parent = ddItem
+addBtnIcon(ddItem, "action/book/materialicons/48dp/2x/baseline_book_black_48dp.png", 13)
 
 local engBtn, engStroke2 = mkBtn("Engine: PST  ▾", 8, 334, 224, 20, 10)
+addBtnIcon(engBtn, "action/settings/materialicons/48dp/2x/baseline_settings_black_48dp.png")
 engBtn.MouseButton1Click:Connect(function()
     ddFrame.Visible = not ddFrame.Visible
 end)
