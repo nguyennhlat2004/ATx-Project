@@ -89,6 +89,80 @@ local function blog(...)
 end
 
 
+---------------------------------------------------------------
+-- BASE64 ENCODE (thuan Luau) + DAY LOG LEN GITHUB
+-- Token lay tu getgenv().GH_TOKEN (ban dat 1 lan trong executor):
+--   getgenv().GH_TOKEN = "github_pat_..."  (PAT quyen Contents: Write, repo ATx-Project)
+---------------------------------------------------------------
+local B64CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+local function base64encode(data)
+    local out, i, len = {}, 1, #data
+    while i <= len do
+        local a = string.byte(data, i)
+        local b = (i + 1 <= len) and string.byte(data, i + 1) or 0
+        local c = (i + 2 <= len) and string.byte(data, i + 2) or 0
+        local triple = a * 65536 + b * 256 + c
+        local rem = len - i + 1
+        out[#out + 1] = string.sub(B64CHARS, math.floor(triple / 262144) % 64 + 1, math.floor(triple / 262144) % 64 + 1)
+        out[#out + 1] = string.sub(B64CHARS, math.floor(triple / 4096) % 64 + 1, math.floor(triple / 4096) % 64 + 1)
+        out[#out + 1] = (rem >= 2) and string.sub(B64CHARS, math.floor(triple / 64) % 64 + 1, math.floor(triple / 64) % 64 + 1) or "="
+        out[#out + 1] = (rem >= 3) and string.sub(B64CHARS, triple % 64 + 1, triple % 64 + 1) or "="
+        i += 3
+    end
+    return table.concat(out)
+end
+
+local HttpService = game:GetService("HttpService")
+
+local function httpRequest(opts)
+    local reqFn = getExecutorGlobal("request") or getExecutorGlobal("http_request")
+    if typeof(reqFn) == "function" then
+        local ok, res = pcall(reqFn, opts)
+        if ok and res then return res end
+    end
+    local ok, res = pcall(function() return HttpService:RequestAsync(opts) end)
+    if ok then return res end
+    return nil
+end
+
+local function pushLogToGit()
+    local token = nil
+    local okk, v = pcall(function() return getgenv().GH_TOKEN end)
+    if okk then token = v end
+    if not token or token == "" then
+        print("[FindColor] Chua co token GitHub. Trong console cua executor, chay truoc:")
+        print('   getgenv().GH_TOKEN = "github_pat_..."   (PAT chi can quyen Contents: Write tren repo ATx-Project)')
+        print("[FindColor] Roi bam lai nut PUSH GIT.")
+        return
+    end
+    local stamp = "log"
+    local okd, ds = pcall(function() return os.date("log_%Y%m%d_%H%M%S.txt") end)
+    if okd and ds then stamp = ds end
+    local path = "logs/findcolor_" .. stamp
+    local body = HttpService:JSONEncode({
+        message = "findcolor log " .. stamp,
+        content = base64encode(rawJoin()),
+        branch = "main",
+    })
+    local res = httpRequest({
+        Url = "https://api.github.com/repos/nguyennhlat2004/ATx-Project/contents/" .. path,
+        Method = "PUT",
+        Headers = {
+            ["Authorization"] = "Bearer " .. token,
+            ["Accept"] = "application/vnd.github+json",
+            ["Content-Type"] = "application/json",
+        },
+        Body = body,
+    })
+    local code = res and res.StatusCode or nil
+    if code == 201 or code == 200 then
+        print("[FindColor] PUSH GIT OK -> " .. path)
+        print("   Xem tai: https://github.com/nguyennhlat2004/ATx-Project/blob/main/" .. path)
+    else
+        print("[FindColor] PUSH GIT THAT BAI. Status=" .. tostring(code) .. " Body=" .. tostring(res and res.Body or ""))
+    end
+end
+
 local function colorDist(c)
     if typeof(c) ~= "Color3" then return 999 end
     return math.max(
@@ -294,8 +368,23 @@ task.spawn(function()
     corner.CornerRadius = UDim.new(0, 8)
     corner.Parent = btn
     btn.MouseButton1Click:Connect(function() copyLog(true) end)
+
+    local btn2 = Instance.new("TextButton")
+    btn2.Name = "PushGitBtn"
+    btn2.Size = UDim2.fromOffset(118, 36)
+    btn2.Position = UDim2.new(1, -308, 0, 12)
+    btn2.BackgroundColor3 = Color3.fromRGB(35, 35, 45)
+    btn2.TextColor3 = Color3.fromRGB(255, 255, 255)
+    btn2.Text = "PUSH GIT"
+    btn2.TextSize = 16
+    btn2.Font = Enum.Font.GothamBold
+    local corner2 = Instance.new("UICorner")
+    corner2.CornerRadius = UDim.new(0, 8)
+    corner2.Parent = btn2
+    btn2.MouseButton1Click:Connect(function() pushLogToGit() end)
+    btn2.Parent = gui
     btn.Parent = gui
     gui.Parent = parent
 
-    blog("[FindColor] Da co nut COPY LOG goc phai tren man hinh. Log cung tu dong copy dinh ky - chi viec Ctrl+V vao chat.")
+    blog("[FindColor] Nut COPY LOG + PUSH GIT o goc phai tren man hinh. Bam PUSH GIT de day log len GitHub (can dat getgenv().GH_TOKEN truoc).")
 end)
