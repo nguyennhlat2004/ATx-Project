@@ -23,6 +23,72 @@ local TARGET   = Color3.fromRGB(197, 194, 241)
 local HIT_TOL  = 12  -- sai lech toi da moi kenh de tinh la TRUNG
 local NEAR_TOL = 40  -- sai lech toi da de tinh la GAN (in ra de soi)
 
+---------------------------------------------------------------
+-- LOG BUFFER + COPY LOG (clipboard cua executor / file fallback)
+---------------------------------------------------------------
+local LOG = {}
+local function rawJoin() return table.concat(LOG, "\n") end
+
+local function getExecutorGlobal(name)
+    local ok, v = pcall(function() return getgenv()[name] end)
+    if ok and v ~= nil then return v end
+    local ok2, v2 = pcall(function() return _G[name] end)
+    if ok2 then return v2 end
+    return nil
+end
+
+local function tryClipboard(text)
+    for _, name in ipairs({ "setclipboard", "toclipboard", "set_clipboard" }) do
+        local fn = getExecutorGlobal(name)
+        if typeof(fn) == "function" then
+            local ok = pcall(fn, text)
+            if ok then return true, name end
+        end
+    end
+    return false
+end
+
+local function tryWriteLogFile(text)
+    local wf = getExecutorGlobal("writefile")
+    if typeof(wf) == "function" then
+        local ok = pcall(wf, "findcolor_log.txt", text)
+        if ok then return true end
+    end
+    return false
+end
+
+local lastAutoCopy = 0
+local function copyLog(announce)
+    local text = rawJoin()
+    local ok, how = tryClipboard(text)
+    if ok then
+        if announce then print(string.format("[FindColor] COPY OK -> clipboard qua %s (%d ky tu). Dan bang Ctrl+V.", how, #text)) end
+        return true
+    end
+    if tryWriteLogFile(text) then
+        if announce then print("[FindColor] Executor khong co clipboard API -> da ghi file findcolor_log.txt trong thu muc workspace cua executor.") end
+        return true
+    end
+    if announce then print("[FindColor] Khong copy duoc (executor thieu clipboard/writefile). Log van o tren console - copy tay nhe.") end
+    return false
+end
+
+local function blog(...)
+    local parts = {}
+    local cnt = select("#", ...)
+    for i = 1, cnt do parts[i] = tostring(select(i, ...)) end
+    local s = table.concat(parts, " ")
+    LOG[#LOG + 1] = s
+    print(s)
+    local now = os.clock()
+    if now - lastAutoCopy > 3 then
+        lastAutoCopy = now
+        copyLog(false)
+    end
+    return s
+end
+
+
 local function colorDist(c)
     if typeof(c) ~= "Color3" then return 999 end
     return math.max(
@@ -45,7 +111,7 @@ local function line(inst, prop, color, tag)
         local ok, tr = pcall(function() return inst.BackgroundTransparency end)
         if ok then extra ..= string.format(" BgTrans=%.2f", tr) end
     end
-    print(string.format("[%s] %s.%s = %s (lech %.0f) | Class=%s | Path=%s%s",
+    blog(string.format("[%s] %s.%s = %s (lech %.0f) | Class=%s | Path=%s%s",
         tag, inst.Name, prop, rgbStr(color), colorDist(color),
         inst.ClassName, inst:GetFullName(), extra))
 end
@@ -78,19 +144,19 @@ end
 ---------------------------------------------------------------
 -- 1) CẤU TRÚC TOP-LEVEL CỦA PlayerGui
 ---------------------------------------------------------------
-print("===== [FindColor v2] Cấu trúc PlayerGui =====")
+blog("===== [FindColor v2] Cấu trúc PlayerGui =====")
 local totalDesc = 0
 for _, ch in ipairs(playerGui:GetChildren()) do
     local n = #ch:GetDescendants()
     totalDesc += n
-    print(string.format("  %-40s [%s] descendants=%d", ch.Name, ch.ClassName, n))
+    blog(string.format("  %-40s [%s] descendants=%d", ch.Name, ch.ClassName, n))
 end
-print(string.format("  TONG descendant (khong tinh top-level): %d", totalDesc))
+blog(string.format("  TONG descendant (khong tinh top-level): %d", totalDesc))
 
 ---------------------------------------------------------------
 -- 2) QUÉT TOÀN BỘ + HISTOGRAM MÀU PHỔ BIẾN
 ---------------------------------------------------------------
-print("===== [FindColor v2] Quet toan bo PlayerGui... =====")
+blog("===== [FindColor v2] Quet toan bo PlayerGui... =====")
 local histogram = {} -- "r,g,b" -> {n=count, ex=path}
 local seenHit = {}
 local hitCount, nearCount = 0, 0
@@ -136,12 +202,13 @@ for k, v in pairs(histogram) do
     histList[#histList + 1] = { key = k, n = v.n, ex = v.ex }
 end
 table.sort(histList, function(a, b) return a.n > b.n end)
-print("===== [FindColor v2] Top 15 mau BackgroundColor3 pho bien nhat =====")
+blog("===== [FindColor v2] Top 15 mau BackgroundColor3 pho bien nhat =====")
 for i = 1, math.min(15, #histList) do
     local h = histList[i]
-    print(string.format("  #%d RGB(%s) x%d | vd: %s", i, h.key, h.n, h.ex))
+    blog(string.format("  #%d RGB(%s) x%d | vd: %s", i, h.key, h.n, h.ex))
 end
-print(string.format("Tong ket quet dau: HIT=%d NEAR=%d. Gio di thu 1 nuoc co de bat luc doi mau.", hitCount, nearCount))
+blog(string.format("Tong ket quet dau: HIT=%d NEAR=%d. Gio di thu 1 nuoc co de bat luc doi mau.", hitCount, nearCount))
+copyLog(true)
 
 ---------------------------------------------------------------
 -- 3) CANH LIEN TUC: property-changed + quet dinh ky + object moi
@@ -196,4 +263,39 @@ task.spawn(function()
     end
 end)
 
-print("[FindColor v2] Dang canh toan PlayerGui... hay di 1 nuoc co trong RoChess roi xem console.")
+blog("[FindColor v2] Dang canh toan PlayerGui... hay di 1 nuoc co trong RoChess roi xem console.")
+
+
+---------------------------------------------------------------
+-- NUT COPY LOG tren man hinh (bam de copy lai toan bo log)
+---------------------------------------------------------------
+task.spawn(function()
+    local parent = nil
+    local ok, cg = pcall(function() return game:GetService("CoreGui") end)
+    if ok and cg then parent = cg end
+    if not parent then parent = playerGui end
+    local old = parent:FindFirstChild("FindColorCopyGui")
+    if old then old:Destroy() end
+
+    local gui = Instance.new("ScreenGui")
+    gui.Name = "FindColorCopyGui"
+    gui.ResetOnSpawn = false
+
+    local btn = Instance.new("TextButton")
+    btn.Name = "CopyLogBtn"
+    btn.Size = UDim2.fromOffset(170, 36)
+    btn.Position = UDim2.new(1, -182, 0, 12)
+    btn.BackgroundColor3 = Color3.fromRGB(35, 35, 45)
+    btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    btn.Text = "COPY LOG"
+    btn.TextSize = 16
+    btn.Font = Enum.Font.GothamBold
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0, 8)
+    corner.Parent = btn
+    btn.MouseButton1Click:Connect(function() copyLog(true) end)
+    btn.Parent = gui
+    gui.Parent = parent
+
+    blog("[FindColor] Da co nut COPY LOG goc phai tren man hinh. Log cung tu dong copy dinh ky - chi viec Ctrl+V vao chat.")
+end)
