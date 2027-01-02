@@ -1637,6 +1637,7 @@ local turnUncertain = false
 local statLbl = nil -- forward-declare (UI tao o duoi dung chung bien nay)
 local nnueSuffix = function() return "" end -- gan sau o duoi khi khoi dong tai NNUE
 local moveBar = nil
+local clearArt = function() end -- forward-declare (gan that o duoi, dung o readGrid/nut Lat)
 
 local function clamp(v, a, b) return math.max(a, math.min(b, v)) end
 local function assetOf(s) return tonumber(string.match(s or "", "rbxassetid://(%d+)")) end
@@ -1732,17 +1733,35 @@ local function readGrid()
     -- Dau van tu chot goc nhin FLIP theo cot pixel cua 2 vua (khong dung nut bam):
     --   2 vua cung cot pixel 5 -> nhin tu phia Trang (FLIP=false)
     --   2 vua cung cot pixel 4 -> ban da xoay 180 cho nguoi cam Den (FLIP=true)
-    if not manualFlip and not orientationLocked and #raw >= 28 then
+    if not manualFlip and not orientationLocked and #raw >= 12 then
         local kings, homePawns = {}, 0
+        local topW, topB, botW, botB = 0, 0, 0, 0
         for _, e in ipairs(raw) do
             if e.letter == "K" then kings[#kings + 1] = e end
-            if e.letter == "P" and (e.pxRow == 2 or e.pxRow == 7) then homePawns = homePawns + 1 end
+            if e.letter == "P" and (e.pxRow == 2 or e.pxRow == 7) then homePawns += 1 end
+            if e.pxRow <= 3 then
+                if e.isWhite == true then topW += 1 elseif e.isWhite == false then topB += 1 end
+            elseif e.pxRow >= 6 then
+                if e.isWhite == true then botW += 1 elseif e.isWhite == false then botB += 1 end
+            end
         end
+        local newFlip = nil
         if #kings == 2 and homePawns >= 12 and kings[1].pxCol == kings[2].pxCol
             and ((kings[1].pxRow == 1 and kings[2].pxRow == 8) or (kings[1].pxRow == 8 and kings[2].pxRow == 1)) then
-            local newFlip = kings[1].pxCol == 4
-            if newFlip ~= FLIP then FLIP = newFlip applyViewFlip() end
-            myColor = FLIP and "b" or "w" -- [FIX Den] khoa luon phe minh theo goc nhin vua phat hien
+            newFlip = kings[1].pxCol == 4 -- rule exact o the khai cuoc
+        else
+            -- Giua van (vua da nhap thanh / quan da hao): phe co nhieu quan o nua tren man
+            -- hinh la chu nha cua nua tren. Quan Trang o tren nhieu -> ban xoay cho nguoi
+            -- cam Den (Trang o tren, Den o duoi) -> FLIP=true. Truoc day chi khoa o khai
+            -- cuoc nen gan giua van bi FLIP sai -> FEN xoay 180 -> tot Den "o hang 2" va
+            -- engine biu nuoc phong cap lui kieu f2->f1.
+            local score = (topW + botB) - (topW + botB)
+            if score >= 4 then newFlip = true
+            elseif score <= -4 then newFlip = false end
+        end
+        if newFlip ~= nil then
+            if newFlip ~= FLIP then FLIP = newFlip applyViewFlip() clearArt() end
+            myColor = FLIP and "b" or "w" -- khoa luon phe minh theo goc nhin vua phat hien
             orientationLocked = true
         end
     end
@@ -2496,6 +2515,8 @@ addBtnIcon(flipBtn, "action/swap_horiz/materialicons/48dp/2x/baseline_swap_horiz
 flipBtn.MouseButton1Click:Connect(function()
     FLIP = not FLIP
     applyViewFlip()
+    clearArt()
+    if moveBar then moveBar.Text = "♞ da lat ban - cho tinh lai..." end
     manualFlip = true
     orientationLocked = false
     myColor = nil
@@ -2588,7 +2609,7 @@ local function drawPieces(grid)
     end
 end
 
-local function clearArt()
+clearArt = function()
     for _, cell in pairs(cells) do
         for _, c in ipairs(cell:GetChildren()) do
             if c.Name == "ov" then c:Destroy() end
@@ -2822,7 +2843,7 @@ local function applyResult(e)
     setEvalBar(e.scoreWhite)
     updateStatusUI()
     local sideTxt = e.stm and (sideName(e.stm) .. " đi: ") or ""
-    moveBar.Text = "♞ " .. sideTxt .. e.from .. " → " .. e.to .. "  ·  " .. e.txt
+    moveBar.Text = "♞ " .. sideTxt .. e.from .. " → " .. e.to .. ((e.prom and e.prom ~= "") and ("=" .. string.upper(e.prom)) or "") .. "  ·  " .. e.txt
     statLbl.Text = e.cont .. nnueSuffix()
 end
 
@@ -2861,6 +2882,7 @@ local function askEngine(fen)
             local e = {
                 from = string.sub(r.uci, 1, 2),
                 to = string.sub(r.uci, 3, 4),
+                prom = string.sub(r.uci, 5, 5),
                 stm = stmW and "w" or "b",
                 scoreWhite = wc,
                 txt = txt,
@@ -3157,6 +3179,7 @@ local function runSelfTest()
         local t0 = os.clock()
         add("===== RoChess SELF-TEST =====")
         add("nnueReady = " .. tostring(ENGINE.nnueReady()))
+        add(string.format("FLIP=%s myColor=%s turn=%s orientationLocked=%s", tostring(FLIP), tostring(myColor), tostring(turn), tostring(orientationLocked)))
         add(string.format("NNUE_DL: state=%s done=%s/%s err=%s", tostring(NNUE_DL.state), tostring(NNUE_DL.done), tostring(NNUE_DL.total), tostring(NNUE_DL.err)))
         if not ENGINE.nnueReady() then
             if NNUE_DL.state == "loading" then
