@@ -723,6 +723,7 @@ function NNUE.debugCounts()
   end
   out.pieceCount = ST.pieceCount
   out.material = ST.material
+  out.payloadLen = PAYLOAD and #PAYLOAD or -1
   return out
 end
 
@@ -1927,7 +1928,7 @@ gui.Parent = PG
 
 local BW = CELL * 8
 local W = BW + 16
-local H = 364
+local H = 388
 local root = Instance.new("Frame")
 root.Size = UDim2.fromOffset(W, H)
 root.Position = UDim2.new(0.5, -W / 2, 0.55, -H / 2)
@@ -2547,6 +2548,87 @@ addBtnIcon(engBtn, "action/settings/materialicons/48dp/2x/baseline_settings_blac
 engBtn.MouseButton1Click:Connect(function()
     ddFrame.Visible = not ddFrame.Visible
 end)
+
+-- [SELF-TEST] Nut Test NNUE: kiem tra weights + inference + doc ban co ngay trong Roblox.
+-- Neu diem kiwipete/middlegame lech chuan (SF19/Lune) -> chunks bi hong khi tai qua HttpGet.
+-- Neu dung het ma van danh ngu -> loi o buoc doc ban co (grid -> FEN) ben duoi.
+local testBtn = mkBtn("Test NNUE", 8, 358, 224, 20, 10)
+local ST_FEN_KIWI = "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1"
+local ST_FEN_MID = "r2q1rk1/pp1bppbp/2np1np1/8/3NP3/2N1BP2/PPP3PP/R2QKB1R w KQ - 0 9"
+local ST_FEN_START = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+
+local function runSelfTest()
+    local R = {}
+    local function add(x) R[#R + 1] = x print(x) end
+    local function clip(text)
+        local fns = {}
+        local ok, gv = pcall(function() return getgenv() end)
+        if ok and typeof(gv) == "table" then
+            fns[#fns + 1] = gv.setclipboard
+            fns[#fns + 1] = gv.toclipboard
+        end
+        local ok2, g = pcall(function() return _G end)
+        if ok2 and typeof(g) == "table" then
+            fns[#fns + 1] = g.setclipboard
+            fns[#fns + 1] = g.toclipboard
+        end
+        for _, fn in ipairs(fns) do
+            if typeof(fn) == "function" then
+                if pcall(fn, text) then return true end
+            end
+        end
+        return false
+    end
+    task.spawn(function()
+        local t0 = os.clock()
+        add("===== RoChess SELF-TEST =====")
+        add("nnueReady = " .. tostring(ENGINE.nnueReady()))
+        local function probe(name, fen, expectMv, expectScore)
+            local r = ENGINE.think(fen, 1500)
+            local verdict
+            if r.uci == expectMv and (r.depth > 2 or r.score == expectScore) then
+                verdict = "DUNG"
+            elseif r.uci == expectMv then
+                verdict = "LECH DIEM o depth2 <<<"
+            else
+                verdict = "LECH NUOC DI <<<"
+            end
+            add(string.format("%s: got %s score=%s depth=%s nodes=%s | chuan %s/%s [%s]",
+                name, tostring(r.uci), tostring(r.score), tostring(r.depth), tostring(r.nodes),
+                expectMv, tostring(expectScore), verdict))
+            return r
+        end
+        probe("kiwipete", ST_FEN_KIWI, "e2a6", -104)
+        probe("kiwipete#2", ST_FEN_KIWI, "e2a6", -104)
+        probe("middlegame", ST_FEN_MID, "d1d2", 0)
+        local rs = ENGINE.think(ST_FEN_START, 1500)
+        add(string.format("startpos: got %s score=%s depth=%s book=%s (chuan e2e4 book=true)",
+            tostring(rs.uci), tostring(rs.score), tostring(rs.depth), tostring(rs.book)))
+        local dc = NNUE.debugCounts()
+        if dc then
+            add(string.format("debugCounts: pieceCount=%s material=%s payloadLen=%s (chuan payload=115114528)",
+                tostring(dc.pieceCount), tostring(dc.material), tostring(dc.payloadLen)))
+        else
+            add("debugCounts: nil (NNUE chua sync lan nao?)")
+        end
+        local okFen, fenNow = pcall(function() return toFen(grid, turn) end)
+        add("FEN dang doc tu ban co: " .. tostring(fenNow))
+        if okFen and fenNow then
+            local rc = ENGINE.think(fenNow, 1500)
+            add(string.format("Goi y cho the co tren ban: %s score=%s depth=%s",
+                tostring(rc.uci), tostring(rc.score), tostring(rc.depth)))
+        end
+        add(string.format("Tong thoi gian test: %.1fs", os.clock() - t0))
+        add("===== GUI BAO CAO NAY CHO TOI: co dong LECH = weights hong; DUNG het = loi doc ban co. =====")
+        if clip(table.concat(R, "\n")) then
+            add("[SelfTest] Da copy bao cao vao clipboard - dan vao chat gui toi nhe.")
+        else
+            add("[SelfTest] Executor khong co clipboard API - copy tay tu console nhe.")
+        end
+        pcall(function() statLbl.Text = "Test xong - bao cao da copy vao clipboard" end)
+    end)
+end
+testBtn.MouseButton1Click:Connect(runSelfTest)
 
 ddItem.MouseButton1Click:Connect(function()
     ddFrame.Visible = false
