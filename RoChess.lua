@@ -2549,86 +2549,7 @@ engBtn.MouseButton1Click:Connect(function()
     ddFrame.Visible = not ddFrame.Visible
 end)
 
--- [SELF-TEST] Nut Test NNUE: kiem tra weights + inference + doc ban co ngay trong Roblox.
--- Neu diem kiwipete/middlegame lech chuan (SF19/Lune) -> chunks bi hong khi tai qua HttpGet.
--- Neu dung het ma van danh ngu -> loi o buoc doc ban co (grid -> FEN) ben duoi.
-local testBtn = mkBtn("Test NNUE", 8, 358, 224, 20, 10)
-local ST_FEN_KIWI = "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1"
-local ST_FEN_MID = "r2q1rk1/pp1bppbp/2np1np1/8/3NP3/2N1BP2/PPP3PP/R2QKB1R w KQ - 0 9"
-local ST_FEN_START = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
 
-local function runSelfTest()
-    local R = {}
-    local function add(x) R[#R + 1] = x print(x) end
-    local function clip(text)
-        local fns = {}
-        local ok, gv = pcall(function() return getgenv() end)
-        if ok and typeof(gv) == "table" then
-            fns[#fns + 1] = gv.setclipboard
-            fns[#fns + 1] = gv.toclipboard
-        end
-        local ok2, g = pcall(function() return _G end)
-        if ok2 and typeof(g) == "table" then
-            fns[#fns + 1] = g.setclipboard
-            fns[#fns + 1] = g.toclipboard
-        end
-        for _, fn in ipairs(fns) do
-            if typeof(fn) == "function" then
-                if pcall(fn, text) then return true end
-            end
-        end
-        return false
-    end
-    task.spawn(function()
-        local t0 = os.clock()
-        add("===== RoChess SELF-TEST =====")
-        add("nnueReady = " .. tostring(ENGINE.nnueReady()))
-        local function probe(name, fen, expectMv, expectScore)
-            local r = ENGINE.think(fen, 1500)
-            local verdict
-            if r.uci == expectMv and (r.depth > 2 or r.score == expectScore) then
-                verdict = "DUNG"
-            elseif r.uci == expectMv then
-                verdict = "LECH DIEM o depth2 <<<"
-            else
-                verdict = "LECH NUOC DI <<<"
-            end
-            add(string.format("%s: got %s score=%s depth=%s nodes=%s | chuan %s/%s [%s]",
-                name, tostring(r.uci), tostring(r.score), tostring(r.depth), tostring(r.nodes),
-                expectMv, tostring(expectScore), verdict))
-            return r
-        end
-        probe("kiwipete", ST_FEN_KIWI, "e2a6", -104)
-        probe("kiwipete#2", ST_FEN_KIWI, "e2a6", -104)
-        probe("middlegame", ST_FEN_MID, "d1d2", 0)
-        local rs = ENGINE.think(ST_FEN_START, 1500)
-        add(string.format("startpos: got %s score=%s depth=%s book=%s (chuan e2e4 book=true)",
-            tostring(rs.uci), tostring(rs.score), tostring(rs.depth), tostring(rs.book)))
-        local dc = NNUE.debugCounts()
-        if dc then
-            add(string.format("debugCounts: pieceCount=%s material=%s payloadLen=%s (chuan payload=115114528)",
-                tostring(dc.pieceCount), tostring(dc.material), tostring(dc.payloadLen)))
-        else
-            add("debugCounts: nil (NNUE chua sync lan nao?)")
-        end
-        local okFen, fenNow = pcall(function() return toFen(grid, turn) end)
-        add("FEN dang doc tu ban co: " .. tostring(fenNow))
-        if okFen and fenNow then
-            local rc = ENGINE.think(fenNow, 1500)
-            add(string.format("Goi y cho the co tren ban: %s score=%s depth=%s",
-                tostring(rc.uci), tostring(rc.score), tostring(rc.depth)))
-        end
-        add(string.format("Tong thoi gian test: %.1fs", os.clock() - t0))
-        add("===== GUI BAO CAO NAY CHO TOI: co dong LECH = weights hong; DUNG het = loi doc ban co. =====")
-        if clip(table.concat(R, "\n")) then
-            add("[SelfTest] Da copy bao cao vao clipboard - dan vao chat gui toi nhe.")
-        else
-            add("[SelfTest] Executor khong co clipboard API - copy tay tu console nhe.")
-        end
-        pcall(function() statLbl.Text = "Test xong - bao cao da copy vao clipboard" end)
-    end)
-end
-testBtn.MouseButton1Click:Connect(runSelfTest)
 
 ddItem.MouseButton1Click:Connect(function()
     ddFrame.Visible = false
@@ -3108,38 +3029,192 @@ nnueSuffix = function()
     return ""
 end
 
+local dlAttempts = 0
 local function startNNUEDownload()
-    if NNUE_DL.state ~= "idle" then return end
+    -- chi tai khi dang idle (hoac error da reset ve idle); loading/ready thi thoi
+    if NNUE_DL.state == "loading" or NNUE_DL.state == "ready" then return end
     NNUE_DL.state = "loading"
-    statLbl.Text = "NNUE: đang tải weights từ GitHub… (tạm dùng material)..."
+    NNUE_DL.done = 0
+    NNUE_DL.err = nil
+    pcall(function() engBtn.Text = "Engine: NNUE dang tai... ▾" end)
     task.spawn(function()
-        local ok, err = pcall(function()
-            local HS = game:GetService("HttpService")
-            local man = HS:JSONDecode(game:HttpGet(NNUE_BASE .. "manifest.json"))
-            NNUE_DL.total = #man.chunks
-            local parts = {}
-            for _, ch in ipairs(man.chunks) do
-                parts[#parts + 1] = game:HttpGet(NNUE_BASE .. ch.file)
-                NNUE_DL.done = #parts
+        local HS = game:GetService("HttpService")
+        local function setStatus(txt)
+            pcall(function() engBtn.Text = txt end)
+            pcall(function() statLbl.Text = txt end)
+        end
+        local function fetchChunk(url, expectSize)
+            local lastErr = nil
+            for attempt = 1, 4 do
+                local okc, data = pcall(function() return game:HttpGet(url) end)
+                if okc and type(data) == "string" and #data > 0 then
+                    if expectSize and #data ~= expectSize then
+                        lastErr = string.format("size %d != %d (attempt %d)", #data, expectSize, attempt)
+                    else
+                        return data
+                    end
+                else
+                    lastErr = tostring(data)
+                end
+                task.wait(0.4 * (2 ^ (attempt - 1)))
             end
+            error("chunk fail: " .. tostring(lastErr))
+        end
+        local ok, err = pcall(function()
+            local man = HS:JSONDecode(fetchChunk(NNUE_BASE .. "manifest.json", nil))
+            NNUE_DL.total = #man.chunks
+            setStatus(string.format("Engine: NNUE tai 0/%d ▾", NNUE_DL.total))
+            local parts = {}
+            local got = 0
+            local inFlight = 0
+            local firstErr = nil
+            for ci, ch in ipairs(man.chunks) do
+                while inFlight >= 6 and not firstErr do task.wait(0.08) end
+                if firstErr then break end
+                inFlight += 1
+                task.spawn(function()
+                    local okc, res = pcall(fetchChunk, NNUE_BASE .. ch.file, ch.size)
+                    if okc then
+                        parts[ci] = res
+                        got += 1
+                        NNUE_DL.done = got
+                        setStatus(string.format("Engine: NNUE tai %d/%d ▾", got, NNUE_DL.total))
+                    elseif not firstErr then
+                        firstErr = string.format("%s (#%d): %s", ch.file, ci, tostring(res))
+                    end
+                    inFlight -= 1
+                end)
+            end
+            while inFlight > 0 do task.wait(0.08) end
+            if firstErr then error(firstErr) end
             local payload = table.concat(parts)
             parts = nil
-            assert(#payload == man.total_size, "NNUE payload size mismatch")
+            assert(#payload == man.total_size, string.format("payload size mismatch: got %d expected %d", #payload, man.total_size))
             local offs = {}
             for _, t in ipairs(man.tensors) do offs[t.name] = t.offset end
             ENGINE.setNNUE(payload, offs)
             engCache = {}
             lastAskedFen = nil
             NNUE_DL.state = "ready"
-            ddItem.Text = "✓ NNUE (Stockfish 19) — chỉ tính lượt mình"
-            engBtn.Text = "Engine: NNUE  ▾"
+            ddItem.Text = "✓ NNUE (Stockfish 19) — chi tinh luot minh"
+            setStatus("Engine: NNUE ✓ ▾")
         end)
         if not ok then
             NNUE_DL.state = "error"
             NNUE_DL.err = tostring(err)
-            statLbl.Text = "⚠ NNUE tải lỗi: " .. string.sub(NNUE_DL.err, 1, 70)
+            dlAttempts += 1
+            print("[RoChess] NNUE download FAILED (lan " .. dlAttempts .. "): " .. NNUE_DL.err)
+            if dlAttempts <= 2 then
+                setStatus("Engine: ⚠ NNUE loi, thu lai lan " .. (dlAttempts + 1) .. "/3...")
+                task.spawn(function()
+                    task.wait(6)
+                    NNUE_DL.state = "idle"
+                    startNNUEDownload()
+                end)
+            else
+                setStatus("Engine: ⚠ NNUE loi ▾")
+            end
         end
     end)
 end
-
 startNNUEDownload()
+
+-- [SELF-TEST] Nut Test NNUE: kiem tra weights + inference + doc ban co ngay trong Roblox.
+-- Neu diem kiwipete/middlegame lech chuan (SF19/Lune) -> chunks bi hong khi tai qua HttpGet.
+-- Neu dung het ma van danh ngu -> loi o buoc doc ban co (grid -> FEN) ben duoi.
+local testBtn = mkBtn("Test NNUE", 8, 358, 224, 20, 10)
+local ST_FEN_KIWI = "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1"
+local ST_FEN_MID = "r2q1rk1/pp1bppbp/2np1np1/8/3NP3/2N1BP2/PPP3PP/R2QKB1R w KQ - 0 9"
+local ST_FEN_START = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+
+local function runSelfTest()
+    if NNUE_DL.state == "error" or NNUE_DL.state == "idle" then
+        NNUE_DL.state = "idle"
+        startNNUEDownload()
+    end
+    local R = {}
+    local function add(x) R[#R + 1] = x print(x) end
+    local function clip(text)
+        local fns = {}
+        local ok, gv = pcall(function() return getgenv() end)
+        if ok and typeof(gv) == "table" then
+            fns[#fns + 1] = gv.setclipboard
+            fns[#fns + 1] = gv.toclipboard
+        end
+        local ok2, g = pcall(function() return _G end)
+        if ok2 and typeof(g) == "table" then
+            fns[#fns + 1] = g.setclipboard
+            fns[#fns + 1] = g.toclipboard
+        end
+        for _, fn in ipairs(fns) do
+            if typeof(fn) == "function" then
+                if pcall(fn, text) then return true end
+            end
+        end
+        return false
+    end
+    task.spawn(function()
+        local t0 = os.clock()
+        add("===== RoChess SELF-TEST =====")
+        add("nnueReady = " .. tostring(ENGINE.nnueReady()))
+        add(string.format("NNUE_DL: state=%s done=%s/%s err=%s", tostring(NNUE_DL.state), tostring(NNUE_DL.done), tostring(NNUE_DL.total), tostring(NNUE_DL.err)))
+        if not ENGINE.nnueReady() then
+            if NNUE_DL.state == "loading" then
+                add(">>> NNUE dang tai - doi nut Engine bao NNUE ✓ roi bam Test lai.")
+            end
+            add(">>> NNUE CHUA READY: engine dang dung vat chat+PST (diem 292 la diem vat chat, khong phai NNUE -104).")
+        end
+        local function probe(name, fen, expectMv, expectScore)
+            local r = ENGINE.think(fen, 1500)
+            local verdict
+            if not ENGINE.nnueReady() then
+                verdict = "NNUE TAT (dang dung vat chat) <<<"
+            elseif r.uci ~= expectMv then
+                verdict = "LECH NUOC DI <<<"
+            elseif r.depth <= 3 and r.score ~= expectScore then
+                verdict = "LECH DIEM <<<"
+            else
+                verdict = "DUNG"
+            end
+            add(string.format("%s: got %s score=%s depth=%s nodes=%s | chuan %s/%s [%s]",
+                name, tostring(r.uci), tostring(r.score), tostring(r.depth), tostring(r.nodes),
+                expectMv, tostring(expectScore), verdict))
+            return r
+        end
+        probe("kiwipete", ST_FEN_KIWI, "e2a6", -104)
+        probe("kiwipete#2", ST_FEN_KIWI, "e2a6", -104)
+        probe("middlegame", ST_FEN_MID, "d1d2", 0)
+        local rs = ENGINE.think(ST_FEN_START, 1500)
+        add(string.format("startpos: got %s score=%s depth=%s book=%s (chuan e2e4 book=true)",
+            tostring(rs.uci), tostring(rs.score), tostring(rs.depth), tostring(rs.book)))
+        local dc = NNUE.debugCounts()
+        if dc then
+            add(string.format("debugCounts: pieceCount=%s material=%s payloadLen=%s (chuan payload=115114528)",
+                tostring(dc.pieceCount), tostring(dc.material), tostring(dc.payloadLen)))
+        else
+            add("debugCounts: nil (NNUE chua sync lan nao?)")
+        end
+        local okFen, fenNow = false, nil
+        if typeof(grid) == "table" then
+            okFen, fenNow = pcall(function() return toFen(grid, turn) end)
+        end
+        add("FEN dang doc tu ban co: " .. (okFen and tostring(fenNow) or ("(chua vao van / chua co ban) err=" .. tostring(fenNow))))
+        if okFen and fenNow then
+            local rc = ENGINE.think(fenNow, 1500)
+            add(string.format("Goi y cho the co tren ban: %s score=%s depth=%s",
+                tostring(rc.uci), tostring(rc.score), tostring(rc.depth)))
+        end
+        add(string.format("Tong thoi gian test: %.1fs", os.clock() - t0))
+        add("===== GUI BAO CAO NAY CHO TOI: co dong LECH = weights hong; DUNG het = loi doc ban co. =====")
+        if not ENGINE.nnueReady() then
+            add("CHUA XONG NNUE: cho nut Engine bao NNUE ✓ roi bam Test lai (hoac gui bao cao nay de toi xem loi chunk cu the).")
+        end
+        if clip(table.concat(R, "\n")) then
+            add("[SelfTest] Da copy bao cao vao clipboard - dan vao chat gui toi nhe.")
+        else
+            add("[SelfTest] Executor khong co clipboard API - copy tay tu console nhe.")
+        end
+        pcall(function() statLbl.Text = "Test xong - bao cao da copy vao clipboard" end)
+    end)
+end
+testBtn.MouseButton1Click:Connect(runSelfTest)
